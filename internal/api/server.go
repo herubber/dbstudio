@@ -1,0 +1,151 @@
+package api
+
+import (
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"dbstudio/internal/core"
+	"dbstudio/internal/webembed"
+)
+
+// ServerConfig 服务端运行配置
+type ServerConfig struct {
+	BasePath string // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
+	WebFS    fs.FS  // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+}
+
+// Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
+type Server struct {
+	cfg     ServerConfig
+	mux     *http.ServeMux
+	humaAPI huma.API
+	handler http.Handler
+}
+
+// NormalizeBasePath 将反代前缀归一化："/dbstudio/" / "dbstudio" -> "/dbstudio"；空 / "." / "/" -> ""
+func NormalizeBasePath(raw string) string {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "/")
+	if trimmed == "" || trimmed == "." {
+		return ""
+	}
+	return "/" + trimmed
+}
+
+// NewServer 构造并初始化路由、OpenAPI 3.1 文档与静态前端回退
+func NewServer(cfg ServerConfig) *Server {
+	cfg.BasePath = NormalizeBasePath(cfg.BasePath)
+	mux := http.NewServeMux()
+
+	humaCfg := huma.DefaultConfig("DBStudio API", core.Version)
+	humaCfg.Info.Description = "DBStudio 控制面 OpenAPI 3.1 契约（前后端唯一类型源）"
+	humaCfg.OpenAPIPath = "/api/openapi"
+	humaCfg.DocsPath = "/api/docs"
+	humaCfg.SchemasPath = "/api/schemas"
+	// 去除响应体中自动附加的 $schema 链接，保持 JSON 载荷干净
+	humaCfg.Transformers = nil
+
+	humaAPI := humago.New(mux, humaCfg)
+	s := &Server{
+		cfg:     cfg,
+		mux:     mux,
+		humaAPI: humaAPI,
+	}
+
+	s.registerSystemRoutes()
+	mux.HandleFunc("GET /ws/v1", s.handleWS)
+	s.registerStaticFallback()
+
+	s.handler = wrapBasePath(cfg.BasePath, mux)
+	return s
+}
+
+// Handler 返回可直接交给 http.Server 的最终处理器
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+// OpenAPIJSON 导出格式化后的 OpenAPI 3.1 JSON 契约字节流
+func (s *Server) OpenAPIJSON() ([]byte, error) {
+	return json.MarshalIndent(s.humaAPI.OpenAPI(), "", "  ")
+}
+
+func (s *Server) registerStaticFallback() {
+	webFS := s.cfg.WebFS
+	if webFS == nil {
+		if resolved, ok := webembed.ResolveFS(); ok {
+			webFS = resolved
+		}
+	}
+	if webFS == nil {
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("DBStudio Web 前端尚未构建：请执行 make build 或 pnpm --dir web dev"))
+		})
+		return
+	}
+
+	fileServer := http.FileServerFS(webFS)
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+			http.NotFound(w, r)
+			return
+		}
+		cleaned := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if cleaned == "" || cleaned == "." {
+			cleaned = "index.html"
+		}
+		if f, err := webFS.Open(cleaned); err == nil {
+			info, statErr := f.Stat()
+			_ = f.Close()
+			if statErr == nil && !info.IsDir() {
+				if strings.HasPrefix(cleaned, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else if cleaned == "index.html" {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		// SPA 路由回退至 index.html
+		indexBytes, err := fs.ReadFile(webFS, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(indexBytes)
+	})
+}
+
+// wrapBasePath 同时兼容「网关保留前缀转发」和「网关剥离前缀转发」两种反代配置
+func wrapBasePath(basePath string, inner http.Handler) http.Handler {
+	if basePath == "" {
+		return inner
+	}
+	prefixWithSlash := basePath + "/"
+	stripped := http.StripPrefix(basePath, inner)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == basePath {
+			http.Redirect(w, r, prefixWithSlash, http.StatusPermanentRedirect)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, prefixWithSlash) {
+			stripped.ServeHTTP(w, r)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+}

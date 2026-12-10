@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+/* 语义化双主题 Design Tokens：严禁在业务组件内写死暗色/浅色十六进制色值 */
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #0f1117;
+  --bg-surface: #161b22;
+  --bg-elevated: #1f2633;
+  --border-subtle: #2b3344;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --accent-primary: #3b82f6;
+  --accent-success: #22c55e;
+  --accent-warning: #f59e0b;
+  --accent-danger: #ef4444;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f6f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef2f6;
+  --border-subtle: #d0d7de;
+  --text-primary: #1f2328;
+  --text-secondary: #59636e;
+  --accent-primary: #2563eb;
+  --accent-success: #16a34a;
+  --accent-warning: #d97706;
+  --accent-danger: #dc2626;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}

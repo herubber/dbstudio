@@ -1,0 +1,38 @@
+# 构建与运行产物
+/bin/
+/dist/
+/backups/
+*.db
+*.db-wal
+*.db-shm
+*.dbbak
+*.log
+*.tmp
+
+# 嵌入前端占位目录（仅保留 .gitkeep）
+internal/webembed/dist/*
+!internal/webembed/dist/.gitkeep
+
+# Go
+*.test
+*.out
+coverage.html
+
+# 前端
+web/node_modules/
+web/dist/
+web/.vite/
+web/playwright-report/
+web/test-results/
+
+# 本地敏感测试环境
+testenv/*.local.*
+testenv/local.env
+.env
+.env.local
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
