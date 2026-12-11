@@ -13,19 +13,23 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
-  indentWithTab,
+  indentLess,
+  indentMore,
+  insertTab,
   toggleComment,
 } from '@codemirror/commands';
 import {
+  acceptCompletion,
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
+  completionStatus,
   type Completion,
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
-import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
+import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { apiClient } from '@/shared/api/client';
 import type { ThemeMode } from '@/entities/workbench/store';
@@ -198,8 +202,31 @@ export function SqlEditor({
       };
     };
 
+    // 智能 Tab / Shift+Tab 协同：
+    // 1) 补全菜单激活时：Tab 直接确认采纳补全（与 Enter 并行）；
+    // 2) 选中了任意文本（哪怕只选中单行的部分内容）：Tab / Shift+Tab 触发整行/多行整体缩进与反缩进，绝不误删选中内容；
+    // 3) 无选区单光标：Tab 插入缩进空格，Shift+Tab 反缩进当前行。
+    const smartTabCommand = (view: EditorView): boolean => {
+      if (completionStatus(view.state) === 'active') {
+        if (acceptCompletion(view)) return true;
+      }
+      const hasAnySelection = view.state.selection.ranges.some((r) => !r.empty);
+      if (hasAnySelection) {
+        return indentMore(view);
+      }
+      return insertTab(view);
+    };
+
     const runShortcutKeymap = Prec.highest(
       keymap.of([
+        {
+          key: 'Tab',
+          run: smartTabCommand,
+        },
+        {
+          key: 'Shift-Tab',
+          run: indentLess,
+        },
         {
           key: 'Mod-Enter',
           run: () => {
@@ -270,6 +297,7 @@ export function SqlEditor({
         history(),
         foldGutter(),
         drawSelection(),
+        indentUnit.of('  '),
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
@@ -288,7 +316,6 @@ export function SqlEditor({
           ...searchKeymap,
           ...foldKeymap,
           ...historyKeymap,
-          indentWithTab,
           ...defaultKeymap,
         ]),
         langCompartment.current.of(buildSqlLanguageExtension(driver)),

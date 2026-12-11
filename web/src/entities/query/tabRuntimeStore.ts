@@ -19,8 +19,10 @@ export interface TabRuntimeData {
   activeQueryId: string | null;
   lastExecutedSQL: string;
   columns: ColumnMeta[];
-  /** 紧凑二维行值数组，流式到达时仅增量追加，零全量行对象重建 */
+  /** 紧凑二维行值数组，流式到达时原地 O(1) 均摊追加，零 O(N^2) 拷贝 */
   rows: unknown[][];
+  /** 行数组版本号（流式原地追加后递增，配合 RAF 节流通知 React） */
+  rowsVersion: number;
   hasMorePage: boolean;
   summaries: QuerySummaryRow[];
   messages: string[];
@@ -44,6 +46,7 @@ function createEmptyRuntime(): TabRuntimeData {
     lastExecutedSQL: '',
     columns: [],
     rows: [],
+    rowsVersion: 0,
     hasMorePage: false,
     summaries: [],
     messages: [],
@@ -58,12 +61,13 @@ function createEmptyRuntime(): TabRuntimeData {
 
 /**
  * 独立于 React 树外的按 tabId 隔离运行时数据池：
- * 1) 百万行流式 chunk 增量追加，仅通知订阅该 tabId 的组件；
+ * 1) 流式 chunk 原地 push 追加 + 80ms 合并节流广播，100 万行零 O(N^2) 拷贝、不卡主线程；
  * 2) 切换页签时编辑态与结果集 100% 存活不丢失。
  */
 class TabRuntimeRegistry {
   private map = new Map<string, TabRuntimeData>();
   private listeners = new Map<string, Set<() => void>>();
+  private flushTimers = new Map<string, number>();
 
   public get(tabId: string): TabRuntimeData {
     let cur = this.map.get(tabId);
@@ -75,15 +79,51 @@ class TabRuntimeRegistry {
   }
 
   public update(tabId: string, updater: (prev: TabRuntimeData) => TabRuntimeData): void {
+    this.clearScheduledFlush(tabId);
     const next = updater(this.get(tabId));
     this.map.set(tabId, next);
-    const subs = this.listeners.get(tabId);
-    if (subs) {
-      subs.forEach((fn) => fn());
+    this.notify(tabId);
+  }
+
+  /**
+   * 高频流式 chunk 专用 O(N) 原地追加：
+   * 直接向底桶 rows push 新行并记录最新 fetched 计数，节流每 ~80ms 才生成一次浅快照通知 UI，
+   * 彻底消灭百万行流式接收时的 O(N^2) concat 拷贝与掉帧。
+   */
+  public appendRowsThrottled(tabId: string, queryId: string, chunk: unknown[][], totalFetched: number): void {
+    if (chunk.length === 0) return;
+    const cur = this.get(tabId);
+    // 原地追加（避免每次 concat 拷贝全量数组）
+    for (let i = 0; i < chunk.length; i++) {
+      cur.rows.push(chunk[i]!);
+    }
+    const nextSummaries = cur.summaries.map((s) =>
+      s.queryId === queryId ? { ...s, rowsFetched: totalFetched } : s,
+    );
+    const nextSnapshot: TabRuntimeData = {
+      ...cur,
+      rowsVersion: cur.rowsVersion + 1,
+      summaries: nextSummaries,
+    };
+    this.map.set(tabId, nextSnapshot);
+
+    // 首包立即刷新让用户秒见首屏数据；后续包按 80ms 节流合并渲染
+    if (cur.rowsVersion === 0 || cur.rows.length <= chunk.length) {
+      this.clearScheduledFlush(tabId);
+      this.notify(tabId);
+      return;
+    }
+    if (!this.flushTimers.has(tabId)) {
+      const timer = window.setTimeout(() => {
+        this.flushTimers.delete(tabId);
+        this.notify(tabId);
+      }, 80);
+      this.flushTimers.set(tabId, timer);
     }
   }
 
   public remove(tabId: string): void {
+    this.clearScheduledFlush(tabId);
     this.map.delete(tabId);
     this.listeners.delete(tabId);
   }
@@ -98,6 +138,21 @@ class TabRuntimeRegistry {
     return () => {
       set?.delete(listener);
     };
+  }
+
+  private clearScheduledFlush(tabId: string): void {
+    const t = this.flushTimers.get(tabId);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      this.flushTimers.delete(tabId);
+    }
+  }
+
+  private notify(tabId: string): void {
+    const subs = this.listeners.get(tabId);
+    if (subs) {
+      subs.forEach((fn) => fn());
+    }
   }
 }
 

@@ -115,6 +115,7 @@ export function initWSQueryBridge(): () => void {
           lastExecutedSQL: job.sql,
           columns: p.columns ?? [],
           rows: [],
+          rowsVersion: prev.rowsVersion + 1,
           hasMorePage: false,
           activeBottomTab: 'result',
           editMode: false,
@@ -134,14 +135,8 @@ export function initWSQueryBridge(): () => void {
         if (!p || !Array.isArray(p.rows) || p.rows.length === 0) return;
         const job = activeJobsByQueryId.get(p.query_id);
         if (!job) return;
-        tabRuntime.update(job.tabId, (prev) => ({
-          ...prev,
-          // 增量追加紧凑二维数组，绝不把每行转换为对象
-          rows: prev.rows.concat(p.rows),
-          summaries: prev.summaries.map((s) =>
-            s.queryId === p.query_id ? { ...s, rowsFetched: p.total_fetched } : s,
-          ),
-        }));
+        // O(N) 原地追加 + 80ms 合并渲染，彻底消除百万行流式 O(N^2) 拷贝
+        tabRuntime.appendRowsThrottled(job.tabId, p.query_id, p.rows, p.total_fetched);
         break;
       }
 
@@ -357,6 +352,7 @@ export async function executePagedInTab(
     activeQueryId: null,
     columns: data.columns,
     rows: (data.rows ?? []).map((r) => r ?? []),
+    rowsVersion: prev.rowsVersion + 1,
     hasMorePage: data.has_more,
     activeBottomTab: 'result',
     editMode: false,
