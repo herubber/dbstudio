@@ -22,6 +22,7 @@ import { ensureTabSession } from '@/features/connections/sessionActions';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
 import { ParamPromptDialog } from './ParamPromptDialog';
 import { SqlEditor, type EditorSelectionSnapshot } from './SqlEditor';
+import { useEditorSelectionStore } from './editorSelectionStore';
 import { AdoptedTxBanner, TxToolbar } from './TxToolbar';
 import {
   cancelActiveQueryInTab,
@@ -32,7 +33,6 @@ import {
 
 interface QueryWorkspaceProps {
   tab: WorkbenchTab;
-  onSelectionSnapshot?: (snap: EditorSelectionSnapshot) => void;
 }
 
 /**
@@ -41,7 +41,7 @@ interface QueryWorkspaceProps {
  * - 断连保草稿横幅（「已断开 · 重新连接」）+ 刷新宽限期收养未提交事务横幅
  * - 上下可拖拽分屏：上 CodeMirror 6 SQL 编辑器，下 结果网格 / Navicat 摘要 / 消息日志三页签
  */
-export function QueryWorkspace({ tab, onSelectionSnapshot }: QueryWorkspaceProps) {
+export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   const theme = useWorkbenchStore((s) => s.theme);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const rt = useTabRuntime(tab.id);
@@ -206,7 +206,7 @@ export function QueryWorkspace({ tab, onSelectionSnapshot }: QueryWorkspaceProps
                 disabled={tab.sessionStatus === 'connecting'}
                 onClick={() => void triggerRun('current')}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
-                title="仅运行光标所在语句 (Ctrl+Shift+R)"
+                title="仅运行光标所在语句 (Ctrl+Shift+Enter)"
               >
                 <StepForward className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                 运行当前
@@ -348,7 +348,7 @@ export function QueryWorkspace({ tab, onSelectionSnapshot }: QueryWorkspaceProps
             onChange={(nextSql) => updateTab(tab.id, { sql: nextSql })}
             onSelectionChange={(snap) => {
               selectionRef.current = snap;
-              onSelectionSnapshot?.(snap);
+              useEditorSelectionStore.getState().setSelection(snap);
             }}
             onRunAll={() => void triggerRun('all')}
             onRunCurrent={() => void triggerRun('current')}

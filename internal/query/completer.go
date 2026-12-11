@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
@@ -68,9 +70,10 @@ type CompletionResponse struct {
 }
 
 type cursorAnalysis struct {
-	ctx    CompletionContext
-	alias  string
-	prefix string
+	ctx           CompletionContext
+	alias         string
+	prefix        string // 用于过滤匹配的纯前缀（不含引导引号）
+	replacePrefix string // 用于编辑器替换的前缀（若含未闭合引号如 `"Di` 则一并替换，避免双重引号）
 }
 
 type cachedEntry[T any] struct {
@@ -157,21 +160,23 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		pos = len(req.SQL)
 	}
 
-	// 定位光标所在语句，避免多语句文件中其他语句的表别名串台
+	// 定位光标所在语句，避免多语句文件中其他语句的表别名串台；
+	// 重要：prefixSQL 必须从原始 req.SQL[sp.Start:pos] 切片，保留光标前的尾随空格与换行（不可用 TrimSpace 后的 sp.SQL）。
 	stmtSQL := req.SQL
-	relPos := pos
+	prefixSQL := req.SQL[:pos]
 	if sp, ok := FindStatementAtOffset(dial, req.SQL, pos); ok {
 		stmtSQL = sp.SQL
-		relPos = pos - sp.Start
-		if relPos < 0 {
-			relPos = 0
+		startIdx := sp.Start
+		if startIdx < 0 {
+			startIdx = 0
 		}
-		if relPos > len(stmtSQL) {
-			relPos = len(stmtSQL)
+		if startIdx > pos {
+			startIdx = pos
 		}
+		prefixSQL = req.SQL[startIdx:pos]
 	}
 
-	analysis := analyzeCursorContext(stmtSQL[:relPos], dial.Family() == core.FamilyMySQLLike)
+	analysis := analyzeCursorContext(prefixSQL, dial.Family() == core.FamilyMySQLLike)
 	refs := ExtractTableRefs(dial, stmtSQL)
 	prefixLower := strings.ToLower(analysis.prefix)
 
@@ -338,83 +343,107 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		items = []CompletionItem{}
 	}
 
+	respPrefix := analysis.replacePrefix
+	if respPrefix == "" {
+		respPrefix = analysis.prefix
+	}
 	return CompletionResponse{
 		Context:   analysis.ctx,
-		Prefix:    analysis.prefix,
+		Prefix:    respPrefix,
 		Items:     items,
 		ElapsedMs: time.Since(start).Milliseconds(),
 	}, nil
 }
 
-// analyzeCursorContext 纯词法判定光标前 7 类补全上下文（零重型 AST，亚毫秒级）
+func isUnicodeIdentRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
+}
+
+// analyzeCursorContext 纯词法判定光标前 7 类补全上下文（支持 UTF-8 中文标识符与未闭合引导引号）
 func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
-	// 检测光标紧邻的正在输入的半截词
-	currentWord := ""
-	trimEnd := prefixSQL
-	if len(prefixSQL) > 0 && isIdentChar(prefixSQL[len(prefixSQL)-1]) {
-		i := len(prefixSQL)
-		for i > 0 && isIdentChar(prefixSQL[i-1]) {
-			i--
+	// 1. 反向提取光标紧邻的正在输入的半截标识符（支持中英文字符）
+	end := len(prefixSQL)
+	i := end
+	for i > 0 {
+		r, size := utf8.DecodeLastRuneInString(prefixSQL[:i])
+		if !isUnicodeIdentRune(r) {
+			break
 		}
-		currentWord = prefixSQL[i:]
-		trimEnd = prefixSQL[:i]
+		i -= size
+	}
+	currentWord := prefixSQL[i:end]
+	replacePrefix := currentWord
+	trimEnd := prefixSQL[:i]
+
+	// 2. 若紧贴着未闭合的标识符引导引号（" / ` / [），将其纳入 replacePrefix 并在词法分析前剥离
+	if len(trimEnd) > 0 {
+		lastCh := trimEnd[len(trimEnd)-1]
+		if lastCh == '"' || lastCh == '`' || lastCh == '[' {
+			replacePrefix = trimEnd[len(trimEnd)-1:] + currentWord
+			trimEnd = trimEnd[:len(trimEnd)-1]
+		}
+	}
+
+	mk := func(ctx CompletionContext, alias string) cursorAnalysis {
+		return cursorAnalysis{
+			ctx:           ctx,
+			alias:         alias,
+			prefix:        currentWord,
+			replacePrefix: replacePrefix,
+		}
 	}
 
 	toks := lexSQLTokens(trimEnd, hashComment)
 	if len(toks) == 0 {
-		return cursorAnalysis{ctx: CtxKeywordOnly, prefix: currentWord}
+		return mk(CtxKeywordOnly, "")
 	}
 
 	last := toks[len(toks)-1]
-	// 1. alias. 之后
+	// 3. alias. 之后
 	if last.text == "." && len(toks) >= 2 && toks[len(toks)-2].isWord {
-		return cursorAnalysis{
-			ctx:    CtxColumnOfAlias,
-			alias:  toks[len(toks)-2].raw(),
-			prefix: currentWord,
-		}
+		return mk(CtxColumnOfAlias, toks[len(toks)-2].raw())
 	}
 
-	// 2. 函数左括号 fn( 之后
+	// 4. 函数左括号 fn( 之后
 	if last.text == "(" && len(toks) >= 2 && toks[len(toks)-2].isWord {
 		prevUpper := strings.ToUpper(toks[len(toks)-2].raw())
 		if !isClauseStopWord(prevUpper) && prevUpper != "IN" && prevUpper != "VALUES" {
-			return cursorAnalysis{ctx: CtxFuncArg, prefix: currentWord}
+			return mk(CtxFuncArg, "")
 		}
 	}
 
-	// 3. 回溯最近的关键字上下文
-	for i := len(toks) - 1; i >= 0; i-- {
-		if !toks[i].isWord {
-			if toks[i].text == ";" {
-				return cursorAnalysis{ctx: CtxKeywordOnly, prefix: currentWord}
+	// 5. 回溯最近的关键字上下文
+	for idx := len(toks) - 1; idx >= 0; idx-- {
+		if !toks[idx].isWord {
+			if toks[idx].text == ";" {
+				return mk(CtxKeywordOnly, "")
 			}
 			continue
 		}
-		w := strings.ToUpper(toks[i].raw())
+		w := strings.ToUpper(toks[idx].raw())
 		switch w {
 		case "FROM", "JOIN", "UPDATE", "INTO", "DESC", "DESCRIBE":
-			return cursorAnalysis{ctx: CtxTableRef, prefix: currentWord}
+			return mk(CtxTableRef, "")
 		case "TABLE":
-			if i > 0 {
-				prev := strings.ToUpper(toks[i-1].raw())
+			if idx > 0 {
+				prev := strings.ToUpper(toks[idx-1].raw())
 				if prev == "ALTER" || prev == "DROP" || prev == "TRUNCATE" {
-					return cursorAnalysis{ctx: CtxDDLTarget, prefix: currentWord}
+					return mk(CtxDDLTarget, "")
 				}
 			}
 		case "SELECT", "WHERE", "ON", "HAVING", "SET", "AND", "OR":
-			return cursorAnalysis{ctx: CtxColumnExpr, prefix: currentWord}
+			return mk(CtxColumnExpr, "")
 		case "BY":
-			if i > 0 {
-				prev := strings.ToUpper(toks[i-1].raw())
+			if idx > 0 {
+				prev := strings.ToUpper(toks[idx-1].raw())
 				if prev == "GROUP" || prev == "ORDER" {
-					return cursorAnalysis{ctx: CtxColumnExpr, prefix: currentWord}
+					return mk(CtxColumnExpr, "")
 				}
 			}
 		}
 	}
 
-	return cursorAnalysis{ctx: CtxFallback, prefix: currentWord}
+	return mk(CtxFallback, "")
 }
 
 func (c *Completer) getTablesCached(ctx context.Context, sessionID, schema string) []catalog.TableSummary {

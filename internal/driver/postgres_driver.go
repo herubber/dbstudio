@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"dbstudio/internal/core"
 	"dbstudio/internal/dialect"
@@ -489,6 +490,19 @@ func parsePGSentinel(s string) int8 {
 	}
 }
 
+// decodePGText 自动将国产 PG 系（KingbaseES / openGauss）在认证阶段返回的 GBK/GB18030 字节无损转为 UTF-8
+func decodePGText(s string) (string, bool) {
+	if s == "" || (utf8.ValidString(s) && !strings.ContainsRune(s, '\uFFFD')) {
+		return s, false
+	}
+	if !utf8.ValidString(s) {
+		if decoded, err := simplifiedchinese.GB18030.NewDecoder().String(s); err == nil && utf8.ValidString(decoded) && !strings.ContainsRune(decoded, '\uFFFD') {
+			return decoded, true
+		}
+	}
+	return s, true
+}
+
 func mapPGErr(err error, connecting bool) error {
 	if err == nil {
 		return nil
@@ -515,34 +529,35 @@ func mapPGErr(err error, connecting bool) error {
 			code = core.CodeTxAborted
 			retryable = false
 		}
-		msg := pgErr.Message
-		encodingSuspect := !utf8.ValidString(msg) || strings.ContainsRune(msg, '\uFFFD')
-		hint := pgErr.Hint
-		if encodingSuspect && hint == "" {
+		msg, wasNonUTF8 := decodePGText(pgErr.Message)
+		detail, _ := decodePGText(pgErr.Detail)
+		hint, _ := decodePGText(pgErr.Hint)
+		stillSuspect := !utf8.ValidString(msg) || strings.ContainsRune(msg, '\uFFFD')
+		if stillSuspect && hint == "" {
 			hint = "检测到非 UTF-8 错误字符（国产 PG 系服务端认证阶段可能返回 GBK 编码）"
 		}
 		return &core.DbError{
 			Code:            code,
 			SQLState:        pgErr.Code,
 			Message:         msg,
-			Detail:          pgErr.Detail,
+			Detail:          detail,
 			Hint:            hint,
 			Schema:          pgErr.SchemaName,
 			Table:           pgErr.TableName,
 			Column:          pgErr.ColumnName,
 			Constraint:      pgErr.ConstraintName,
-			EncodingSuspect: encodingSuspect,
+			EncodingSuspect: wasNonUTF8 && stillSuspect,
 			Retryable:       retryable,
 			Cause:           err,
 		}
 	}
 
-	rawMsg := err.Error()
-	encodingSuspect := !utf8.ValidString(rawMsg) || strings.ContainsRune(rawMsg, '\uFFFD')
+	rawMsg, wasNonUTF8 := decodePGText(err.Error())
+	stillSuspect := !utf8.ValidString(rawMsg) || strings.ContainsRune(rawMsg, '\uFFFD')
 	if connecting {
 		e := core.NewError(core.CodeConnFailed, "连接 PostgreSQL/国产 PG 库失败: "+rawMsg, err)
-		e.EncodingSuspect = encodingSuspect
-		if encodingSuspect {
+		e.EncodingSuspect = wasNonUTF8 && stillSuspect
+		if stillSuspect {
 			e.Hint = "服务端返回消息含不可解码字节（可能为 GBK 编码认证拒登，请核对用户名/密码/库名）"
 		}
 		return e

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+
 	"dbstudio/internal/core"
 )
 
@@ -117,6 +119,15 @@ func TestPGDecodeSpecialValues(t *testing.T) {
 	raw := decodePGField(17, "bytea", []byte(`\xdeadbeef`))
 	if raw.Kind != core.KindBytes || len(raw.Bytes) != 4 || raw.Bytes[0] != 0xde || raw.Bytes[3] != 0xef {
 		t.Fatalf("PG bytea 解码失败: %+v", raw)
+	}
+	// 验证国产 PG 系（Kingbase/openGauss）GBK 认证报错自动解码为清晰中文 UTF-8
+	gbkMsg, err := simplifiedchinese.GB18030.NewEncoder().String(`数据库 "kingbase" 不存在`)
+	if err != nil {
+		t.Fatalf("编码 GBK 测试样本失败: %v", err)
+	}
+	decoded, wasNonUTF8 := decodePGText(gbkMsg)
+	if !wasNonUTF8 || decoded != `数据库 "kingbase" 不存在` {
+		t.Fatalf("GBK 错误文本解码异常: wasNonUTF8=%v decoded=%q", wasNonUTF8, decoded)
 	}
 }
 

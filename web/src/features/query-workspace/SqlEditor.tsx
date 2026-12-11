@@ -60,6 +60,16 @@ interface SqlEditorProps {
   onRunCurrent: () => void;
 }
 
+const LOCAL_FALLBACK_KEYWORDS = [
+  'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'INNER JOIN', 'RIGHT JOIN',
+  'ON', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'DISTINCT',
+  'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'CREATE TABLE',
+  'ALTER TABLE', 'DROP TABLE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'WITH', 'AS',
+  'AND', 'OR', 'NOT', 'IN', 'IS NULL', 'IS NOT NULL', 'LIKE', 'BETWEEN', 'CASE', 'WHEN', 'THEN', 'END',
+];
+
+const CLAUSE_SPACE_RE = /\b(FROM|JOIN|UPDATE|INTO|TABLE|SELECT|WHERE|ON|SET|BY|AND|OR)\s+$/i;
+
 function mapCompletionType(kind: string): string {
   switch (kind) {
     case 'table':
@@ -130,12 +140,29 @@ export function SqlEditor({
 
     const sqlCompletionSource = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
       const { sessionId: sid, sessionOpen: isOpen, schema: curSchema } = propsRef.current;
-      if (!isOpen || !sid) return null;
 
-      // 仅在显式触发 (Ctrl+Space) 或刚输入标识符/点号时向后端请求补全
-      const beforeWord = ctx.matchBefore(/[A-Za-z0-9_$\u4e00-\u9fa5.]+$/);
-      if (!ctx.explicit && (!beforeWord || beforeWord.from === beforeWord.to)) {
+      const beforeToken = ctx.matchBefore(/[A-Za-z0-9_$\u4e00-\u9fa5."`[\]]+$/);
+      const linePrefix = ctx.state.doc.sliceString(Math.max(0, ctx.pos - 80), ctx.pos);
+      const afterClauseSpace = CLAUSE_SPACE_RE.test(linePrefix);
+
+      if (!ctx.explicit && (!beforeToken || beforeToken.from === beforeToken.to) && !afterClauseSpace) {
         return null;
+      }
+
+      // 会话尚未连通时，提供本地 SQL 关键字兜底提示，避免完全空白
+      if (!isOpen || !sid) {
+        const word = ctx.matchBefore(/[A-Za-z_]+$/);
+        if (!ctx.explicit && (!word || word.from === word.to)) return null;
+        const prefixLower = (word?.text ?? '').toLowerCase();
+        const opts: Completion[] = LOCAL_FALLBACK_KEYWORDS.filter((kw) =>
+          kw.toLowerCase().startsWith(prefixLower),
+        ).map((kw) => ({
+          label: kw,
+          type: 'keyword',
+          detail: '本地关键字（连接后解锁表/列智能补全）',
+          apply: kw,
+        }));
+        return opts.length > 0 ? { from: word ? word.from : ctx.pos, options: opts } : null;
       }
 
       const fullDoc = ctx.state.doc.toString();
@@ -147,7 +174,7 @@ export function SqlEditor({
           sql: fullDoc,
           cursor_pos: cursorBytes,
           schema: curSchema || undefined,
-          limit: 60,
+          limit: 80,
         },
       });
       if (error || !data || !data.items || data.items.length === 0) {
@@ -167,7 +194,7 @@ export function SqlEditor({
       return {
         from,
         options,
-        validFor: /^[A-Za-z0-9_$\u4e00-\u9fa5]*$/,
+        validFor: /^[A-Za-z0-9_$\u4e00-\u9fa5"`[]*$/,
       };
     };
 
@@ -181,8 +208,15 @@ export function SqlEditor({
           },
         },
         {
-          key: 'Ctrl-Shift-r',
-          mac: 'Cmd-Shift-r',
+          key: 'F9',
+          run: () => {
+            propsRef.current.onRunAll();
+            return true;
+          },
+        },
+        {
+          // 使用 Ctrl/Cmd+Shift+Enter（绝不使用 Ctrl+Shift+R，避免触发浏览器强制刷新重置左侧树）
+          key: 'Mod-Shift-Enter',
           run: () => {
             propsRef.current.onRunCurrent();
             return true;
@@ -225,7 +259,7 @@ export function SqlEditor({
         closeBrackets(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        placeholder('-- 输入 SQL，Ctrl+Enter 运行（有选中时仅运行选中内容），Ctrl+Shift+R 运行光标所在语句，Ctrl+Space 智能提示'),
+        placeholder('-- 输入 SQL，Ctrl+Enter / F9 运行（有选中时仅运行选中内容），Ctrl+Shift+Enter 运行光标所在语句，Ctrl+Space 智能提示'),
         autocompletion({
           override: [sqlCompletionSource],
           activateOnTyping: true,

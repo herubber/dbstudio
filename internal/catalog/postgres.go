@@ -148,9 +148,9 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	}
 	escTable := escSQL(table)
 
-	// 1. 表 OID 与基础信息
+	// 1. 表 OID 与基础信息（优先精确匹配大小写，未命中时再忽略大小写回退，兼顾驼峰表名补全）
 	tRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT c.oid::bigint, n.nspname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), '')
+		SELECT c.oid::bigint, n.nspname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), ''), c.relname
 		FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = %s AND c.relname = '%s'
@@ -158,6 +158,24 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	`, schExpr, escTable))
 	if err != nil {
 		return nil, err
+	}
+	if len(tRows) == 0 {
+		tRows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT c.oid::bigint, n.nspname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), ''), c.relname
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = %s AND LOWER(c.relname) = LOWER('%s')
+			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+			LIMIT 1
+		`, schExpr, escTable))
+		if err != nil {
+			return nil, err
+		}
+		if len(tRows) > 0 {
+			if realName := valStr(tRows[0], 4); realName != "" {
+				table = realName
+			}
+		}
 	}
 	if len(tRows) == 0 {
 		return nil, core.NewError(core.CodeNotFound, "表不存在: "+table, nil)

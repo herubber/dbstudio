@@ -342,8 +342,10 @@ func (m *Manager) connectWithMode(
 		return conn, targetDB, err
 	}
 
-	if mode == ModeMaintenance {
-		spec := dialect.SpecFor(profile.Driver)
+	// 维护模式，或未指定任何默认数据库且方言定义了多候选系统库（如 Kingbase: kingbase/test/template1/postgres），
+	// 自动按候选列表逐一探测，避免因服务器不存在第一个默认库名而直接报错。
+	spec := dialect.SpecFor(profile.Driver)
+	if mode == ModeMaintenance || (strings.TrimSpace(profile.Database) == "" && len(spec.MaintenanceDatabases) > 1) {
 		candidates := buildMaintenanceCandidates(spec, profile.Database)
 		var lastErr error
 		for _, cand := range candidates {

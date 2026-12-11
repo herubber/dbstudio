@@ -628,7 +628,14 @@ export function NavigationTree() {
                     >
                       <button
                         type="button"
-                        onClick={() => openNewQueryTab(conn)}
+                        onClick={() => {
+                          const openedForConn = Object.values(openedDatabases).find((d) => d.connId === connId);
+                          const chosenDB = openedForConn?.database || conn.database || '';
+                          const chosenSchema = openedForConn
+                            ? (dbObjects[openedForConn.key]?.schemas[0]?.name ?? '')
+                            : '';
+                          openNewQueryTab(conn, chosenDB, chosenSchema);
+                        }}
                         className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                         title="新建查询"
                       >
@@ -714,7 +721,7 @@ export function NavigationTree() {
                               >
                                 <button
                                   type="button"
-                                  onClick={() => openNewQueryTab(conn, db.name)}
+                                  onClick={() => openNewQueryTab(conn, db.name, cache?.schemas[0]?.name ?? '')}
                                   className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                                   title={`在 ${db.name} 新建查询`}
                                 >

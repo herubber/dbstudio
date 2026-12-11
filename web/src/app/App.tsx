@@ -25,7 +25,6 @@ import {
   openNewQueryTab,
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
-import type { EditorSelectionSnapshot } from '@/features/query-workspace/SqlEditor';
 import { initWSQueryBridge } from '@/features/query-workspace/wsQueryBridge';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
@@ -51,7 +50,6 @@ export function App() {
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
 
-  const [editorSelection, setEditorSelection] = useState<EditorSelectionSnapshot | null>(null);
   const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
 
   // 读取连接列表（用于欢迎页与顶部一键新建查询）
@@ -115,8 +113,21 @@ export function App() {
       openConnectionDialog(null);
       return;
     }
-    const target = (activeTab ? conns.find((c) => c.conn_id === activeTab.connId) : undefined) ?? conns[0]!;
-    openNewQueryTab(target, activeTab?.database || target.database || '');
+    const openedList = Object.values(useWorkbenchStore.getState().openedDatabases);
+    const target =
+      (activeTab ? conns.find((c) => c.conn_id === activeTab.connId) : undefined) ??
+      (openedList[0] ? conns.find((c) => c.conn_id === openedList[0]!.connId) : undefined) ??
+      conns[0]!;
+    // 优先沿用当前页签库 -> 对象树中该连接已打开的数据库 -> 连接配置默认库
+    const openedForTarget = openedList.find((d) => d.connId === target.conn_id);
+    const chosenDB =
+      (activeTab && activeTab.connId === target.conn_id ? activeTab.database : '') ||
+      openedForTarget?.database ||
+      target.database ||
+      '';
+    const chosenSchema =
+      (activeTab && activeTab.connId === target.conn_id ? activeTab.schema : '') || '';
+    openNewQueryTab(target, chosenDB, chosenSchema);
   };
 
   const handleCloseOtherTabs = async (keepId: string) => {
@@ -275,11 +286,7 @@ export function App() {
           {/* 激活页签工作区 或 欢迎引导页 */}
           <div className="flex-1 min-h-0 overflow-hidden">
             {activeTab ? (
-              <QueryWorkspace
-                key={activeTab.id}
-                tab={activeTab}
-                onSelectionSnapshot={setEditorSelection}
-              />
+              <QueryWorkspace key={activeTab.id} tab={activeTab} />
             ) : (
               <div className="h-full flex items-center justify-center p-6 overflow-y-auto">
                 <div className="max-w-2xl w-full space-y-6">
@@ -366,7 +373,7 @@ export function App() {
                     </div>
                     <div>
                       <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] mr-1">
-                        Ctrl+Shift+R
+                        Ctrl+Shift+Enter
                       </kbd>
                       运行当前语句
                     </div>
@@ -385,7 +392,7 @@ export function App() {
       </div>
 
       {/* 底部状态栏 */}
-      <StatusBar editorSelection={activeTab ? editorSelection : null} />
+      <StatusBar />
 
       {/* 页签右键菜单 */}
       {tabCtxMenu && (

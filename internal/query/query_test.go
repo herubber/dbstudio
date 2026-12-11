@@ -143,7 +143,7 @@ func TestRunnerCompleterAndOptimisticEditorOnSQLite(t *testing.T) {
 		t.Fatalf("第2页分页结果异常: p2=%+v err=%v", p2, err)
 	}
 
-	// 4. 方言智能补全（验证 alias. 上下文命中真实列 + FROM 上下文命中真实表）
+	// 4. 方言智能补全（验证 alias. 上下文命中真实列 + FROM 尾随空格上下文命中真实表）
 	cAlias, err := comp.Complete(ctx, CompletionRequest{
 		SessionID: sid,
 		SQL:       "SELECT p. FROM products p",
@@ -151,6 +151,23 @@ func TestRunnerCompleterAndOptimisticEditorOnSQLite(t *testing.T) {
 	})
 	if err != nil || cAlias.Context != CtxColumnOfAlias || len(cAlias.Items) < 3 {
 		t.Fatalf("alias. 补全异常: %+v err=%v", cAlias, err)
+	}
+	cFromSpace, err := comp.Complete(ctx, CompletionRequest{
+		SessionID: sid,
+		SQL:       "SELECT * FROM ",
+		CursorPos: len("SELECT * FROM "),
+	})
+	if err != nil || cFromSpace.Context != CtxTableRef || cFromSpace.Prefix != "" {
+		t.Fatalf("FROM 尾随空格补全异常: %+v err=%v", cFromSpace, err)
+	}
+	foundProducts := false
+	for _, it := range cFromSpace.Items {
+		if it.Label == "products" && it.Kind == ItemTable {
+			foundProducts = true
+		}
+	}
+	if !foundProducts {
+		t.Fatalf("FROM 尾随空格未返回真实表 products: %+v", cFromSpace.Items)
 	}
 
 	// 5. 基于权威真实主键的网格编辑 + 乐观锁冲突检测
@@ -200,5 +217,23 @@ func TestRunnerCompleterAndOptimisticEditorOnSQLite(t *testing.T) {
 	roPlan, err := editor.BeginEdit(ctx, sid, "SELECT COUNT(*) FROM products GROUP BY name", "", "")
 	if err != nil || roPlan.Editable || roPlan.ReadOnlyReason == "" {
 		t.Fatalf("GROUP BY 查询应判定只读: %+v err=%v", roPlan, err)
+	}
+}
+
+func TestAnalyzeCursorContextQuotedAndUnicode(t *testing.T) {
+	// 1. 未闭合双引号前缀 `"Di`：过滤词应为 Di，替换前缀应为 `"Di`，上下文为 CtxTableRef
+	a1 := analyzeCursorContext(`SELECT * FROM "Di`, false)
+	if a1.ctx != CtxTableRef || a1.prefix != "Di" || a1.replacePrefix != `"Di` {
+		t.Fatalf("未闭合引号表名上下文解析异常: %+v", a1)
+	}
+	// 2. 中文标识符前缀
+	a2 := analyzeCursorContext(`SELECT * FROM "Bak_RoleSecurity_批`, false)
+	if a2.ctx != CtxTableRef || a2.prefix != "Bak_RoleSecurity_批" || a2.replacePrefix != `"Bak_RoleSecurity_批` {
+		t.Fatalf("中文表名前缀上下文解析异常: %+v", a2)
+	}
+	// 3. FROM 空格后直接补全
+	a3 := analyzeCursorContext(`SELECT * FROM `, false)
+	if a3.ctx != CtxTableRef || a3.prefix != "" {
+		t.Fatalf("FROM 空格后上下文解析异常: %+v", a3)
 	}
 }

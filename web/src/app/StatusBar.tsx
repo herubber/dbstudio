@@ -1,14 +1,12 @@
 import { Activity, AlertTriangle, Database, Plug, Terminal } from 'lucide-react';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';
-import type { EditorSelectionSnapshot } from '@/features/query-workspace/SqlEditor';
-
-interface StatusBarProps {
-  editorSelection: EditorSelectionSnapshot | null;
-}
+import { useEditorSelectionStore } from '@/features/query-workspace/editorSelectionStore';
 
 /** 底部专业 IDE 状态栏（WS 状态与 RTT / 打开库数 / 活动事务告警 / 光标与选区信息） */
-export function StatusBar({ editorSelection }: StatusBarProps) {
+export function StatusBar() {
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const editorSelection = useEditorSelectionStore((s) => (activeTabId ? s.selection : null));
   const wsStatus = useWSConnectionStore((s) => s.status);
   const rttMs = useWSConnectionStore((s) => s.rttMs);
   const serverVersion = useWSConnectionStore((s) => s.serverVersion);
