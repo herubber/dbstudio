@@ -3,12 +3,14 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowDown,
   ArrowUp,
+  Braces,
   ChevronLeft,
   ChevronRight,
   Columns3,
   Copy,
   Download,
   Eye,
+  FileCode2,
   FileText,
   Filter,
   KeyRound,
@@ -19,15 +21,18 @@ import {
   X,
 } from 'lucide-react';
 import { isWireBytes, type ColumnMeta } from '@/shared/api/types';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import type { WorkbenchTab } from '@/entities/workbench/store';
 import { tabRuntime, useTabRuntime } from '@/entities/query/tabRuntimeStore';
+import { openTextOutputTab } from '@/features/connections/sessionActions';
 import {
   buildRowInsertSQL,
   downloadTextFile,
   exportRowsAsCSV,
   exportRowsAsJSON,
   exportRowsAsSQL,
+  exportRowsAsTSV,
   formatCellText,
   isNumericNativeType,
   parseEditedInput,
@@ -36,6 +41,7 @@ import {
 import { CellInspectorDrawer, type InspectedCellTarget } from './CellInspectorDrawer';
 import { GridEditBar } from './GridEditBar';
 import { RecordFormView } from './RecordFormView';
+import { ResultJsonView } from './ResultJsonView';
 
 interface ResultGridProps {
   tab: WorkbenchTab;
@@ -87,7 +93,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   const rt = useTabRuntime(tab.id);
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
 
-  const [viewMode, setViewMode] = useState<'grid' | 'form'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'form' | 'json'>('grid');
   const [filterText, setFilterText] = useState('');
   const [sortState, setSortState] = useState<{ colIdx: number; dir: 'asc' | 'desc' } | null>(null);
   const [hiddenCols, setHiddenCols] = useState<Record<number, boolean>>({});
@@ -95,13 +101,25 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
   const [colMenuOpen, setColMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportOnlySelected, setExportOnlySelected] = useState(false);
 
-  // 选中单元格集合：`${displayIdx}:${colIdx}`
+  // 选中单元格集合：`${displayIdx}:${colIdx}` + 鼠标按住拖拉圈选状态
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
+  const dragAnchorRef = useRef<{ displayIdx: number; visColPos: number } | null>(null);
+  const isDraggingRef = useRef(false);
   const [activeDisplayRow, setActiveDisplayRow] = useState(0);
   const [editingCell, setEditingCell] = useState<{ displayIdx: number; colIdx: number; draft: string } | null>(null);
   const [inspectedTarget, setInspectedTarget] = useState<InspectedCellTarget | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+
+  // 鼠标抬起结束拖拉圈选
+  useEffect(() => {
+    const onMouseUp = () => {
+      isDraggingRef.current = false;
+    };
+    window.addEventListener('mouseup', onMouseUp);
+    return () => window.removeEventListener('mouseup', onMouseUp);
+  }, []);
 
   // 结果列变化时重置列视图状态
   const colSignature = useMemo(
@@ -347,38 +365,136 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     window.addEventListener('mouseup', onUp);
   };
 
-  const handleSelectCell = (displayIdx: number, colIdx: number, e: React.MouseEvent) => {
+  // 按可见列顺序圈选矩形区域 [r0..r1] × [visCol0..visCol1]
+  const buildRectangularSelection = (
+    r0: number,
+    visCol0: number,
+    r1: number,
+    visCol1: number,
+  ): Set<string> => {
+    const rMin = Math.min(r0, r1);
+    const rMax = Math.min(Math.max(r0, r1), rMin + 2000);
+    const cMin = Math.min(visCol0, visCol1);
+    const cMax = Math.max(visCol0, visCol1);
+    const next = new Set<string>();
+    for (let r = rMin; r <= rMax; r++) {
+      for (let vc = cMin; vc <= cMax; vc++) {
+        const colItem = orderedCols[vc];
+        if (colItem) next.add(`${r}:${colItem.index}`);
+      }
+    }
+    return next;
+  };
+
+  const handleCellMouseDown = (displayIdx: number, colIdx: number, visColPos: number, e: React.MouseEvent) => {
+    if (e.button !== 0) return; // 仅响应左键
+    if (editingCell?.displayIdx === displayIdx && editingCell?.colIdx === colIdx) return;
+    scrollParentRef.current?.focus({ preventScroll: true });
     setActiveDisplayRow(displayIdx);
     const key = `${displayIdx}:${colIdx}`;
     if (e.ctrlKey || e.metaKey) {
+      dragAnchorRef.current = { displayIdx, visColPos };
       setSelectedCells((prev) => {
         const next = new Set(prev);
         if (next.has(key)) next.delete(key);
         else next.add(key);
         return next;
       });
-    } else if (e.shiftKey && selectedCells.size > 0) {
-      const firstKey = Array.from(selectedCells)[0]!;
-      const [r0, c0] = firstKey.split(':').map(Number);
-      const rMin = Math.min(r0!, displayIdx);
-      const rMax = Math.max(r0!, displayIdx);
-      const cMin = Math.min(c0!, colIdx);
-      const cMax = Math.max(c0!, colIdx);
-      const next = new Set<string>();
-      // 保护大区间选区不超过 5000 格，防浏览器卡顿
-      const cappedRMax = Math.min(rMax, rMin + 500);
-      for (let r = rMin; r <= cappedRMax; r++) {
-        for (let c = cMin; c <= cMax; c++) {
-          if (!hiddenCols[c]) next.add(`${r}:${c}`);
-        }
-      }
-      setSelectedCells(next);
+    } else if (e.shiftKey && dragAnchorRef.current) {
+      setSelectedCells(
+        buildRectangularSelection(
+          dragAnchorRef.current.displayIdx,
+          dragAnchorRef.current.visColPos,
+          displayIdx,
+          visColPos,
+        ),
+      );
     } else {
+      dragAnchorRef.current = { displayIdx, visColPos };
+      isDraggingRef.current = true;
       setSelectedCells(new Set([key]));
     }
   };
 
+  const handleCellMouseEnter = (displayIdx: number, visColPos: number) => {
+    if (!isDraggingRef.current || !dragAnchorRef.current) return;
+    setSelectedCells(
+      buildRectangularSelection(
+        dragAnchorRef.current.displayIdx,
+        dragAnchorRef.current.visColPos,
+        displayIdx,
+        visColPos,
+      ),
+    );
+  };
+
+  /** 将当前网格选区提取为有序二维表（列定义 + 行数据，保持当前展示顺序） */
+  const extractSelectedMatrix = (): { cols: ColumnMeta[]; rows: unknown[][] } | null => {
+    if (selectedCells.size === 0) return null;
+    const rowSet = new Set<number>();
+    const colSet = new Set<number>();
+    selectedCells.forEach((key) => {
+      const [rStr, cStr] = key.split(':');
+      rowSet.add(Number(rStr));
+      colSet.add(Number(cStr));
+    });
+    const sortedRows = Array.from(rowSet).sort((a, b) => a - b);
+    const selectedVisibleCols = orderedCols.filter((o) => colSet.has(o.index));
+    if (sortedRows.length === 0 || selectedVisibleCols.length === 0) return null;
+
+    const cols = selectedVisibleCols.map((o) => o.col);
+    const rows = sortedRows.map((dIdx) =>
+      selectedVisibleCols.map((o) =>
+        selectedCells.has(`${dIdx}:${o.index}`) ? getDisplayCellValue(dIdx, o.index) : null,
+      ),
+    );
+    return { cols, rows };
+  };
+
+  /** 复制当前网格圈选内容（单格直出纯文本；多格输出 Excel 兼容 TSV，可选带表头） */
+  const copySelectedCells = async (includeHeader = false) => {
+    const mat = extractSelectedMatrix();
+    if (!mat) {
+      toast.info('请先点选或拖拉圈选网格内容');
+      return;
+    }
+    const text =
+      mat.rows.length === 1 && mat.cols.length === 1 && !includeHeader
+        ? formatCellText(mat.rows[0]![0])
+        : exportRowsAsTSV(mat.cols, mat.rows, includeHeader);
+
+    const ok = await safeCopyText(text);
+    if (ok) {
+      toast.success(
+        mat.rows.length === 1 && mat.cols.length === 1 && !includeHeader
+          ? '已复制选中单元格'
+          : `已复制 ${mat.rows.length} 行 × ${mat.cols.length} 列${includeHeader ? '（含表头）' : ''}，可直接粘贴至 Excel`,
+      );
+    } else {
+      const baseName = (tab.tableName || tab.title || 'selection').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
+      openTextOutputTab(`${baseName}_选区.tsv`, text, 'tsv');
+      toast.warning('浏览器限制自动写入剪贴板', '已将选区打开在编辑器页签中，可直接 Ctrl+A / Ctrl+C 复制');
+    }
+  };
+
+  const handleGridKeyDown = (e: React.KeyboardEvent) => {
+    if (editingCell) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      if (selectedCells.size === 0) return;
+      e.preventDefault();
+      void copySelectedCells(e.shiftKey);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      if (displayRows.length === 0) return;
+      e.preventDefault();
+      // 全选当前可见结果（上限保护 2000 行避免 DOM 卡顿）
+      setSelectedCells(
+        buildRectangularSelection(0, 0, Math.min(displayRows.length - 1, 1999), orderedCols.length - 1),
+      );
+    }
+  };
+
   const handleSelectWholeRow = (displayIdx: number) => {
+    scrollParentRef.current?.focus({ preventScroll: true });
     setActiveDisplayRow(displayIdx);
     const next = new Set<string>();
     for (const item of orderedCols) {
@@ -425,21 +541,71 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     setEditingCell(null);
   };
 
-  const handleExport = (fmt: 'csv' | 'json' | 'sql') => {
+  const handleExport = async (
+    fmt: 'csv' | 'json' | 'sql' | 'tsv',
+    dest: 'download' | 'clipboard' | 'editor',
+    forceSelection = false,
+  ) => {
     setExportMenuOpen(false);
-    const exportCols = orderedCols.map((o) => o.col);
-    const exportRows = displayRows.map((_, dIdx) =>
-      orderedCols.map((o) => getDisplayCellValue(dIdx, o.index)),
-    );
-    const baseName = (tab.tableName || tab.title || 'query_result').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
-    if (fmt === 'csv') {
-      downloadTextFile(`${baseName}.csv`, exportRowsAsCSV(exportCols, exportRows), 'text/csv;charset=utf-8');
-    } else if (fmt === 'json') {
-      downloadTextFile(`${baseName}.json`, exportRowsAsJSON(exportCols, exportRows), 'application/json;charset=utf-8');
+    const useSelection = forceSelection || (exportOnlySelected && selectedCells.size > 0);
+    let exportCols: ColumnMeta[];
+    let exportRows: unknown[][];
+
+    if (useSelection) {
+      const mat = extractSelectedMatrix();
+      if (!mat) {
+        toast.info('当前没有选中的网格区域');
+        return;
+      }
+      exportCols = mat.cols;
+      exportRows = mat.rows;
     } else {
-      downloadTextFile(`${baseName}.sql`, exportRowsAsSQL(tab.tableName || 'target_table', exportCols, exportRows));
+      exportCols = orderedCols.map((o) => o.col);
+      exportRows = displayRows.map((_, dIdx) =>
+        orderedCols.map((o) => getDisplayCellValue(dIdx, o.index)),
+      );
     }
-    toast.success(`已导出 ${exportRows.length} 行 (${fmt.toUpperCase()})`);
+
+    const baseName = (tab.tableName || tab.title || 'query_result').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
+    let content = '';
+    let mime = 'text/plain;charset=utf-8';
+    if (fmt === 'csv') {
+      content = exportRowsAsCSV(exportCols, exportRows);
+      mime = 'text/csv;charset=utf-8';
+    } else if (fmt === 'json') {
+      content = exportRowsAsJSON(exportCols, exportRows, true);
+      mime = 'application/json;charset=utf-8';
+    } else if (fmt === 'tsv') {
+      content = exportRowsAsTSV(exportCols, exportRows, true);
+    } else {
+      content = exportRowsAsSQL(tab.tableName || 'target_table', exportCols, exportRows);
+    }
+
+    const scopeLabel = useSelection ? `选中 ${exportRows.length} 行` : `${exportRows.length} 行`;
+
+    if (dest === 'download') {
+      downloadTextFile(`${baseName}.${fmt}`, content, mime);
+      toast.success(`已下载 ${scopeLabel} (${fmt.toUpperCase()})`);
+      return;
+    }
+
+    if (dest === 'editor') {
+      openTextOutputTab(`${baseName}${useSelection ? '_选区' : ''}.${fmt}`, content, fmt);
+      toast.success(`已将 ${scopeLabel} (${fmt.toUpperCase()}) 发送到新编辑器页签`);
+      return;
+    }
+
+    // 复制到剪贴板（剪贴板受限时自动降级为打开编辑器页签，永不丢数据）
+    const ok = await safeCopyText(content);
+    if (ok) {
+      toast.success(`已复制 ${scopeLabel} (${fmt.toUpperCase()}) 到剪贴板`);
+    } else {
+      openTextOutputTab(`${baseName}.${fmt}`, content, fmt);
+      toast.warning(
+        '浏览器限制自动写入剪贴板',
+        `已自动将 ${scopeLabel} 打开在编辑器页签中，按 Ctrl+A / Ctrl+C 即可复制`,
+      );
+    }
   };
 
   if (rt.columns.length === 0) {
@@ -477,7 +643,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             )}
           </div>
 
-          {/* 网格 / 表单视图切换 */}
+          {/* 网格 / 表单 / JSON 三视图切换 */}
           <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden">
             <button
               type="button"
@@ -487,7 +653,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
               }`}
-              title="电子表格视图"
+              title="电子表格视图（支持鼠标拖拉圈选与 Ctrl+C 复制）"
             >
               <Table2 className="w-3.5 h-3.5" />
               网格
@@ -504,6 +670,19 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             >
               <LayoutList className="w-3.5 h-3.5" />
               表单
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('json')}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs cursor-pointer border-l border-[var(--border-subtle)] ${
+                viewMode === 'json'
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="JSON 结构化视图（支持格式化/紧凑/NDJSON）"
+            >
+              <Braces className="w-3.5 h-3.5" />
+              JSON
             </button>
           </div>
 
@@ -572,7 +751,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             )}
           </div>
 
-          {/* 快捷离线导出 */}
+          {/* 离线导出矩阵：格式 (CSV/JSON/SQL/TSV) × 去向 (下载 / 复制到剪贴板 / 发送到编辑器) */}
           <div className="relative">
             <button
               type="button"
@@ -581,34 +760,71 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                 setColMenuOpen(false);
               }}
               className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              title="将当前筛选结果导出为本地文件"
+              title="导出结果：支持下载文件、复制到剪贴板或发送到新编辑器页签"
             >
               <Download className="w-3.5 h-3.5" />
               导出
             </button>
             {exportMenuOpen && (
-              <div className="absolute left-0 top-full mt-1 z-30 w-36 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleExport('csv')}
-                  className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  导出为 CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('json')}
-                  className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  导出为 JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('sql')}
-                  className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  导出为 SQL INSERT
-                </button>
+              <div className="absolute left-0 top-full mt-1 z-30 w-72 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2 text-xs space-y-1.5">
+                <div className="flex items-center justify-between pb-1.5 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
+                  <span>选择导出格式与目标</span>
+                  {selectedCells.size > 0 && (
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--accent-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={exportOnlySelected}
+                        onChange={(e) => setExportOnlySelected(e.target.checked)}
+                      />
+                      仅导出选区
+                    </label>
+                  )}
+                </div>
+
+                {(
+                  [
+                    { fmt: 'csv', label: 'CSV' },
+                    { fmt: 'json', label: 'JSON' },
+                    { fmt: 'sql', label: 'SQL INSERT' },
+                    { fmt: 'tsv', label: 'TSV (Excel)' },
+                  ] as const
+                ).map(({ fmt, label }) => (
+                  <div
+                    key={fmt}
+                    className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)]/60"
+                  >
+                    <span className="font-medium text-[var(--text-primary)]">{label}</span>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleExport(fmt, 'clipboard')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title={`复制 ${label} 到剪贴板`}
+                      >
+                        <Copy className="w-3 h-3" />
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport(fmt, 'editor')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title={`将 ${label} 打开到新编辑器页签（剪贴板受限时可用）`}
+                      >
+                        <FileCode2 className="w-3 h-3 text-[var(--accent-primary)]" />
+                        编辑器
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport(fmt, 'download')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title={`下载 ${label} 文件到本地`}
+                      >
+                        <Download className="w-3 h-3" />
+                        下载
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -658,7 +874,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
         )}
       </div>
 
-      {/* 主体：虚拟网格 或 单条记录表单视图 */}
+      {/* 主体：虚拟网格 / 单条记录表单视图 / JSON 视图 */}
       {viewMode === 'form' ? (
         <div className="flex-1 min-h-0">
           <RecordFormView
@@ -677,8 +893,23 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             onUpdateCell={writeDisplayCellValue}
           />
         </div>
+      ) : viewMode === 'json' ? (
+        <div className="flex-1 min-h-0">
+          <ResultJsonView
+            title={tab.tableName || tab.title || 'query_result'}
+            columns={orderedCols.map((o) => o.col)}
+            rows={displayRows.map((_, dIdx) =>
+              orderedCols.map((o) => getDisplayCellValue(dIdx, o.index)),
+            )}
+          />
+        </div>
       ) : (
-        <div ref={scrollParentRef} className="flex-1 min-h-0 overflow-auto relative select-none">
+        <div
+          ref={scrollParentRef}
+          tabIndex={0}
+          onKeyDown={handleGridKeyDown}
+          className="flex-1 min-h-0 overflow-auto relative select-none focus:outline-none"
+        >
           <div style={{ width: totalTableWidth, minWidth: '100%' }}>
             {/* 固定表头 */}
             <div
@@ -778,7 +1009,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                     </div>
 
                     {/* 数据列 */}
-                    {orderedCols.map(({ col, index }) => {
+                    {orderedCols.map(({ col, index }, visColPos) => {
                       const w = colWidths[index] ?? DEFAULT_COL_WIDTH;
                       const isPinned = !!pinnedCols[index];
                       const cellKey = `${displayIdx}:${index}`;
@@ -798,7 +1029,8 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                             width: w,
                             left: isPinned ? pinnedOffsets[index] : undefined,
                           }}
-                          onClick={(e) => handleSelectCell(displayIdx, index, e)}
+                          onMouseDown={(e) => handleCellMouseDown(displayIdx, index, visColPos, e)}
+                          onMouseEnter={() => handleCellMouseEnter(displayIdx, visColPos)}
                           onDoubleClick={() => handleDoubleClickCell(displayIdx, index)}
                           onContextMenu={(e) => {
                             e.preventDefault();
@@ -875,6 +1107,9 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
 
         {selectionStats && (
           <div className="flex items-center gap-3 font-mono-code text-[11px]">
+            <span className="text-[var(--text-muted)] font-sans hidden md:inline">
+              Ctrl+C 复制 · Ctrl+Shift+C 含表头
+            </span>
             <span>计数: {selectionStats.count}</span>
             <span>非空: {selectionStats.nonNull}</span>
             {selectionStats.numCount > 0 && (
@@ -892,23 +1127,58 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       {/* 右键上下文菜单 */}
       {ctxMenu && (
         <div
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.min(ctxMenu.y, window.innerHeight - 240) }}
-          className="fixed z-50 w-48 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 text-xs"
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 220), top: Math.min(ctxMenu.y, window.innerHeight - 320) }}
+          className="fixed z-50 w-52 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 text-xs"
           onClick={(e) => e.stopPropagation()}
         >
           <button
             type="button"
-            onClick={async () => {
-              const v = getDisplayCellValue(ctxMenu.displayIdx, ctxMenu.colIdx);
-              await navigator.clipboard.writeText(formatCellText(v));
-              toast.success('已复制单元格值');
+            onClick={() => {
+              void copySelectedCells(false);
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Copy className="w-3.5 h-3.5" />
+              {selectedCells.size > 1 ? `复制选区 (${selectedCells.size} 格)` : '复制单元格'}
+            </span>
+            <span className="text-[10px] text-[var(--text-muted)]">Ctrl+C</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void copySelectedCells(true);
               setCtxMenu(null);
             }}
             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
           >
-            <Copy className="w-3.5 h-3.5" />
-            复制单元格
+            <Copy className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            复制选区（含表头 TSV）
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleExport('json', 'clipboard', true);
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Braces className="w-3.5 h-3.5" />
+            复制选区为 JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleExport('tsv', 'editor', true);
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <FileCode2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            将选区发送到编辑器
+          </button>
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
           <button
             type="button"
             onClick={() => {
@@ -938,8 +1208,12 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             onClick={async () => {
               const rowArr = rt.columns.map((_, i) => getDisplayCellValue(ctxMenu.displayIdx, i));
               const sql = buildRowInsertSQL(tab.tableName || 'target_table', rt.columns, rowArr);
-              await navigator.clipboard.writeText(sql);
-              toast.success('已复制整行为 SQL INSERT');
+              const ok = await safeCopyText(sql);
+              if (ok) toast.success('已复制整行为 SQL INSERT');
+              else {
+                openTextOutputTab(`${tab.tableName || 'row'}.sql`, sql, 'sql');
+                toast.warning('剪贴板受限，已发送到编辑器页签');
+              }
               setCtxMenu(null);
             }}
             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"

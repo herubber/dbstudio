@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Ban, Check, Copy, FileCode2, FileText, Hash, X } from 'lucide-react';
 import { isWireBytes, type ColumnMeta } from '@/shared/api/types';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { base64ToHexDump, formatByteSize, parseEditedInput, toEditableString, tryFormatJSON } from './cellFormat';
 
@@ -73,12 +74,9 @@ export function CellInspectorDrawer({ target, onClose }: CellInspectorDrawerProp
           : isNull
             ? 'NULL'
             : toEditableString(target.value);
-    try {
-      await navigator.clipboard.writeText(content);
-      toast.success('已复制单元格内容');
-    } catch {
-      toast.error('复制失败');
-    }
+    const ok = await safeCopyText(content);
+    if (ok) toast.success('已复制单元格内容');
+    else toast.error('浏览器限制写入剪贴板，请直接在框内选中按 Ctrl+C 复制');
   };
 
   const handleSave = () => {

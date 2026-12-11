@@ -79,6 +79,9 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     staleTime: 60_000,
   });
 
+  // 在当前查询工作区激活时，全局拦截 Ctrl+R / Cmd+R（兼容 Navicat 习惯运行 SQL，同时防止浏览器刷新重置左侧对象树）
+  const triggerRunRef = useRef<(mode: 'all' | 'current') => void>(() => {});
+
   // 针对表数据预览页签（双击对象树表打开）：首次建连完成后自动执行一次预览查询
   const autoRanRef = useRef(false);
   useEffect(() => {
@@ -129,6 +132,23 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       toast.error('语句解析失败', extractApiError(err));
     }
   };
+
+  triggerRunRef.current = (mode) => {
+    void triggerRun(mode);
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        triggerRunRef.current(e.shiftKey ? 'current' : 'all');
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
 
   const handleRebindDatabase = async (nextDB: string) => {
     if (!nextDB || nextDB === tab.database || tab.sessionStatus !== 'open') return;
@@ -196,7 +216,7 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                 disabled={tab.sessionStatus === 'connecting'}
                 onClick={() => void triggerRun('all')}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white disabled:opacity-45 cursor-pointer"
-                title="运行全部或已选中的 SQL (Ctrl+Enter)"
+                title="运行全部或已选中的 SQL (Ctrl+Enter / Ctrl+R / F9)"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 运行

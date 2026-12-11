@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Command,
   Database,
+  FileCode2,
   FilePlus2,
   Moon,
   PanelLeft,
@@ -26,6 +27,7 @@ import {
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
 import { initWSQueryBridge } from '@/features/query-workspace/wsQueryBridge';
+import { TextOutputWorkspace } from '@/features/result-grid/TextOutputWorkspace';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -249,7 +251,11 @@ export function App() {
                     }`}
                     title={`${t.connName}${t.database ? ` / ${t.database}` : ''} (${t.driver})`}
                   >
-                    <DialectBadge driver={t.driver} size="xs" />
+                    {t.kind === 'text' ? (
+                      <FileCode2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                    ) : (
+                      <DialectBadge driver={t.driver} size="xs" />
+                    )}
                     {t.kind === 'table-data' && (
                       <Table2 className="w-3 h-3 text-[var(--accent-primary)] shrink-0" />
                     )}
@@ -260,7 +266,7 @@ export function App() {
                         title="此页签有未提交事务"
                       />
                     )}
-                    {t.sessionStatus === 'disconnected' && (
+                    {t.kind !== 'text' && t.sessionStatus === 'disconnected' && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
                         title="已断开"
@@ -286,7 +292,11 @@ export function App() {
           {/* 激活页签工作区 或 欢迎引导页 */}
           <div className="flex-1 min-h-0 overflow-hidden">
             {activeTab ? (
-              <QueryWorkspace key={activeTab.id} tab={activeTab} />
+              activeTab.kind === 'text' ? (
+                <TextOutputWorkspace key={activeTab.id} tab={activeTab} />
+              ) : (
+                <QueryWorkspace key={activeTab.id} tab={activeTab} />
+              )
             ) : (
               <div className="h-full flex items-center justify-center p-6 overflow-y-auto">
                 <div className="max-w-2xl w-full space-y-6">
@@ -367,7 +377,7 @@ export function App() {
                   <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
                     <div>
                       <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] mr-1">
-                        Ctrl+Enter
+                        Ctrl+Enter / Ctrl+R
                       </kbd>
                       运行 SQL
                     </div>

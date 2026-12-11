@@ -174,7 +174,7 @@ export function exportRowsAsCSV(cols: ColumnMeta[], rows: unknown[][]): string {
   return '\uFEFF' + [header, ...lines].join('\r\n');
 }
 
-export function exportRowsAsJSON(cols: ColumnMeta[], rows: unknown[][]): string {
+export function exportRowsAsJSON(cols: ColumnMeta[], rows: unknown[][], pretty = true): string {
   const list = rows.map((row) => {
     const obj: Record<string, unknown> = {};
     cols.forEach((c, i) => {
@@ -182,7 +182,39 @@ export function exportRowsAsJSON(cols: ColumnMeta[], rows: unknown[][]): string 
     });
     return obj;
   });
-  return JSON.stringify(list, null, 2);
+  return pretty ? JSON.stringify(list, null, 2) : JSON.stringify(list);
+}
+
+export function exportRowsAsNDJSON(cols: ColumnMeta[], rows: unknown[][]): string {
+  return rows
+    .map((row) => {
+      const obj: Record<string, unknown> = {};
+      cols.forEach((c, i) => {
+        obj[c.name] = row[i] ?? null;
+      });
+      return JSON.stringify(obj);
+    })
+    .join('\n');
+}
+
+/** 导出为制表符分隔 TSV（可直接粘贴到 Excel / WPS / 飞书表格完美分列对齐） */
+export function exportRowsAsTSV(cols: ColumnMeta[], rows: unknown[][], includeHeader = false): string {
+  const cleanCell = (val: unknown): string => {
+    if (val === null || val === undefined) return '';
+    const s = formatCellText(val);
+    if (/[\t\r\n"]/.test(s)) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  const lines: string[] = [];
+  if (includeHeader) {
+    lines.push(cols.map((c) => cleanCell(c.name)).join('\t'));
+  }
+  for (const row of rows) {
+    lines.push(cols.map((_, i) => cleanCell(row[i])).join('\t'));
+  }
+  return lines.join('\n');
 }
 
 export function exportRowsAsSQL(tableName: string, cols: ColumnMeta[], rows: unknown[][]): string {

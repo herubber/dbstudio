@@ -3,6 +3,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers } from '@codemirror/view';
 import { Copy, FilePlus2 } from 'lucide-react';
 import { Modal } from '@/shared/ui/Modal';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { buildEditorTheme, buildSqlLanguageExtension } from '@/features/query-workspace/sqlDialectExt';
@@ -63,12 +64,9 @@ export function SourceViewerDialog() {
   }, [viewer.open, viewer.sql, viewer.dialect, theme]);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(viewer.sql);
-      toast.success('已复制到剪贴板');
-    } catch {
-      toast.error('复制失败，请手动选中复制');
-    }
+    const ok = await safeCopyText(viewer.sql);
+    if (ok) toast.success('已复制到剪贴板');
+    else toast.error('浏览器限制写入剪贴板，可点击「发送到新查询页签」或手动选中复制');
   };
 
   const handleSendToQuery = () => {

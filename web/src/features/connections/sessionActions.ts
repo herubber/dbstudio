@@ -158,10 +158,40 @@ export async function closeDatabaseScope(connId: string, database: string): Prom
   store.disconnectTabsByScope(connId, database);
 }
 
+/** 打开一个不占数据库连接的纯文本/JSON/CSV/SQL 输出编辑器页签（方便剪贴板受限时自由全选复制或二次编辑） */
+export function openTextOutputTab(
+  title: string,
+  content: string,
+  format: 'json' | 'csv' | 'sql' | 'tsv' = 'json',
+): string {
+  const tabId = newId('txt');
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'text',
+    title,
+    connId: '',
+    connName: format.toUpperCase(),
+    driver: format === 'sql' ? 'sql' : format,
+    database: '',
+    schema: '',
+    textFormat: format,
+    sql: content,
+    sessionId: '',
+    sessionStatus: 'disconnected',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  return tabId;
+}
+
 /** 刷新或 WS 重连后，自动重新连接所有非主动断开的页签（宽限期内同 ID 零感收养） */
 export async function restoreTabsAfterReconnect(): Promise<void> {
   const tabs = useWorkbenchStore.getState().tabs;
   for (const t of tabs) {
+    if (t.kind === 'text') continue;
     if (t.sessionStatus !== 'disconnected' && t.sessionStatus !== 'open') {
       await ensureTabSession(t.id);
     }

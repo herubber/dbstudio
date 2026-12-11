@@ -3,7 +3,7 @@ import type { Capabilities, TxSnapshot } from '@/shared/api/types';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
-export type TabKind = 'query' | 'table-data';
+export type TabKind = 'query' | 'table-data' | 'text';
 
 export interface WorkbenchTab {
   id: string;
@@ -15,6 +15,8 @@ export interface WorkbenchTab {
   database: string;
   schema: string;
   tableName?: string;
+  /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
+  textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
   /** 服务端会话句柄（与 tab.id 解耦，支持刷新宽限期收养与断连保留草稿） */
   sessionId: string;
@@ -46,6 +48,8 @@ interface PersistedTabSnapshot {
   database: string;
   schema: string;
   tableName?: string;
+  /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
+  textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
   sessionId: string;
   wasDisconnected?: boolean;
@@ -99,6 +103,7 @@ function saveTabSnapshot(tabs: WorkbenchTab[], activeTabId: string | null): void
       database: t.database,
       schema: t.schema,
       tableName: t.tableName,
+      textFormat: t.textFormat,
       sql: t.sql,
       sessionId: t.sessionId,
       wasDisconnected: t.sessionStatus === 'disconnected',

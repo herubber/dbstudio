@@ -208,6 +208,23 @@ export function SqlEditor({
           },
         },
         {
+          // 兼容 Navicat 习惯：Ctrl+R / Cmd+R 运行选中或全部 SQL，同时拦截浏览器刷新（防止误刷重置左侧树）
+          key: 'Mod-r',
+          preventDefault: true,
+          run: () => {
+            propsRef.current.onRunAll();
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-r',
+          preventDefault: true,
+          run: () => {
+            propsRef.current.onRunCurrent();
+            return true;
+          },
+        },
+        {
           key: 'F9',
           run: () => {
             propsRef.current.onRunAll();
@@ -215,7 +232,6 @@ export function SqlEditor({
           },
         },
         {
-          // 使用 Ctrl/Cmd+Shift+Enter（绝不使用 Ctrl+Shift+R，避免触发浏览器强制刷新重置左侧树）
           key: 'Mod-Shift-Enter',
           run: () => {
             propsRef.current.onRunCurrent();
@@ -259,7 +275,7 @@ export function SqlEditor({
         closeBrackets(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        placeholder('-- 输入 SQL，Ctrl+Enter / F9 运行（有选中时仅运行选中内容），Ctrl+Shift+Enter 运行光标所在语句，Ctrl+Space 智能提示'),
+        placeholder('-- 输入 SQL，Ctrl+Enter / Ctrl+R / F9 运行（有选中时仅运行选中内容），Ctrl+Shift+Enter 运行当前语句，Ctrl+Space 智能提示'),
         autocompletion({
           override: [sqlCompletionSource],
           activateOnTyping: true,
