@@ -234,8 +234,9 @@ func compareTemporalSemantic(a, b core.Value, trunc time.Duration) (equal bool, 
 		bt = bt.UTC()
 	}
 	if trunc > 0 {
-		at = at.Truncate(trunc)
-		bt = bt.Truncate(trunc)
+		// 同时兼容异构迁移中「截断(Truncate)」与「四舍五入(Round)」两种小数位落盘方式：
+		// 例如 MSSQL datetimeoffset(7) .1214336 写入 PG/Kingbase timestamptz(6) 会四舍五入为 .121434
+		return at.Truncate(trunc).Equal(bt.Truncate(trunc)) || at.Round(trunc).Equal(bt.Round(trunc)), true
 	}
 	return at.Equal(bt), true
 }
@@ -263,12 +264,17 @@ func parseTemporalInstant(raw string) (t time.Time, hasTZ bool, ok bool) {
 
 	tzLayouts := []string{
 		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999Z07:00:00",
+		"2006-01-02 15:04:05.999999999-07:00:00",
 		"2006-01-02 15:04:05.999999999Z07:00",
 		"2006-01-02 15:04:05.999999999-07:00",
 		"2006-01-02 15:04:05.999999999-0700",
 		"2006-01-02 15:04:05.999999999-07",
+		"2006-01-02T15:04:05.999999999-07:00:00",
 		"2006-01-02T15:04:05.999999999-0700",
 		"2006-01-02T15:04:05.999999999-07",
+		"2006-01-02 15:04:05Z07:00:00",
+		"2006-01-02 15:04:05-07:00:00",
 		"2006-01-02 15:04:05Z07:00",
 		"2006-01-02 15:04:05-07:00",
 		"2006-01-02 15:04:05-0700",

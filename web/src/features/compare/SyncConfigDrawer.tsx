@@ -37,9 +37,9 @@ interface SyncConfigDrawerProps {
 
 const SYNC_MODE_OPTIONS: Array<{ value: '' | NonNullable<TableSyncRule['sync_mode']>; label: string }> = [
   { value: '', label: '继承全局开关' },
-  { value: 'insert_only', label: '仅新增 (insert_only · 大附件/流水)' },
-  { value: 'upsert', label: '增+改不删 (upsert · 核心单据推荐)' },
-  { value: 'skip', label: '锁定跳过 (skip · 系统/权限表)' },
+  { value: 'insert_only', label: '仅新增 (insert_only · 流水/日志)' },
+  { value: 'upsert', label: '增+改不删 (upsert · 业务表推荐)' },
+  { value: 'skip', label: '锁定跳过 (skip · 保护目标表)' },
   { value: 'full_sync', label: '全量增+改+删 (full_sync · 高危)' },
 ];
 
@@ -321,7 +321,7 @@ export function SyncConfigDrawer({
             </div>
 
             <div className="text-[11px] text-[var(--text-muted)]">
-              提示：对不维护 UpdateTime 的核心单据表留空 WHERE 走全表主键流式归并 + `upsert`（不删并行期新单）；对千万级附件/日志表配置 `insert_only` + `CreatedTime &gt;= 'T0'` 窗口；对新库已改造权限表设为 `skip` 锁定跳过。
+              提示：常规业务表可留空 WHERE 走全表主键流式归并 + `upsert`（默认保留目标库独有行）；大流量只增表可配 `insert_only` + 时间窗口；已改造或无需同步的表可设为 `skip`。
             </div>
           </div>
         )}
@@ -342,7 +342,7 @@ export function SyncConfigDrawer({
                   比对前先对源端数据应用列变换（强烈推荐）
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  例如目标库历史附件已转为 `uploads/...` 而源库仍为 `uploads\...`，开启后变换再比对直接判定相同，彻底消除数十万行老附件假 UPDATE！
+                  开启后先按下方规则归一化源端字段值，再与目标端做差异比对，可避免因格式/编码/分隔符约定不同产生的大量假 UPDATE。
                 </div>
               </div>
             </label>
@@ -408,7 +408,7 @@ export function SyncConfigDrawer({
                   }
                   className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
                 >
-                  插入 PG/Kingbase 割接模板
+                  插入 PG 系收尾示例
                 </button>
               </div>
               <textarea

@@ -1,4 +1,4 @@
-import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import type { ColumnTransformRule } from '@/shared/api/types';
 
 interface TransformRulesEditorProps {
@@ -20,7 +20,7 @@ const OP_OPTIONS: Array<{ value: ColumnTransformRule['op']; label: string; needF
 
 /**
  * 通用列级值变换规则编辑器（比对同步 / 离线导入 / 在线传输共用）：
- * 内置一键路径反斜杠转正斜杠、去空白、空串转 NULL 快捷模板。
+ * 仅提供通用字段清洗原语（子串/正则替换、去空白、空串转 NULL、前后缀），不耦合任何具体业务场景。
  */
 export function TransformRulesEditor({
   rules,
@@ -37,51 +37,20 @@ export function TransformRulesEditor({
     <div className="space-y-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <span className="text-[11px] text-[var(--text-secondary)]">
-          按顺序执行列级值变换（共 {rules.length} 条；表名留空或 `*` 匹配全部表）
+          按顺序执行通用列级值变换（共 {rules.length} 条；表名留空或 `*` 匹配全部表）
         </span>
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              addRule({
-                table: defaultTable,
-                column: 'FilePath',
-                op: 'replace',
-                from: '\\',
-                to: '/',
-              })
-            }
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--accent-primary)]/40 text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 text-[11px] cursor-pointer"
-          >
-            <Sparkles className="w-3 h-3" /> + 路径 \ → /
-          </button>
-          <button
-            type="button"
-            onClick={() => addRule({ table: defaultTable, column: '*', op: 'trim' })}
-            className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
-          >
-            + 去空白
-          </button>
-          <button
-            type="button"
-            onClick={() => addRule({ table: defaultTable, column: '*', op: 'empty_to_null' })}
-            className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
-          >
-            + 空串→NULL
-          </button>
-          <button
-            type="button"
-            onClick={() => addRule({ table: defaultTable, column: '', op: 'replace', from: '', to: '' })}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
-          >
-            <Plus className="w-3 h-3" /> 添加规则
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => addRule({ table: defaultTable, column: '', op: 'replace', from: '', to: '' })}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--accent-primary)]/40 text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 text-[11px] cursor-pointer"
+        >
+          <Plus className="w-3 h-3" /> 添加变换规则
+        </button>
       </div>
 
       {rules.length === 0 ? (
         <div className="px-3 py-2.5 rounded border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] text-center">
-          暂未配置列级值变换（例如将 Windows 附件路径 `\` 统一替换为 Linux `/`）
+          暂未配置列级值变换（支持子串/正则替换、去首尾空白、空串转 NULL、加前缀/后缀；具体业务规则可随迁移方案保存复用）
         </div>
       ) : (
         <div className={`space-y-1.5 ${compact ? 'max-h-36 overflow-y-auto pr-1' : ''}`}>
@@ -105,7 +74,7 @@ export function TransformRulesEditor({
                   onChange={(e) =>
                     onChange(rules.map((it, i) => (i === idx ? { ...it, column: e.target.value } : it)))
                   }
-                  placeholder="列名（如 FilePath 或 *）"
+                  placeholder="列名或 *"
                   className={`${hideTableField ? 'col-span-3' : 'col-span-2'} px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]`}
                 />
                 <select

@@ -18,13 +18,25 @@ import (
 func boolPtr(v bool) *bool { return &v }
 
 func TestHeterogeneousSemanticValueEquality(t *testing.T) {
-	// 1. MSSQL datetimeoffset(7) +08:00 vs KingbaseES timestamptz(6) UTC -> 默认 microsecond 精度应判等
+	// 1. MSSQL datetimeoffset(7) +08:00 vs KingbaseES timestamptz(6) UTC -> 默认 microsecond 精度应同时兼容截断与四舍五入
 	mssqlTS := core.TemporalValueOf("2026-12-03 10:00:00.1234567 +08:00", "timestamptz", 0)
 	kbTS := core.TemporalValueOf("2026-12-03T02:00:00.123456Z", "timestamptz", 0)
+	kbTSRounded := core.TemporalValueOf("2026-12-03 10:00:00.123457+08", "timestamptz", 0)
 	kbPGText := core.TextValue("2026-12-03 02:00:00.123456+00")
 
 	if !valuesEqualWithOptions(mssqlTS, kbTS, CompareOptions{}) {
-		t.Fatalf("默认微秒精度下 MSSQL datetimeoffset(7)+08:00 与 Kingbase timestamptz(6) UTC 应相等")
+		t.Fatalf("默认微秒精度下 MSSQL datetimeoffset(7)+08:00 与 Kingbase 截断 timestamptz(6) UTC 应相等")
+	}
+	if !valuesEqualWithOptions(mssqlTS, kbTSRounded, CompareOptions{}) {
+		t.Fatalf("默认微秒精度下 MSSQL datetimeoffset(7) .1234567 与 Kingbase 四舍五入 .123457 应相等")
+	}
+	// 公元 1 年历史 LMT 秒级时区偏移（如 PG/Kingbase Asia/Shanghai +07:36:42 vs MSSQL 0001-01-01T00:00:00Z）
+	if !valuesEqualWithOptions(
+		core.TemporalValueOf("0001-01-01T00:00:00Z", "timestamptz", 0),
+		core.TemporalValueOf("0001-01-01 07:36:42+07:36:42", "timestamptz", 0),
+		CompareOptions{},
+	) {
+		t.Fatalf("历史 LMT 秒级时区偏移 (+07:36:42) 与 UTC 零点应语义等价")
 	}
 	if !valuesEqualWithOptions(mssqlTS, kbPGText, CompareOptions{TemporalPrecision: "microsecond"}) {
 		t.Fatalf("跨 Temporal 与文本时间串在微秒精度下应相等")
