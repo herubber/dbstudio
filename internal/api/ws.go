@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	"dbstudio/internal/core"
 )
@@ -32,6 +33,7 @@ type WSHelloPayload struct {
 // WSHelloAck 握手成功响应体
 type WSHelloAck struct {
 	ProtocolVersion int            `json:"protocol_version"`
+	ClientID        string         `json:"client_id"`
 	Server          core.BuildInfo `json:"server"`
 }
 
@@ -58,6 +60,16 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(16 << 20) // 单帧上限 16 MiB
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+
+	clientID := "ws-" + uuid.NewString()
+	defer func() {
+		if s.sessions != nil {
+			closed, orphaned := s.sessions.OnClientDisconnect(context.Background(), clientID)
+			if closed > 0 || orphaned > 0 {
+				slog.Info("WS 断开会话分流清理完成", "client_id", clientID, "ephemeral_closed", closed, "orphaned", orphaned)
+			}
+		}
+	}()
 
 	// 单写 goroutine 串行化发送帧，消除并发写冲突
 	outCh := make(chan WSEnvelope, 128)
@@ -125,14 +137,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 每条消息独立 goroutine 分发，防单条慢消息阻塞主接收循环
-		go s.dispatchWSMessage(ctx, req, send)
+		go s.dispatchWSMessage(ctx, clientID, req, send)
 	}
 
 	cancel()
 	<-writeDone
 }
 
-func (s *Server) dispatchWSMessage(_ context.Context, req WSEnvelope, send func(msgType, id string, payload any)) {
+func (s *Server) dispatchWSMessage(_ context.Context, clientID string, req WSEnvelope, send func(msgType, id string, payload any)) {
 	switch req.Type {
 	case "system.hello":
 		var hello WSHelloPayload
@@ -149,6 +161,7 @@ func (s *Server) dispatchWSMessage(_ context.Context, req WSEnvelope, send func(
 		}
 		send("system.hello.ok", req.ID, WSHelloAck{
 			ProtocolVersion: WSProtocolVersion,
+			ClientID:        clientID,
 			Server:          core.GetBuildInfo(),
 		})
 

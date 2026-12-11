@@ -1,0 +1,431 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+
+	"dbstudio/internal/core"
+)
+
+// Store 本地加密配置与元数据仓库（纯 Go SQLite + AES-256-GCM）
+type Store struct {
+	mu       sync.RWMutex
+	db       *sql.DB
+	box      *SecretBox
+	keyDesc  string
+	dataDir  string
+	dbPath   string
+}
+
+// secretBundle 统一打包加密落盘的全部敏感字段，绝不明文写入 SQLite
+type secretBundle struct {
+	Password      string `json:"password,omitempty"`
+	SSLClientKey  string `json:"ssl_client_key,omitempty"`
+	SSHSecret     string `json:"ssh_secret,omitempty"`
+	SSHPassphrase string `json:"ssh_passphrase,omitempty"`
+}
+
+// DefaultDataDir 返回默认本地配置目录（支持 DBSTUDIO_DATA_DIR 覆盖）
+func DefaultDataDir() string {
+	if v := strings.TrimSpace(os.Getenv("DBSTUDIO_DATA_DIR")); v != "" {
+		return v
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err == nil && cfgDir != "" {
+		return filepath.Join(cfgDir, "dbstudio")
+	}
+	return filepath.Join(".", ".dbstudio")
+}
+
+// Open 初始化或打开本地加密 SQLite 仓库
+func Open(dataDir string, kp KeyProvider) (*Store, error) {
+	if dataDir == "" {
+		dataDir = DefaultDataDir()
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, core.NewError(core.CodeInternal, "创建本地数据目录失败", err)
+	}
+	if kp == nil {
+		kp = ResolveDefaultKeyProvider(dataDir)
+	}
+	key, err := kp.LoadOrCreate()
+	if err != nil {
+		return nil, err
+	}
+	box, err := NewSecretBox(key)
+	if err != nil {
+		return nil, core.NewError(core.CodeInternal, "初始化加密器失败", err)
+	}
+
+	dbPath := filepath.Join(dataDir, "dbstudio.db")
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, core.NewError(core.CodeInternal, "打开本地 SQLite 配置库失败", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	s := &Store{
+		db:      db,
+		box:     box,
+		keyDesc: kp.Describe(),
+		dataDir: dataDir,
+		dbPath:  dbPath,
+	}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	slog.Info("本地加密配置库就绪", "path", dbPath, "key_mode", s.keyDesc)
+	return s, nil
+}
+
+func (s *Store) KeyModeDescription() string { return s.keyDesc }
+func (s *Store) DataDir() string            { return s.dataDir }
+
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS connections (
+			conn_id     TEXT PRIMARY KEY,
+			name        TEXT NOT NULL,
+			name_norm   TEXT NOT NULL UNIQUE,
+			driver      TEXT NOT NULL,
+			group_name  TEXT NOT NULL DEFAULT '',
+			color       TEXT NOT NULL DEFAULT '',
+			config_json TEXT NOT NULL,
+			secret_enc  TEXT NOT NULL DEFAULT '',
+			created_at  INTEGER NOT NULL,
+			updated_at  INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_connections_group ON connections(group_name, name)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return core.NewError(core.CodeInternal, "初始化本地配置表失败", err)
+		}
+	}
+	return nil
+}
+
+func normalizeConnName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// ListConnections 返回全部已保存连接（已脱敏，不含任何明文密码或私钥）
+func (s *Store) ListConnections(ctx context.Context) ([]core.ConnectionProfile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at
+		FROM connections
+		ORDER BY group_name ASC, name ASC
+	`)
+	if err != nil {
+		return nil, core.NewError(core.CodeInternal, "读取连接列表失败", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]core.ConnectionProfile, 0)
+	for rows.Next() {
+		p, err := s.scanConnection(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// GetConnection 获取单个连接（脱敏版，供前端展示）
+func (s *Store) GetConnection(ctx context.Context, connID string) (core.ConnectionProfile, error) {
+	p, err := s.getConnectionInternal(ctx, connID, false)
+	return p, err
+}
+
+// GetConnectionWithSecrets 获取含解密后凭据的完整连接配置（仅限服务端建连使用）
+func (s *Store) GetConnectionWithSecrets(ctx context.Context, connID string) (core.ConnectionProfile, error) {
+	return s.getConnectionInternal(ctx, connID, true)
+}
+
+func (s *Store) getConnectionInternal(ctx context.Context, connID string, includeSecrets bool) (core.ConnectionProfile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row := s.db.QueryRowContext(ctx, `
+		SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at
+		FROM connections WHERE conn_id = ?
+	`, connID)
+	p, err := s.scanConnection(row, includeSecrets)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.ConnectionProfile{}, core.NewError(core.CodeNotFound, "连接配置不存在: "+connID, err)
+	}
+	return p, err
+}
+
+// SaveConnection 新建或更新连接配置：
+// - 强制同名冲突拦截（根治 BUG-T1 同名重复节点）
+// - 更新时若密码/SSH 密钥/私钥为空，自动保留原已加密凭据，避免前端编辑非敏感字段误清密码
+func (s *Store) SaveConnection(ctx context.Context, input core.ConnectionProfile) (core.ConnectionProfile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return core.ConnectionProfile{}, core.NewError(core.CodeBadRequest, "连接名称不能为空", nil)
+	}
+	if !input.Driver.IsValid() {
+		return core.ConnectionProfile{}, core.NewError(core.CodeBadRequest, "不支持的数据库方言: "+string(input.Driver), nil)
+	}
+
+	now := time.Now().UnixMilli()
+	nameNorm := normalizeConnName(name)
+	connID := strings.TrimSpace(input.ConnID)
+	isUpdate := connID != ""
+
+	var (
+		existingSecrets secretBundle
+		createdAt       = now
+	)
+	if isUpdate {
+		var oldSecretEnc string
+		err := s.db.QueryRowContext(ctx, `SELECT secret_enc, created_at FROM connections WHERE conn_id = ?`, connID).
+			Scan(&oldSecretEnc, &createdAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			// 指定了新 ID 但库中不存在，按新建处理
+			isUpdate = false
+			createdAt = now
+		} else if err != nil {
+			return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "查询原连接配置失败", err)
+		} else if oldSecretEnc != "" {
+			if plain, decErr := s.box.Decrypt(oldSecretEnc); decErr == nil {
+				_ = json.Unmarshal(plain, &existingSecrets)
+			}
+		}
+	} else {
+		connID = uuid.NewString()
+	}
+
+	// 同名查重（排除自身 conn_id）
+	var dupID string
+	err := s.db.QueryRowContext(ctx, `SELECT conn_id FROM connections WHERE name_norm = ? AND conn_id <> ?`, nameNorm, connID).
+		Scan(&dupID)
+	if err == nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeConflict, fmt.Sprintf("已存在同名连接「%s」，请更换名称", name), nil)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "校验连接重名失败", err)
+	}
+
+	// 合并敏感字段（更新时留空即继承旧密文）
+	secrets := secretBundle{
+		Password: input.Password,
+	}
+	if secrets.Password == "" && isUpdate {
+		secrets.Password = existingSecrets.Password
+	}
+	if input.SSL != nil {
+		secrets.SSLClientKey = input.SSL.ClientKey
+		if secrets.SSLClientKey == "" && isUpdate {
+			secrets.SSLClientKey = existingSecrets.SSLClientKey
+		}
+	}
+	if input.SSH != nil && input.SSH.Enabled {
+		secrets.SSHSecret = input.SSH.Secret
+		if secrets.SSHSecret == "" && isUpdate {
+			secrets.SSHSecret = existingSecrets.SSHSecret
+		}
+		secrets.SSHPassphrase = input.SSH.Passphrase
+		if secrets.SSHPassphrase == "" && isUpdate {
+			secrets.SSHPassphrase = existingSecrets.SSHPassphrase
+		}
+	}
+
+	secretJSON, err := json.Marshal(secrets)
+	if err != nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "序列化敏感字段失败", err)
+	}
+	secretEnc, err := s.box.Encrypt(secretJSON)
+	if err != nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "加密敏感字段失败", err)
+	}
+
+	// 写入 config_json 的对象强制脱敏，确保明文永不落入非加密列
+	stored := input.Sanitized()
+	stored.ConnID = connID
+	stored.Name = name
+	stored.HasPassword = secrets.Password != ""
+	if stored.IdentifierQuoteMode == "" {
+		stored.IdentifierQuoteMode = core.QuoteAuto
+	}
+	stored.CreatedAt = createdAt
+	stored.UpdatedAt = now
+
+	cfgBytes, err := json.Marshal(stored)
+	if err != nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "序列化连接配置失败", err)
+	}
+
+	if isUpdate {
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE connections
+			SET name = ?, name_norm = ?, driver = ?, group_name = ?, color = ?, config_json = ?, secret_enc = ?, updated_at = ?
+			WHERE conn_id = ?
+		`, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, now, connID)
+	} else {
+		_, err = s.db.ExecContext(ctx, `
+			INSERT INTO connections (conn_id, name, name_norm, driver, group_name, color, config_json, secret_enc, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, connID, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, createdAt, now)
+	}
+	if err != nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "保存连接配置失败", err)
+	}
+	return stored, nil
+}
+
+// DeleteConnection 删除指定连接配置
+func (s *Store) DeleteConnection(ctx context.Context, connID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, err := s.db.ExecContext(ctx, `DELETE FROM connections WHERE conn_id = ?`, connID)
+	if err != nil {
+		return core.NewError(core.CodeInternal, "删除连接配置失败", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return core.NewError(core.CodeNotFound, "连接配置不存在: "+connID, nil)
+	}
+	return nil
+}
+
+// CloneConnection 克隆一个已有连接（含其加密凭据），若未指定新名称则自动追加「(副本)」后缀避让重名
+func (s *Store) CloneConnection(ctx context.Context, connID, newName string) (core.ConnectionProfile, error) {
+	orig, err := s.GetConnectionWithSecrets(ctx, connID)
+	if err != nil {
+		return core.ConnectionProfile{}, err
+	}
+	targetName := strings.TrimSpace(newName)
+	if targetName == "" {
+		targetName = s.pickUniqueName(ctx, orig.Name+" (副本)")
+	}
+	cloned := orig.Clone()
+	cloned.ConnID = ""
+	cloned.Name = targetName
+	return s.SaveConnection(ctx, cloned)
+}
+
+func (s *Store) pickUniqueName(ctx context.Context, base string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	candidate := base
+	for i := 2; i < 1000; i++ {
+		var exists string
+		err := s.db.QueryRowContext(ctx, `SELECT conn_id FROM connections WHERE name_norm = ?`, normalizeConnName(candidate)).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s %d", base, i)
+	}
+	return base + " " + uuid.NewString()[:6]
+}
+
+// ImportConnections 批量导入脱敏连接清单（自动跳过或按重名后缀导入，返回实际新增数量与跳过提示）
+func (s *Store) ImportConnections(ctx context.Context, profiles []core.ConnectionProfile, renameOnConflict bool) (imported []core.ConnectionProfile, skipped []string, err error) {
+	for _, p := range profiles {
+		cp := p.Sanitized()
+		cp.ConnID = ""
+		saved, saveErr := s.SaveConnection(ctx, cp)
+		if saveErr != nil {
+			var dbErr *core.DbError
+			if errors.As(saveErr, &dbErr) && dbErr.Code == core.CodeConflict {
+				if renameOnConflict {
+					cp.Name = s.pickUniqueName(ctx, cp.Name+" (导入)")
+					saved, saveErr = s.SaveConnection(ctx, cp)
+				} else {
+					skipped = append(skipped, cp.Name)
+					continue
+				}
+			}
+		}
+		if saveErr != nil {
+			return imported, skipped, saveErr
+		}
+		imported = append(imported, saved)
+	}
+	return imported, skipped, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (s *Store) scanConnection(sc rowScanner, includeSecrets bool) (core.ConnectionProfile, error) {
+	var (
+		connID, name, drv, groupName, color, cfgJSON, secretEnc string
+		createdAt, updatedAt                                    int64
+	)
+	if err := sc.Scan(&connID, &name, &drv, &groupName, &color, &cfgJSON, &secretEnc, &createdAt, &updatedAt); err != nil {
+		return core.ConnectionProfile{}, err
+	}
+
+	var p core.ConnectionProfile
+	if err := json.Unmarshal([]byte(cfgJSON), &p); err != nil {
+		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "解析连接配置 JSON 失败", err)
+	}
+	p.ConnID = connID
+	p.Name = name
+	p.Driver = core.DialectId(drv)
+	p.Group = groupName
+	p.Color = color
+	p.CreatedAt = createdAt
+	p.UpdatedAt = updatedAt
+
+	if secretEnc != "" {
+		plain, err := s.box.Decrypt(secretEnc)
+		if err != nil {
+			return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "解密连接凭据失败（请检查主密码或密钥文件是否匹配）", err)
+		}
+		var sb secretBundle
+		if err := json.Unmarshal(plain, &sb); err != nil {
+			return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "解析解密后的凭据结构失败", err)
+		}
+		p.HasPassword = sb.Password != ""
+		if includeSecrets {
+			p.Password = sb.Password
+			if p.SSL != nil {
+				p.SSL.ClientKey = sb.SSLClientKey
+			}
+			if p.SSH != nil {
+				p.SSH.Secret = sb.SSHSecret
+				p.SSH.Passphrase = sb.SSHPassphrase
+			}
+		}
+	}
+	if !includeSecrets {
+		p = p.Sanitized()
+	}
+	return p, nil
+}

@@ -18,11 +18,16 @@ type MessageListener = (env: WSEnvelope) => void;
 export class StreamWSClient {
   private ws: WebSocket | null = null;
   private status: WSStatus = 'closed';
+  private clientID: string | null = null;
   private reconnectDelay = 1000;
   private timer: number | null = null;
   private disposed = false;
   private statusListeners = new Set<StatusListener>();
   private messageListeners = new Set<MessageListener>();
+
+  public getClientID(): string | null {
+    return this.clientID;
+  }
 
   public connect(): void {
     if (this.disposed) return;
@@ -43,6 +48,12 @@ export class StreamWSClient {
     ws.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(String(ev.data)) as WSEnvelope;
+        if (parsed.type === 'system.hello.ok') {
+          const ack = parsed.payload as { client_id?: string } | undefined;
+          if (ack?.client_id) {
+            this.clientID = ack.client_id;
+          }
+        }
         this.messageListeners.forEach((fn) => fn(parsed));
       } catch {
         // 忽略非 JSON 帧
@@ -51,6 +62,7 @@ export class StreamWSClient {
 
     ws.onclose = () => {
       this.ws = null;
+      this.clientID = null;
       this.setStatus('closed');
       if (!this.disposed) {
         this.scheduleReconnect();

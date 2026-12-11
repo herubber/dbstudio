@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -11,6 +12,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"dbstudio/internal/driver"
+	"dbstudio/internal/session"
+	"dbstudio/internal/storage"
 )
 
 func TestOpenAPIExportAndSystemEndpoints(t *testing.T) {
@@ -133,5 +138,98 @@ func TestWebSocketHelloAndPing(t *testing.T) {
 	}
 	if pong.Type != "system.pong" || pong.ID != "req-2" {
 		t.Fatalf("心跳响应异常: %+v", pong)
+	}
+}
+
+func TestConnectionsSessionsAndTxAPI(t *testing.T) {
+	st, err := storage.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("打开临时配置库失败: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	reg := driver.NewDefaultRegistry()
+	mgr := session.NewManager(reg, st, 5*time.Second)
+	defer mgr.CloseAll(context.Background())
+
+	srv := NewServer(ServerConfig{
+		Store:    st,
+		Drivers:  reg,
+		Sessions: mgr,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. 查询 47 方言目录
+	resp, err := http.Get(ts.URL + "/api/v1/dialects")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/dialects 失败: err=%v resp=%v", err, resp)
+	}
+	var dialectResp struct {
+		Dialects []map[string]any `json:"dialects"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&dialectResp)
+	_ = resp.Body.Close()
+	if len(dialectResp.Dialects) != 47 {
+		t.Fatalf("期望 47 方言，实际 %d", len(dialectResp.Dialects))
+	}
+
+	// 2. 新建 SQLite 连接
+	saveBody := `{"name":"API 测试库","driver":"sqlite","file_path":":memory:","group":"测试"}`
+	resp, err = http.Post(ts.URL+"/api/v1/connections", "application/json", bytes.NewBufferString(saveBody))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/connections 失败: err=%v status=%v", err, resp)
+	}
+	var saved struct {
+		ConnID string `json:"conn_id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&saved)
+	_ = resp.Body.Close()
+	if saved.ConnID == "" {
+		t.Fatalf("未返回 conn_id")
+	}
+
+	// 3. 测试连接连通性
+	testReq := `{"driver":"sqlite","file_path":":memory:","name":"tmp"}`
+	resp, err = http.Post(ts.URL+"/api/v1/connections/test", "application/json", bytes.NewBufferString(testReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/connections/test 失败: err=%v", err)
+	}
+	_ = resp.Body.Close()
+
+	// 4. 打开会话 + 事务 begin/savepoint/commit
+	openReq := `{"session_id":"api-s1","conn_id":"` + saved.ConnID + `","mode":"persistent"}`
+	resp, err = http.Post(ts.URL+"/api/v1/sessions/open", "application/json", bytes.NewBufferString(openReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/sessions/open 失败: err=%v", err)
+	}
+	_ = resp.Body.Close()
+
+	for _, ep := range []string{"/tx/begin", "/tx/savepoint", "/tx/commit"} {
+		body := `{}`
+		if ep == "/tx/savepoint" {
+			body = `{"name":"sp_api"}`
+		}
+		resp, err = http.Post(ts.URL+"/api/v1/sessions/api-s1"+ep, "application/json", bytes.NewBufferString(body))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s 失败: err=%v status=%v", ep, err, resp)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 5. 删除连接应自动清理关联会话
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/connections/"+saved.ConnID, nil)
+	resp, err = http.DefaultClient.Do(delReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE connection 失败: err=%v", err)
+	}
+	var delBody struct {
+		Deleted          bool     `json:"deleted"`
+		ClosedSessionIDs []string `json:"closed_session_ids"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&delBody)
+	_ = resp.Body.Close()
+	if !delBody.Deleted || len(delBody.ClosedSessionIDs) != 1 || delBody.ClosedSessionIDs[0] != "api-s1" {
+		t.Fatalf("删除连接未自动关闭关联会话: %+v", delBody)
 	}
 }

@@ -1,0 +1,92 @@
+# SQL Server 备份/恢复规则（docs/06 §2.1）。
+# 匹配三档：| 精确 / regex 显式正则 / 参数剥离前缀；顺序即优先级。
+# T-SQL 参数占位符 @pN（DialectRules::placeholder_for 按 Tsql 家族生成）。
+# 数据来源：INFORMATION_SCHEMA.COLUMNS.DATA_TYPE（小写、无参数的原生类型名）。
+# 异构恢复（如 → KingbaseES）时恢复端按「目标方言」规则匹配，本文件的
+# export_expr/import_expr 服务源端备份降级与「恢复进 SQL Server」场景。
+dialect: sqlserver
+rules:
+  - native_type: "tinyint|smallint"
+    normalized_type: int
+    pass_through: true
+  - native_type: "int"
+    normalized_type: int
+    pass_through: true
+  - native_type: "bigint"
+    normalized_type: bigint
+    pass_through: true
+  - native_type: "bit"
+    normalized_type: bool
+    pass_through: true
+  - native_type: "decimal|numeric"
+    normalized_type: decimal
+    pass_through: true
+  - native_type: "money|smallmoney"
+    normalized_type: money
+    pass_through: true
+  - native_type: "float"
+    normalized_type: double
+    pass_through: true
+  - native_type: "real"
+    normalized_type: float
+    pass_through: true
+  - native_type: "char"
+    normalized_type: char
+    pass_through: true
+  - native_type: "varchar"
+    normalized_type: varchar
+    pass_through: true
+  - native_type: "nchar"
+    normalized_type: char
+    pass_through: true
+  - native_type: "nvarchar"
+    normalized_type: varchar
+    pass_through: true
+  - native_type: "text|ntext"
+    normalized_type: text
+    pass_through: true
+  # timestamp 即 rowversion（8 字节二进制），备份按 blob 透传
+  - native_type: "binary|varbinary|image|timestamp|rowversion"
+    normalized_type: blob
+    pass_through: true
+  - native_type: "date"
+    normalized_type: date
+    pass_through: true
+  - native_type: "time"
+    normalized_type: time
+    pass_through: true
+  - native_type: "datetime|datetime2|smalldatetime"
+    normalized_type: datetime
+    pass_through: true
+  # datetimeoffset：tiberius 以 chrono 解码为 UTC（ISO-8601 文本）后透传
+  - native_type: "datetimeoffset"
+    normalized_type: timestamptz
+    pass_through: true
+  # uniqueidentifier：tiberius 未开 uuid feature 时按原始字节解码，备份侧
+  # 用 CONVERT 降级为 36 字符文本（可读且异构恢复友好），恢复侧转回。
+  - native_type: "uniqueidentifier"
+    normalized_type: uuid
+    export_expr: "CONVERT(varchar(36), {col})"
+    import_expr: "CONVERT(uniqueidentifier, {value})"
+    pass_through: false
+  - native_type: "xml"
+    normalized_type: xml
+    pass_through: true
+  - native_type: "sysname"
+    normalized_type: varchar
+    pass_through: true
+  # sql_variant：值类型不定，无法归一化 → 兜底 unknown，备份记入 backup_report
+  - native_type: "sql_variant"
+    normalized_type: unknown
+    pass_through: false
+  # 空间类型：tiberius 无 spatial feature，v1 透传原始字节（异构恢复需人工处理）
+  - native_type: "geometry|geography"
+    normalized_type: geo
+    pass_through: false
+    comment: "空间数据 v1 透传原始字节，异构恢复需人工处理"
+fallback:
+  native_type: ".*"
+  regex: true
+  normalized_type: unknown
+  pass_through: false
+  comment: "未匹配类型：备份记入 backup_report，恢复按文本绑定"

@@ -11,21 +11,30 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"dbstudio/internal/core"
+	"dbstudio/internal/driver"
+	"dbstudio/internal/session"
+	"dbstudio/internal/storage"
 	"dbstudio/internal/webembed"
 )
 
-// ServerConfig 服务端运行配置
+// ServerConfig 服务端运行配置与依赖注入
 type ServerConfig struct {
-	BasePath string // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
-	WebFS    fs.FS  // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+	BasePath string           // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
+	WebFS    fs.FS            // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+	Store    *storage.Store   // 本地加密配置仓库
+	Drivers  *driver.Registry // 数据库驱动注册表
+	Sessions *session.Manager // 应用侧会话管理器
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
 type Server struct {
-	cfg     ServerConfig
-	mux     *http.ServeMux
-	humaAPI huma.API
-	handler http.Handler
+	cfg      ServerConfig
+	store    *storage.Store
+	drivers  *driver.Registry
+	sessions *session.Manager
+	mux      *http.ServeMux
+	humaAPI  huma.API
+	handler  http.Handler
 }
 
 // NormalizeBasePath 将反代前缀归一化："/dbstudio/" / "dbstudio" -> "/dbstudio"；空 / "." / "/" -> ""
@@ -52,12 +61,17 @@ func NewServer(cfg ServerConfig) *Server {
 
 	humaAPI := humago.New(mux, humaCfg)
 	s := &Server{
-		cfg:     cfg,
-		mux:     mux,
-		humaAPI: humaAPI,
+		cfg:      cfg,
+		store:    cfg.Store,
+		drivers:  cfg.Drivers,
+		sessions: cfg.Sessions,
+		mux:      mux,
+		humaAPI:  humaAPI,
 	}
 
 	s.registerSystemRoutes()
+	s.registerConnectionRoutes()
+	s.registerSessionRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 

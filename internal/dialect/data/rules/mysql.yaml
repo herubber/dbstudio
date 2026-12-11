@@ -1,0 +1,72 @@
+# MySQL 备份/恢复规则（docs/06 §2.1）。
+# 匹配三档：| 精确 / regex 显式正则 / 参数剥离前缀；顺序即优先级。
+# 注意：MySQL 文本协议下复杂类型需 export_expr 降级；TIMESTAMP 时区策略
+# 见 docs/06 §2.1（统一 UTC，禁止硬编码 Z 后缀造成往返错值）。
+dialect: mysql
+rules:
+  - native_type: "tinyint|smallint|mediumint|int|integer"
+    normalized_type: int
+    pass_through: true
+  - native_type: "tinyint unsigned|smallint unsigned|mediumint unsigned|int unsigned|integer unsigned"
+    normalized_type: uint
+    pass_through: true
+  - native_type: "bigint"
+    normalized_type: bigint
+    pass_through: true
+  - native_type: "bigint unsigned"
+    normalized_type: ubigint
+    pass_through: true
+  - native_type: "year"
+    normalized_type: int
+    pass_through: true
+  - native_type: "float"
+    normalized_type: float
+    pass_through: true
+  - native_type: "double"
+    normalized_type: double
+    pass_through: true
+  - native_type: "decimal"
+    normalized_type: decimal
+    pass_through: true
+  - native_type: "bit"
+    normalized_type: bit
+    pass_through: true
+  - native_type: "date"
+    normalized_type: date
+    pass_through: true
+  - native_type: "time"
+    normalized_type: time
+    pass_through: true
+  - native_type: "datetime"
+    normalized_type: datetime
+    pass_through: true
+  # TIMESTAMP 需降级为 UTC 文本：CONVERT_TZ 到 +00:00 再格式化（docs/06 §2.1）
+  - native_type: "timestamp"
+    normalized_type: timestamptz
+    export_expr: "DATE_FORMAT(CONVERT_TZ({col}, @@session.time_zone, '+00:00'), '%Y-%m-%dT%H:%i:%s.%f')"
+    pass_through: false
+  - native_type: "char|varchar|tinytext|text|mediumtext|longtext"
+    normalized_type: text
+    pass_through: true
+  - native_type: "binary|varbinary|tinyblob|blob|mediumblob|longblob"
+    normalized_type: blob
+    pass_through: true
+  - native_type: "json"
+    normalized_type: json
+    pass_through: true
+  - native_type: "enum"
+    normalized_type: enum
+    pass_through: true
+  - native_type: "set"
+    normalized_type: text
+    pass_through: true
+  - native_type: "geometry"
+    normalized_type: geo
+    export_expr: "ST_AsText({col})"
+    import_expr: "ST_GeomFromText({value})"
+fallback:
+  native_type: ".*"
+  regex: true
+  normalized_type: unknown
+  pass_through: false
+  comment: "未匹配类型：备份记入 backup_report，恢复按文本绑定"

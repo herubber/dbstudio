@@ -15,6 +15,9 @@ import (
 
 	"dbstudio/internal/api"
 	"dbstudio/internal/core"
+	"dbstudio/internal/driver"
+	"dbstudio/internal/session"
+	"dbstudio/internal/storage"
 )
 
 func main() {
@@ -67,12 +70,32 @@ func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	defaultAddr := envOr("DBSTUDIO_ADDR", "127.0.0.1:8520")
 	defaultBase := os.Getenv("DBSTUDIO_BASE_PATH")
+	defaultDataDir := storage.DefaultDataDir()
 	addr := fs.String("addr", defaultAddr, "HTTP 监听地址")
 	basePath := fs.String("base-path", defaultBase, "反向代理虚拟路径前缀（如 /dbstudio）")
+	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
 	_ = fs.Parse(args)
+
+	store, err := storage.Open(*dataDir, nil)
+	if err != nil {
+		slog.Error("初始化本地配置库失败", "error", err)
+		return 1
+	}
+	defer func() { _ = store.Close() }()
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, -1)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sessions.StartSweeper(ctx)
 
 	srv := api.NewServer(api.ServerConfig{
 		BasePath: *basePath,
+		Store:    store,
+		Drivers:  drivers,
+		Sessions: sessions,
 	})
 	httpServer := &http.Server{
 		Addr:              *addr,
@@ -80,15 +103,13 @@ func runServe(args []string) int {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	go func() {
 		<-ctx.Done()
-		slog.Info("收到退出信号，正在优雅关闭 DBStudio 服务...")
+		slog.Info("收到退出信号，正在优雅关闭 DBStudio 服务与全部数据库会话...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
+		sessions.CloseAll(shutdownCtx)
 	}()
 
 	normalized := api.NormalizeBasePath(*basePath)

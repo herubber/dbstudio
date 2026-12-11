@@ -60,6 +60,10 @@ func (s *Server) registerSystemRoutes() {
 			"ws-stream-v1",
 			"embed-web",
 			"base-path-adaptive",
+			"dialects-47",
+			"encrypted-storage",
+			"session-grace-period",
+			"explicit-transactions",
 		}
 		return resp, nil
 	})

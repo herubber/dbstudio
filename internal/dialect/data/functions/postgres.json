@@ -1,0 +1,1271 @@
+{
+  "dialect": "postgres",
+  "functions": [
+    {
+      "name": "ABS",
+      "insert_text": "ABS(${1:n})",
+      "detail": "ABS(numeric)",
+      "note": "绝对值"
+    },
+    {
+      "name": "AGE",
+      "insert_text": "AGE(${1:ts}, ${2:ts2})",
+      "detail": "AGE(timestamp [, timestamp])",
+      "note": "时间区间（年月日表示）"
+    },
+    {
+      "name": "ANY_VALUE",
+      "insert_text": "ANY_VALUE(${1:expr})",
+      "detail": "ANY_VALUE(expr)",
+      "note": "聚合：组内任一值（PG16）"
+    },
+    {
+      "name": "ARRAY_AGG",
+      "insert_text": "ARRAY_AGG(${1:expr})",
+      "detail": "ARRAY_AGG(expr [ORDER BY ...])",
+      "note": "聚合：聚成数组"
+    },
+    {
+      "name": "ARRAY_APPEND",
+      "insert_text": "ARRAY_APPEND(${1:arr}, ${2:elem})",
+      "detail": "ARRAY_APPEND(arr, elem)",
+      "note": "追加元素"
+    },
+    {
+      "name": "ARRAY_CAT",
+      "insert_text": "ARRAY_CAT(${1:a}, ${2:b})",
+      "detail": "ARRAY_CAT(a, b)",
+      "note": "数组拼接"
+    },
+    {
+      "name": "ARRAY_DIMS",
+      "insert_text": "ARRAY_DIMS(${1:arr})",
+      "detail": "ARRAY_DIMS(arr)",
+      "note": "维度描述"
+    },
+    {
+      "name": "ARRAY_LENGTH",
+      "insert_text": "ARRAY_LENGTH(${1:arr}, ${2:dim})",
+      "detail": "ARRAY_LENGTH(arr, dim)",
+      "note": "指定维长度"
+    },
+    {
+      "name": "ARRAY_LOWER",
+      "insert_text": "ARRAY_LOWER(${1:arr}, ${2:dim})",
+      "detail": "ARRAY_LOWER(arr, dim)",
+      "note": "下界"
+    },
+    {
+      "name": "ARRAY_NDIMS",
+      "insert_text": "ARRAY_NDIMS(${1:arr})",
+      "detail": "ARRAY_NDIMS(arr)",
+      "note": "维数"
+    },
+    {
+      "name": "ARRAY_POSITION",
+      "insert_text": "ARRAY_POSITION(${1:arr}, ${2:elem})",
+      "detail": "ARRAY_POSITION(arr, elem)",
+      "note": "元素位置"
+    },
+    {
+      "name": "ARRAY_PREPEND",
+      "insert_text": "ARRAY_PREPEND(${1:elem}, ${2:arr})",
+      "detail": "ARRAY_PREPEND(elem, arr)",
+      "note": "头部插入"
+    },
+    {
+      "name": "ARRAY_REMOVE",
+      "insert_text": "ARRAY_REMOVE(${1:arr}, ${2:elem})",
+      "detail": "ARRAY_REMOVE(arr, elem)",
+      "note": "移除全部匹配"
+    },
+    {
+      "name": "ARRAY_REPLACE",
+      "insert_text": "ARRAY_REPLACE(${1:arr}, ${2:old}, ${3:new})",
+      "detail": "ARRAY_REPLACE(arr, old, new)",
+      "note": "全部替换"
+    },
+    {
+      "name": "ARRAY_TO_JSON",
+      "insert_text": "ARRAY_TO_JSON(${1:arr})",
+      "detail": "ARRAY_TO_JSON(arr)",
+      "note": "数组转 JSON"
+    },
+    {
+      "name": "ARRAY_TO_STRING",
+      "insert_text": "ARRAY_TO_STRING(${1:arr}, ${2:sep})",
+      "detail": "ARRAY_TO_STRING(arr, sep [, nullstr])",
+      "note": "数组拼字符串"
+    },
+    {
+      "name": "ARRAY_UPPER",
+      "insert_text": "ARRAY_UPPER(${1:arr}, ${2:dim})",
+      "detail": "ARRAY_UPPER(arr, dim)",
+      "note": "上界"
+    },
+    {
+      "name": "ASCII",
+      "insert_text": "ASCII(${1:str})",
+      "detail": "ASCII(str)",
+      "note": "首字符编码"
+    },
+    {
+      "name": "AVG",
+      "insert_text": "AVG(${1:expr})",
+      "detail": "AVG(expr)",
+      "note": "聚合：平均值"
+    },
+    {
+      "name": "BIT_AND",
+      "insert_text": "BIT_AND(${1:expr})",
+      "detail": "BIT_AND(expr)",
+      "note": "聚合：按位与"
+    },
+    {
+      "name": "BIT_LENGTH",
+      "insert_text": "BIT_LENGTH(${1:str})",
+      "detail": "BIT_LENGTH(str|bytea)",
+      "note": "位长度"
+    },
+    {
+      "name": "BIT_OR",
+      "insert_text": "BIT_OR(${1:expr})",
+      "detail": "BIT_OR(expr)",
+      "note": "聚合：按位或"
+    },
+    {
+      "name": "BOOL_AND",
+      "insert_text": "BOOL_AND(${1:expr})",
+      "detail": "BOOL_AND(expr)",
+      "note": "聚合：全真才真"
+    },
+    {
+      "name": "BOOL_OR",
+      "insert_text": "BOOL_OR(${1:expr})",
+      "detail": "BOOL_OR(expr)",
+      "note": "聚合：一真即真"
+    },
+    {
+      "name": "BTRIM",
+      "insert_text": "BTRIM(${1:str}, ${2:chars})",
+      "detail": "BTRIM(str [, chars])",
+      "note": "去两侧字符"
+    },
+    {
+      "name": "CARDINALITY",
+      "insert_text": "CARDINALITY(${1:arr})",
+      "detail": "CARDINALITY(arr)",
+      "note": "元素总数（跨维）"
+    },
+    {
+      "name": "CBRT",
+      "insert_text": "CBRT(${1:x})",
+      "detail": "CBRT(numeric)",
+      "note": "立方根"
+    },
+    {
+      "name": "CEIL",
+      "insert_text": "CEIL(${1:n})",
+      "detail": "CEIL(numeric)",
+      "note": "向上取整"
+    },
+    {
+      "name": "CEILING",
+      "insert_text": "CEILING(${1:n})",
+      "detail": "CEILING(numeric)",
+      "note": "向上取整（同 CEIL）"
+    },
+    {
+      "name": "CHAR_LENGTH",
+      "insert_text": "CHAR_LENGTH(${1:str})",
+      "detail": "CHAR_LENGTH(str)",
+      "note": "字符数"
+    },
+    {
+      "name": "CHR",
+      "insert_text": "CHR(${1:n})",
+      "detail": "CHR(int)",
+      "note": "编码转字符"
+    },
+    {
+      "name": "COALESCE",
+      "insert_text": "COALESCE(${1:a}, ${2:b})",
+      "detail": "COALESCE(v, ...)",
+      "note": "首个非空值"
+    },
+    {
+      "name": "CONCAT",
+      "insert_text": "CONCAT(${1:a}, ${2:b})",
+      "detail": "CONCAT(val, ...)",
+      "note": "拼接（忽略 NULL）"
+    },
+    {
+      "name": "CONCAT_WS",
+      "insert_text": "CONCAT_WS(${1:sep}, ${2:a}, ${3:b})",
+      "detail": "CONCAT_WS(sep, val, ...)",
+      "note": "带分隔符拼接"
+    },
+    {
+      "name": "CONVERT_FROM",
+      "insert_text": "CONVERT_FROM(${1:bytes}, ${2:'UTF8'})",
+      "detail": "CONVERT_FROM(bytea, enc)",
+      "note": "按编码解码为文本"
+    },
+    {
+      "name": "CONVERT_TO",
+      "insert_text": "CONVERT_TO(${1:str}, ${2:'UTF8'})",
+      "detail": "CONVERT_TO(text, enc)",
+      "note": "按编码转字节"
+    },
+    {
+      "name": "COS",
+      "insert_text": "COS(${1:x})",
+      "detail": "COS(x)",
+      "note": "余弦"
+    },
+    {
+      "name": "COT",
+      "insert_text": "COT(${1:x})",
+      "detail": "COT(x)",
+      "note": "余切"
+    },
+    {
+      "name": "COUNT",
+      "insert_text": "COUNT(${1:*})",
+      "detail": "COUNT(*) / COUNT([DISTINCT] expr)",
+      "note": "聚合：计数"
+    },
+    {
+      "name": "CURRENT_CATALOG",
+      "insert_text": "CURRENT_CATALOG",
+      "detail": "CURRENT_CATALOG",
+      "note": "当前数据库（SQL 标准）"
+    },
+    {
+      "name": "CURRENT_DATABASE",
+      "insert_text": "CURRENT_DATABASE()",
+      "detail": "CURRENT_DATABASE()",
+      "note": "当前库名"
+    },
+    {
+      "name": "CURRENT_DATE",
+      "insert_text": "CURRENT_DATE",
+      "detail": "CURRENT_DATE",
+      "note": "当前日期"
+    },
+    {
+      "name": "CURRENT_QUERY",
+      "insert_text": "CURRENT_QUERY()",
+      "detail": "CURRENT_QUERY()",
+      "note": "当前正在执行的查询文本"
+    },
+    {
+      "name": "CURRENT_ROLE",
+      "insert_text": "CURRENT_ROLE",
+      "detail": "CURRENT_ROLE",
+      "note": "当前角色（同 USER）"
+    },
+    {
+      "name": "CURRENT_SCHEMA",
+      "insert_text": "CURRENT_SCHEMA()",
+      "detail": "CURRENT_SCHEMA()",
+      "note": "当前搜索路径首 schema"
+    },
+    {
+      "name": "CURRENT_SETTING",
+      "insert_text": "CURRENT_SETTING(${1:'work_mem'})",
+      "detail": "CURRENT_SETTING(name)",
+      "note": "读配置项"
+    },
+    {
+      "name": "CURRENT_TIME",
+      "insert_text": "CURRENT_TIME",
+      "detail": "CURRENT_TIME[(precision)]",
+      "note": "带时区时间"
+    },
+    {
+      "name": "CURRENT_TIMESTAMP",
+      "insert_text": "CURRENT_TIMESTAMP",
+      "detail": "CURRENT_TIMESTAMP[(precision)]",
+      "note": "事务开始时刻"
+    },
+    {
+      "name": "CURRENT_USER",
+      "insert_text": "CURRENT_USER",
+      "detail": "CURRENT_USER",
+      "note": "当前执行角色"
+    },
+    {
+      "name": "CURRVAL",
+      "insert_text": "CURRVAL(${1:'seq'})",
+      "detail": "CURRVAL(regclass)",
+      "note": "序列当前值"
+    },
+    {
+      "name": "DATE_PART",
+      "insert_text": "DATE_PART('${1|year,month,day,hour,minute,second|}', ${2:ts})",
+      "detail": "DATE_PART(unit, timestamp)",
+      "note": "取部分（浮点）"
+    },
+    {
+      "name": "DATE_TRUNC",
+      "insert_text": "DATE_TRUNC('${1|day,week,month,quarter,year,hour|}', ${2:ts})",
+      "detail": "DATE_TRUNC(unit, timestamp)",
+      "note": "截断到单位"
+    },
+    {
+      "name": "DECODE",
+      "insert_text": "DECODE(${1:data}, ${2:'base64'})",
+      "detail": "DECODE(text, format)",
+      "note": "hex/base64 解码为字节"
+    },
+    {
+      "name": "DEGREES",
+      "insert_text": "DEGREES(${1:x})",
+      "detail": "DEGREES(rad)",
+      "note": "弧度转角度"
+    },
+    {
+      "name": "DENSE_RANK",
+      "insert_text": "DENSE_RANK() OVER (${1:window})",
+      "detail": "DENSE_RANK() OVER w",
+      "note": "窗口：稠密排名"
+    },
+    {
+      "name": "DIV",
+      "insert_text": "DIV(${1:y}, ${2:x})",
+      "detail": "DIV(y, x)",
+      "note": "整除取商"
+    },
+    {
+      "name": "ENCODE",
+      "insert_text": "ENCODE(${1:data}, ${2:'base64'})",
+      "detail": "ENCODE(bytea, format)",
+      "note": "字节编码 hex/base64"
+    },
+    {
+      "name": "EVERY",
+      "insert_text": "EVERY(${1:expr})",
+      "detail": "EVERY(expr)",
+      "note": "聚合：全真才真（同 BOOL_AND）"
+    },
+    {
+      "name": "EXP",
+      "insert_text": "EXP(${1:x})",
+      "detail": "EXP(x)",
+      "note": "e 的幂"
+    },
+    {
+      "name": "EXTRACT",
+      "insert_text": "EXTRACT(${1|YEAR,MONTH,DAY,HOUR,EPOCH|} FROM ${2:ts})",
+      "detail": "EXTRACT(field FROM source)",
+      "note": "提取部分"
+    },
+    {
+      "name": "FIRST_VALUE",
+      "insert_text": "FIRST_VALUE(${1:expr}) OVER (${2:window})",
+      "detail": "FIRST_VALUE(expr) OVER w",
+      "note": "窗口：首值"
+    },
+    {
+      "name": "FLOOR",
+      "insert_text": "FLOOR(${1:n})",
+      "detail": "FLOOR(numeric)",
+      "note": "向下取整"
+    },
+    {
+      "name": "FORMAT",
+      "insert_text": "FORMAT('%s=%s', ${1:a}, ${2:b})",
+      "detail": "FORMAT(fmt, val, ...)",
+      "note": "sprintf 风格格式化"
+    },
+    {
+      "name": "GCD",
+      "insert_text": "GCD(${1:a}, ${2:b})",
+      "detail": "GCD(a, b)",
+      "note": "最大公约数（PG13+）"
+    },
+    {
+      "name": "GENERATE_SERIES",
+      "insert_text": "GENERATE_SERIES(${1:start}, ${2:end}, ${3:step})",
+      "detail": "GENERATE_SERIES(start, stop [, step])",
+      "note": "生成数值/时间序列"
+    },
+    {
+      "name": "GEN_RANDOM_UUID",
+      "insert_text": "GEN_RANDOM_UUID()",
+      "detail": "GEN_RANDOM_UUID()",
+      "note": "v4 随机 UUID（pgcrypto/内置13+）"
+    },
+    {
+      "name": "GREATEST",
+      "insert_text": "GREATEST(${1:a}, ${2:b})",
+      "detail": "GREATEST(v, ...)",
+      "note": "列表最大（忽略 NULL）"
+    },
+    {
+      "name": "HAS_TABLE_PRIVILEGE",
+      "insert_text": "HAS_TABLE_PRIVILEGE(${1:user}, ${2:table}, ${3:'SELECT'})",
+      "detail": "HAS_TABLE_PRIVILEGE(user, table, privilege)",
+      "note": "权限判断"
+    },
+    {
+      "name": "HOST",
+      "insert_text": "HOST(${1:inet})",
+      "detail": "HOST(inet)",
+      "note": "IP 地址部分"
+    },
+    {
+      "name": "INET_CLIENT_ADDR",
+      "insert_text": "INET_CLIENT_ADDR()",
+      "detail": "INET_CLIENT_ADDR()",
+      "note": "客户端地址"
+    },
+    {
+      "name": "INET_SERVER_ADDR",
+      "insert_text": "INET_SERVER_ADDR()",
+      "detail": "INET_SERVER_ADDR()",
+      "note": "服务端地址"
+    },
+    {
+      "name": "INITCAP",
+      "insert_text": "INITCAP(${1:str})",
+      "detail": "INITCAP(str)",
+      "note": "单词首字母大写"
+    },
+    {
+      "name": "ISFINITE",
+      "insert_text": "ISFINITE(${1:ts})",
+      "detail": "ISFINITE(timestamp|interval)",
+      "note": "是否有限值"
+    },
+    {
+      "name": "JSONB_AGG",
+      "insert_text": "JSONB_AGG(${1:expr})",
+      "detail": "JSONB_AGG(expr)",
+      "note": "聚合：聚成 jsonb 数组"
+    },
+    {
+      "name": "JSONB_BUILD_OBJECT",
+      "insert_text": "JSONB_BUILD_OBJECT(${1:k}, ${2:v})",
+      "detail": "JSONB_BUILD_OBJECT(key, val, ...)",
+      "note": "构造 jsonb 对象"
+    },
+    {
+      "name": "JSONB_EACH",
+      "insert_text": "JSONB_EACH(${1:jsonb})",
+      "detail": "JSONB_EACH(jsonb)",
+      "note": "展开键值（jsonb）"
+    },
+    {
+      "name": "JSONB_EXTRACT_PATH",
+      "insert_text": "JSONB_EXTRACT_PATH(${1:jsonb}, ${2:'key'})",
+      "detail": "JSONB_EXTRACT_PATH(jsonb, path, ...)",
+      "note": "按路径取（jsonb）"
+    },
+    {
+      "name": "JSONB_EXTRACT_PATH_TEXT",
+      "insert_text": "JSONB_EXTRACT_PATH_TEXT(${1:jsonb}, ${2:'key'})",
+      "detail": "JSONB_EXTRACT_PATH_TEXT(...)",
+      "note": "按路径取文本（jsonb）"
+    },
+    {
+      "name": "JSONB_OBJECT_AGG",
+      "insert_text": "JSONB_OBJECT_AGG(${1:k}, ${2:v})",
+      "detail": "JSONB_OBJECT_AGG(key, value)",
+      "note": "聚合：jsonb 对象"
+    },
+    {
+      "name": "JSONB_PRETTY",
+      "insert_text": "JSONB_PRETTY(${1:jsonb})",
+      "detail": "JSONB_PRETTY(jsonb)",
+      "note": "缩进美化"
+    },
+    {
+      "name": "JSONB_SET",
+      "insert_text": "JSONB_SET(${1:target}, ${2:'{k}'}, ${3:val})",
+      "detail": "JSONB_SET(target, path, new [, create])",
+      "note": "更新/新增路径值"
+    },
+    {
+      "name": "JSON_AGG",
+      "insert_text": "JSON_AGG(${1:expr})",
+      "detail": "JSON_AGG(expr)",
+      "note": "聚合：聚成 JSON 数组"
+    },
+    {
+      "name": "JSON_ARRAY_ELEMENTS",
+      "insert_text": "JSON_ARRAY_ELEMENTS(${1:json})",
+      "detail": "JSON_ARRAY_ELEMENTS(json) → SETOF",
+      "note": "展开数组成行"
+    },
+    {
+      "name": "JSON_ARRAY_ELEMENTS_TEXT",
+      "insert_text": "JSON_ARRAY_ELEMENTS_TEXT(${1:json})",
+      "detail": "JSON_ARRAY_ELEMENTS_TEXT(json)",
+      "note": "展开数组（文本）"
+    },
+    {
+      "name": "JSON_BUILD_ARRAY",
+      "insert_text": "JSON_BUILD_ARRAY(${1:v1}, ${2:v2})",
+      "detail": "JSON_BUILD_ARRAY(val, ...)",
+      "note": "构造 JSON 数组"
+    },
+    {
+      "name": "JSON_BUILD_OBJECT",
+      "insert_text": "JSON_BUILD_OBJECT(${1:k}, ${2:v})",
+      "detail": "JSON_BUILD_OBJECT(key, val, ...)",
+      "note": "构造 JSON 对象"
+    },
+    {
+      "name": "JSON_EACH",
+      "insert_text": "JSON_EACH(${1:json})",
+      "detail": "JSON_EACH(json) → SETOF(key,value)",
+      "note": "展开对象/数组键值"
+    },
+    {
+      "name": "JSON_EXTRACT_PATH",
+      "insert_text": "JSON_EXTRACT_PATH(${1:json}, ${2:'key'})",
+      "detail": "JSON_EXTRACT_PATH(json, path, ...)",
+      "note": "按路径取值"
+    },
+    {
+      "name": "JSON_EXTRACT_PATH_TEXT",
+      "insert_text": "JSON_EXTRACT_PATH_TEXT(${1:json}, ${2:'key'})",
+      "detail": "JSON_EXTRACT_PATH_TEXT(json, path, ...)",
+      "note": "按路径取文本"
+    },
+    {
+      "name": "JSON_OBJECT",
+      "insert_text": "JSON_OBJECT(${1:k}: ${2:v})",
+      "detail": "JSON_OBJECT(key value [, ...])",
+      "note": "构造对象（SQL 标准）"
+    },
+    {
+      "name": "JSON_OBJECT_AGG",
+      "insert_text": "JSON_OBJECT_AGG(${1:k}, ${2:v})",
+      "detail": "JSON_OBJECT_AGG(key, value)",
+      "note": "聚合：聚成 JSON 对象"
+    },
+    {
+      "name": "JSON_STRIP_NULLS",
+      "insert_text": "JSON_STRIP_NULLS(${1:json})",
+      "detail": "JSON_STRIP_NULLS(json)",
+      "note": "去 null 字段"
+    },
+    {
+      "name": "JSON_TO_RECORD",
+      "insert_text": "JSON_TO_RECORD(${1:json}) AS x(a int, b text)",
+      "detail": "JSON_TO_RECORD(json) AS (...)",
+      "note": "JSON 转记录行"
+    },
+    {
+      "name": "JUSTIFY_DAYS",
+      "insert_text": "JUSTIFY_DAYS(${1:interval})",
+      "detail": "JUSTIFY_DAYS(interval)",
+      "note": "30 天折算 1 月"
+    },
+    {
+      "name": "JUSTIFY_HOURS",
+      "insert_text": "JUSTIFY_HOURS(${1:interval})",
+      "detail": "JUSTIFY_HOURS(interval)",
+      "note": "24 时折算 1 天"
+    },
+    {
+      "name": "JUSTIFY_INTERVAL",
+      "insert_text": "JUSTIFY_INTERVAL(${1:interval})",
+      "detail": "JUSTIFY_INTERVAL(interval)",
+      "note": "综合进位调整"
+    },
+    {
+      "name": "LAG",
+      "insert_text": "LAG(${1:expr}) OVER (${2:window})",
+      "detail": "LAG(expr [, offset [, default]]) OVER w",
+      "note": "窗口：上一行"
+    },
+    {
+      "name": "LASTVAL",
+      "insert_text": "LASTVAL()",
+      "detail": "LASTVAL()",
+      "note": "最近 NEXTVAL 返回值"
+    },
+    {
+      "name": "LAST_VALUE",
+      "insert_text": "LAST_VALUE(${1:expr}) OVER (${2:window})",
+      "detail": "LAST_VALUE(expr) OVER w",
+      "note": "窗口：末值"
+    },
+    {
+      "name": "LCM",
+      "insert_text": "LCM(${1:a}, ${2:b})",
+      "detail": "LCM(a, b)",
+      "note": "最小公倍数（PG13+）"
+    },
+    {
+      "name": "LEAD",
+      "insert_text": "LEAD(${1:expr}) OVER (${2:window})",
+      "detail": "LEAD(expr [, offset [, default]]) OVER w",
+      "note": "窗口：下一行"
+    },
+    {
+      "name": "LEAST",
+      "insert_text": "LEAST(${1:a}, ${2:b})",
+      "detail": "LEAST(v, ...)",
+      "note": "列表最小（忽略 NULL）"
+    },
+    {
+      "name": "LEFT",
+      "insert_text": "LEFT(${1:str}, ${2:n})",
+      "detail": "LEFT(str, n)",
+      "note": "左截取"
+    },
+    {
+      "name": "LENGTH",
+      "insert_text": "LENGTH(${1:str})",
+      "detail": "LENGTH(str|bytea)",
+      "note": "长度（字符）"
+    },
+    {
+      "name": "LN",
+      "insert_text": "LN(${1:x})",
+      "detail": "LN(x)",
+      "note": "自然对数"
+    },
+    {
+      "name": "LOCALTIME",
+      "insert_text": "LOCALTIME",
+      "detail": "LOCALTIME[(precision)]",
+      "note": "本地时间（无时区）"
+    },
+    {
+      "name": "LOCALTIMESTAMP",
+      "insert_text": "LOCALTIMESTAMP",
+      "detail": "LOCALTIMESTAMP[(precision)]",
+      "note": "本地时间戳"
+    },
+    {
+      "name": "LOG",
+      "insert_text": "LOG(${1:x})",
+      "detail": "LOG([base,] x)",
+      "note": "对数（默认 10 底）"
+    },
+    {
+      "name": "LOWER",
+      "insert_text": "LOWER(${1:str})",
+      "detail": "LOWER(str)",
+      "note": "转小写"
+    },
+    {
+      "name": "LPAD",
+      "insert_text": "LPAD(${1:str}, ${2:n}, ${3:fill})",
+      "detail": "LPAD(str, len [, fill])",
+      "note": "左填充"
+    },
+    {
+      "name": "LTRIM",
+      "insert_text": "LTRIM(${1:str}, ${2:chars})",
+      "detail": "LTRIM(str [, chars])",
+      "note": "去左侧字符"
+    },
+    {
+      "name": "MAKE_DATE",
+      "insert_text": "MAKE_DATE(${1:y}, ${2:m}, ${3:d})",
+      "detail": "MAKE_DATE(year, month, day)",
+      "note": "构造日期（PG16）"
+    },
+    {
+      "name": "MAKE_INTERVAL",
+      "insert_text": "MAKE_INTERVAL(years => ${1:y})",
+      "detail": "MAKE_INTERVAL([years[, months[, days...]]])",
+      "note": "构造 interval"
+    },
+    {
+      "name": "MAKE_TIME",
+      "insert_text": "MAKE_TIME(${1:h}, ${2:m}, ${3:s})",
+      "detail": "MAKE_TIME(h, m, s)",
+      "note": "构造时间"
+    },
+    {
+      "name": "MAKE_TIMESTAMP",
+      "insert_text": "MAKE_TIMESTAMP(${1:y}, ${2:m}, ${3:d}, ${4:h}, ${5:min}, ${6:s})",
+      "detail": "MAKE_TIMESTAMP(y, m, d, h, min, s)",
+      "note": "构造时间戳"
+    },
+    {
+      "name": "MASKLEN",
+      "insert_text": "MASKLEN(${1:cidr})",
+      "detail": "MASKLEN(cidr)",
+      "note": "掩码长度"
+    },
+    {
+      "name": "MAX",
+      "insert_text": "MAX(${1:expr})",
+      "detail": "MAX(expr)",
+      "note": "聚合：最大值"
+    },
+    {
+      "name": "MD5",
+      "insert_text": "MD5(${1:str})",
+      "detail": "MD5(text|bytea)",
+      "note": "MD5 摘要"
+    },
+    {
+      "name": "MIN",
+      "insert_text": "MIN(${1:expr})",
+      "detail": "MIN(expr)",
+      "note": "聚合：最小值"
+    },
+    {
+      "name": "MIN_SCALE",
+      "insert_text": "MIN_SCALE(${1:n})",
+      "detail": "MIN_SCALE(numeric)",
+      "note": "最少小数位（PG13+）"
+    },
+    {
+      "name": "MOD",
+      "insert_text": "MOD(${1:y}, ${2:x})",
+      "detail": "MOD(y, x)",
+      "note": "取模"
+    },
+    {
+      "name": "NETMASK",
+      "insert_text": "NETMASK(${1:cidr})",
+      "detail": "NETMASK(cidr)",
+      "note": "点分掩码"
+    },
+    {
+      "name": "NETWORK",
+      "insert_text": "NETWORK(${1:cidr})",
+      "detail": "NETWORK(inet)",
+      "note": "网络地址部分"
+    },
+    {
+      "name": "NEXTVAL",
+      "insert_text": "NEXTVAL(${1:'seq'})",
+      "detail": "NEXTVAL(regclass)",
+      "note": "序列下一值"
+    },
+    {
+      "name": "NOW",
+      "insert_text": "NOW()",
+      "detail": "NOW()",
+      "note": "事务时刻（同 CURRENT_TIMESTAMP）"
+    },
+    {
+      "name": "NTH_VALUE",
+      "insert_text": "NTH_VALUE(${1:expr}, ${2:n}) OVER (${3:window})",
+      "detail": "NTH_VALUE(expr, n) OVER w",
+      "note": "窗口：第 n 值"
+    },
+    {
+      "name": "NTILE",
+      "insert_text": "NTILE(${1:n}) OVER (${2:window})",
+      "detail": "NTILE(buckets) OVER w",
+      "note": "窗口：分桶"
+    },
+    {
+      "name": "NULLIF",
+      "insert_text": "NULLIF(${1:a}, ${2:b})",
+      "detail": "NULLIF(a, b)",
+      "note": "相等则 NULL"
+    },
+    {
+      "name": "OCTET_LENGTH",
+      "insert_text": "OCTET_LENGTH(${1:str})",
+      "detail": "OCTET_LENGTH(str|bytea)",
+      "note": "字节长度"
+    },
+    {
+      "name": "OVERLAY",
+      "insert_text": "OVERLAY(${1:str} PLACING ${2:new} FROM ${3:start} FOR ${4:len})",
+      "detail": "OVERLAY(str PLACING new FROM start FOR len)",
+      "note": "子串覆盖"
+    },
+    {
+      "name": "PARSE_IDENT",
+      "insert_text": "PARSE_IDENT(${1:ident})",
+      "detail": "PARSE_IDENT(identifier)",
+      "note": "解析带引号标识符"
+    },
+    {
+      "name": "PERCENT_RANK",
+      "insert_text": "PERCENT_RANK() OVER (${1:window})",
+      "detail": "PERCENT_RANK() OVER w",
+      "note": "窗口：百分比排名"
+    },
+    {
+      "name": "PG_BACKEND_PID",
+      "insert_text": "PG_BACKEND_PID()",
+      "detail": "PG_BACKEND_PID()",
+      "note": "后端进程 ID"
+    },
+    {
+      "name": "PG_DATABASE_SIZE",
+      "insert_text": "PG_DATABASE_SIZE(${1:'db'})",
+      "detail": "PG_DATABASE_SIZE(name|oid)",
+      "note": "库大小字节"
+    },
+    {
+      "name": "PG_GET_INDEXDEF",
+      "insert_text": "PG_GET_INDEXDEF(${1:oid})",
+      "detail": "PG_GET_INDEXDEF(index_oid)",
+      "note": "索引定义 DDL"
+    },
+    {
+      "name": "PG_GET_SERIAL_SEQUENCE",
+      "insert_text": "PG_GET_SERIAL_SEQUENCE(${1:'t'}, ${2:'id'})",
+      "detail": "PG_GET_SERIAL_SEQUENCE(table, col)",
+      "note": "自增序列名"
+    },
+    {
+      "name": "PG_GET_USERBYID",
+      "insert_text": "PG_GET_USERBYID(${1:oid})",
+      "detail": "PG_GET_USERBYID(role_oid)",
+      "note": "OID → 角色名"
+    },
+    {
+      "name": "PG_INDEXES_SIZE",
+      "insert_text": "PG_INDEXES_SIZE(${1:regclass})",
+      "detail": "PG_INDEXES_SIZE(table)",
+      "note": "表全部索引大小"
+    },
+    {
+      "name": "PG_IS_IN_RECOVERY",
+      "insert_text": "PG_IS_IN_RECOVERY()",
+      "detail": "PG_IS_IN_RECOVERY()",
+      "note": "是否恢复中（备库）"
+    },
+    {
+      "name": "PG_POSTMASTER_START_TIME",
+      "insert_text": "PG_POSTMASTER_START_TIME()",
+      "detail": "PG_POSTMASTER_START_TIME()",
+      "note": "实例启动时刻"
+    },
+    {
+      "name": "PG_READ_BINARY_FILE",
+      "insert_text": "PG_READ_BINARY_FILE(${1:path})",
+      "detail": "PG_READ_BINARY_FILE(path)",
+      "note": "服务端文件读取（限权）"
+    },
+    {
+      "name": "PG_RELATION_SIZE",
+      "insert_text": "PG_RELATION_SIZE(${1:regclass})",
+      "detail": "PG_RELATION_SIZE(table [, fork])",
+      "note": "主表文件大小"
+    },
+    {
+      "name": "PG_SIZE_PRETTY",
+      "insert_text": "PG_SIZE_PRETTY(${1:bytes})",
+      "detail": "PG_SIZE_PRETTY(bytes)",
+      "note": "字节数人性化（kB/MB/GB）"
+    },
+    {
+      "name": "PG_SLEEP",
+      "insert_text": "PG_SLEEP(${1:s})",
+      "detail": "PG_SLEEP(seconds)",
+      "note": "暂停执行"
+    },
+    {
+      "name": "PG_TABLE_SIZE",
+      "insert_text": "PG_TABLE_SIZE(${1:regclass})",
+      "detail": "PG_TABLE_SIZE(table)",
+      "note": "表总大小（含索引/toast）"
+    },
+    {
+      "name": "PG_TYPEOF",
+      "insert_text": "PG_TYPEOF(${1:expr})",
+      "detail": "PG_TYPEOF(expr)",
+      "note": "表达式类型名"
+    },
+    {
+      "name": "PLAINTO_TSQUERY",
+      "insert_text": "PLAINTO_TSQUERY(${1:str})",
+      "detail": "PLAINTO_TSQUERY(text)",
+      "note": "文本转查询（AND 连接）"
+    },
+    {
+      "name": "POSITION",
+      "insert_text": "POSITION(${1:sub} IN ${2:str})",
+      "detail": "POSITION(substr IN str)",
+      "note": "子串位置"
+    },
+    {
+      "name": "POWER",
+      "insert_text": "POWER(${1:a}, ${2:b})",
+      "detail": "POWER(a, b)",
+      "note": "幂运算"
+    },
+    {
+      "name": "QUOTE_IDENT",
+      "insert_text": "QUOTE_IDENT(${1:str})",
+      "detail": "QUOTE_IDENT(text)",
+      "note": "标识符安全加引号"
+    },
+    {
+      "name": "QUOTE_LITERAL",
+      "insert_text": "QUOTE_LITERAL(${1:str})",
+      "detail": "QUOTE_LITERAL(text)",
+      "note": "字面量加引号转义"
+    },
+    {
+      "name": "QUOTE_NULLABLE",
+      "insert_text": "QUOTE_NULLABLE(${1:str})",
+      "detail": "QUOTE_NULLABLE(text)",
+      "note": "字面量引号（NULL 安全）"
+    },
+    {
+      "name": "RADIANS",
+      "insert_text": "RADIANS(${1:x})",
+      "detail": "RADIANS(deg)",
+      "note": "角度转弧度"
+    },
+    {
+      "name": "RANDOM",
+      "insert_text": "RANDOM()",
+      "detail": "RANDOM()",
+      "note": "[0,1) 随机数"
+    },
+    {
+      "name": "RANK",
+      "insert_text": "RANK() OVER (${1:window})",
+      "detail": "RANK() OVER w",
+      "note": "窗口：跳号排名"
+    },
+    {
+      "name": "REGEXP_COUNT",
+      "insert_text": "REGEXP_COUNT(${1:str}, ${2:pat})",
+      "detail": "REGEXP_COUNT(str, pattern)",
+      "note": "正则匹配次数（PG15）"
+    },
+    {
+      "name": "REGEXP_LIKE",
+      "insert_text": "REGEXP_LIKE(${1:str}, ${2:pat})",
+      "detail": "REGEXP_LIKE(str, pattern [, flags])",
+      "note": "正则匹配判断（PG15）"
+    },
+    {
+      "name": "REGEXP_MATCH",
+      "insert_text": "REGEXP_MATCH(${1:str}, ${2:pat})",
+      "detail": "REGEXP_MATCH(str, pattern [, flags]) → text[]",
+      "note": "首个匹配捕获组"
+    },
+    {
+      "name": "REGEXP_MATCHES",
+      "insert_text": "REGEXP_MATCHES(${1:str}, ${2:pat})",
+      "detail": "REGEXP_MATCHES(str, pattern) → SETOF text[]",
+      "note": "全部匹配（集合）"
+    },
+    {
+      "name": "REGEXP_REPLACE",
+      "insert_text": "REGEXP_REPLACE(${1:str}, ${2:pat}, ${3:repl})",
+      "detail": "REGEXP_REPLACE(str, pattern, repl [, flags])",
+      "note": "正则替换"
+    },
+    {
+      "name": "REGEXP_SPLIT_TO_ARRAY",
+      "insert_text": "REGEXP_SPLIT_TO_ARRAY(${1:str}, ${2:pat})",
+      "detail": "REGEXP_SPLIT_TO_ARRAY(str, pattern)",
+      "note": "正则切分数组"
+    },
+    {
+      "name": "REGEXP_SPLIT_TO_TABLE",
+      "insert_text": "REGEXP_SPLIT_TO_TABLE(${1:str}, ${2:pat})",
+      "detail": "REGEXP_SPLIT_TO_TABLE(str, pattern)",
+      "note": "正则切分成行"
+    },
+    {
+      "name": "REPEAT",
+      "insert_text": "REPEAT(${1:str}, ${2:n})",
+      "detail": "REPEAT(str, n)",
+      "note": "重复拼接"
+    },
+    {
+      "name": "REPLACE",
+      "insert_text": "REPLACE(${1:str}, ${2:from}, ${3:to})",
+      "detail": "REPLACE(str, from, to)",
+      "note": "全量替换"
+    },
+    {
+      "name": "REVERSE",
+      "insert_text": "REVERSE(${1:str})",
+      "detail": "REVERSE(str)",
+      "note": "反转"
+    },
+    {
+      "name": "RIGHT",
+      "insert_text": "RIGHT(${1:str}, ${2:n})",
+      "detail": "RIGHT(str, n)",
+      "note": "右截取"
+    },
+    {
+      "name": "ROUND",
+      "insert_text": "ROUND(${1:n}, ${2:d})",
+      "detail": "ROUND(n [, d])",
+      "note": "四舍五入"
+    },
+    {
+      "name": "ROW_NUMBER",
+      "insert_text": "ROW_NUMBER() OVER (${1:window})",
+      "detail": "ROW_NUMBER() OVER w",
+      "note": "窗口：行号"
+    },
+    {
+      "name": "RPAD",
+      "insert_text": "RPAD(${1:str}, ${2:n}, ${3:fill})",
+      "detail": "RPAD(str, len [, fill])",
+      "note": "右填充"
+    },
+    {
+      "name": "RTRIM",
+      "insert_text": "RTRIM(${1:str}, ${2:chars})",
+      "detail": "RTRIM(str [, chars])",
+      "note": "去右侧字符"
+    },
+    {
+      "name": "SCALE",
+      "insert_text": "SCALE(${1:n})",
+      "detail": "SCALE(numeric)",
+      "note": "小数位数（PG13+）"
+    },
+    {
+      "name": "SESSION_USER",
+      "insert_text": "SESSION_USER",
+      "detail": "SESSION_USER",
+      "note": "会话登录角色"
+    },
+    {
+      "name": "SETVAL",
+      "insert_text": "SETVAL(${1:seq}, ${2:n})",
+      "detail": "SETVAL(seq, value)",
+      "note": "设序列当前值"
+    },
+    {
+      "name": "SET_MASKLEN",
+      "insert_text": "SET_MASKLEN(${1:inet}, ${2:n})",
+      "detail": "SET_MASKLEN(inet, len)",
+      "note": "改掩码长度"
+    },
+    {
+      "name": "SHA224",
+      "insert_text": "SHA224(${1:data})",
+      "detail": "SHA224(bytea|text)",
+      "note": "SHA-224 摘要"
+    },
+    {
+      "name": "SHA256",
+      "insert_text": "SHA256(${1:data})",
+      "detail": "SHA256(bytea|text)",
+      "note": "SHA-256 摘要"
+    },
+    {
+      "name": "SIGN",
+      "insert_text": "SIGN(${1:n})",
+      "detail": "SIGN(numeric)",
+      "note": "符号"
+    },
+    {
+      "name": "SIN",
+      "insert_text": "SIN(${1:x})",
+      "detail": "SIN(x)",
+      "note": "正弦"
+    },
+    {
+      "name": "SPLIT_PART",
+      "insert_text": "SPLIT_PART(${1:str}, ${2:sep}, ${3:n})",
+      "detail": "SPLIT_PART(str, sep, n)",
+      "note": "按分隔符取第 n 段"
+    },
+    {
+      "name": "SQRT",
+      "insert_text": "SQRT(${1:x})",
+      "detail": "SQRT(numeric)",
+      "note": "平方根"
+    },
+    {
+      "name": "STARTS_WITH",
+      "insert_text": "STARTS_WITH(${1:str}, ${2:prefix})",
+      "detail": "STARTS_WITH(str, prefix)",
+      "note": "前缀判断"
+    },
+    {
+      "name": "STATEMENT_TIMESTAMP",
+      "insert_text": "STATEMENT_TIMESTAMP()",
+      "detail": "STATEMENT_TIMESTAMP()",
+      "note": "语句开始时刻"
+    },
+    {
+      "name": "STDDEV",
+      "insert_text": "STDDEV(${1:expr})",
+      "detail": "STDDEV(expr)",
+      "note": "聚合：样本标准差"
+    },
+    {
+      "name": "STDDEV_POP",
+      "insert_text": "STDDEV_POP(${1:expr})",
+      "detail": "STDDEV_POP(expr)",
+      "note": "聚合：总体标准差"
+    },
+    {
+      "name": "STRING_AGG",
+      "insert_text": "STRING_AGG(${1:expr}, ',')",
+      "detail": "STRING_AGG(expr, delim [ORDER BY ...])",
+      "note": "聚合：组内拼接"
+    },
+    {
+      "name": "STRPOS",
+      "insert_text": "STRPOS(${1:str}, ${2:sub})",
+      "detail": "STRPOS(str, substr)",
+      "note": "子串位置"
+    },
+    {
+      "name": "SUBSTR",
+      "insert_text": "SUBSTR(${1:str}, ${2:start}, ${3:len})",
+      "detail": "SUBSTR(str, start [, len])",
+      "note": "子串"
+    },
+    {
+      "name": "SUBSTRING",
+      "insert_text": "SUBSTRING(${1:str} FROM ${2:start} FOR ${3:len})",
+      "detail": "SUBSTRING(str [FROM start] [FOR len]) / SUBSTRING(str FROM pattern)",
+      "note": "子串/正则提取"
+    },
+    {
+      "name": "SUM",
+      "insert_text": "SUM(${1:expr})",
+      "detail": "SUM(expr)",
+      "note": "聚合：求和"
+    },
+    {
+      "name": "TO_ASCII",
+      "insert_text": "TO_ASCII(${1:str})",
+      "detail": "TO_ASCII(text)",
+      "note": "多字节转 ASCII 近似"
+    },
+    {
+      "name": "TO_CHAR",
+      "insert_text": "TO_CHAR(${1:ts}, ${2:'YYYY-MM-DD HH24:MI'})",
+      "detail": "TO_CHAR(ts/num, fmt)",
+      "note": "日期/数值格式化"
+    },
+    {
+      "name": "TO_DATE",
+      "insert_text": "TO_DATE(${1:str}, ${2:'YYYY-MM-DD'})",
+      "detail": "TO_DATE(text, fmt)",
+      "note": "文本转日期"
+    },
+    {
+      "name": "TO_HEX",
+      "insert_text": "TO_HEX(${1:n})",
+      "detail": "TO_HEX(numeric)",
+      "note": "整数转十六进制"
+    },
+    {
+      "name": "TO_JSON",
+      "insert_text": "TO_JSON(${1:expr})",
+      "detail": "TO_JSON(anyelement)",
+      "note": "任意值转 JSON"
+    },
+    {
+      "name": "TO_JSONB",
+      "insert_text": "TO_JSONB(${1:expr})",
+      "detail": "TO_JSONB(anyelement)",
+      "note": "任意值转 jsonb"
+    },
+    {
+      "name": "TO_NUMBER",
+      "insert_text": "TO_NUMBER(${1:str}, ${2:'9999.99'})",
+      "detail": "TO_NUMBER(text, fmt)",
+      "note": "文本转数值"
+    },
+    {
+      "name": "TO_TIMESTAMP",
+      "insert_text": "TO_TIMESTAMP(${1:epoch})",
+      "detail": "TO_TIMESTAMP(double) / TO_TIMESTAMP(text, fmt)",
+      "note": "epoch 或文本转时间戳"
+    },
+    {
+      "name": "TO_TSQUERY",
+      "insert_text": "TO_TSQUERY('${1:simple}', ${2:str})",
+      "detail": "TO_TSQUERY([config,] text)",
+      "note": "文本转 tsquery"
+    },
+    {
+      "name": "TO_TSVECTOR",
+      "insert_text": "TO_TSVECTOR('${1:simple}', ${2:str})",
+      "detail": "TO_TSVECTOR([config,] text)",
+      "note": "文本转 tsvector"
+    },
+    {
+      "name": "TRANSLATE",
+      "insert_text": "TRANSLATE(${1:str}, ${2:from}, ${3:to})",
+      "detail": "TRANSLATE(str, from, to)",
+      "note": "逐字符映射替换"
+    },
+    {
+      "name": "TRIM",
+      "insert_text": "TRIM(BOTH ${2:' '} FROM ${1:str})",
+      "detail": "TRIM([BOTH|LEADING|TRAILING] [chars] FROM str)",
+      "note": "去两侧空白/字符"
+    },
+    {
+      "name": "TRUNC",
+      "insert_text": "TRUNC(${1:n}, ${2:d})",
+      "detail": "TRUNC(numeric [, scale])",
+      "note": "截断小数"
+    },
+    {
+      "name": "TS_RANK",
+      "insert_text": "TS_RANK(${1:tsv}, ${2:tsq})",
+      "detail": "TS_RANK(vector, query)",
+      "note": "全文检索相关度得分"
+    },
+    {
+      "name": "TXID_CURRENT",
+      "insert_text": "TXID_CURRENT()",
+      "detail": "TXID_CURRENT()",
+      "note": "当前事务 ID"
+    },
+    {
+      "name": "UNNEST",
+      "insert_text": "UNNEST(${1:arr})",
+      "detail": "UNNEST(anyarray) → SETOF",
+      "note": "数组展开成行"
+    },
+    {
+      "name": "UPPER",
+      "insert_text": "UPPER(${1:str})",
+      "detail": "UPPER(str)",
+      "note": "转大写"
+    },
+    {
+      "name": "USER",
+      "insert_text": "USER",
+      "detail": "USER",
+      "note": "等价 CURRENT_USER"
+    },
+    {
+      "name": "UUID_GENERATE_V4",
+      "insert_text": "UUID_GENERATE_V4()",
+      "detail": "UUID_GENERATE_V4()",
+      "note": "v4 UUID（需 pgcrypto 扩展）"
+    },
+    {
+      "name": "VERSION",
+      "insert_text": "VERSION()",
+      "detail": "VERSION()",
+      "note": "版本描述串"
+    },
+    {
+      "name": "WEBSEARCH_TO_TSQUERY",
+      "insert_text": "WEBSEARCH_TO_TSQUERY(${1:str})",
+      "detail": "WEBSEARCH_TO_TSQUERY(text)",
+      "note": "网页搜索风格转 tsquery"
+    },
+    {
+      "name": "WIDTH_BUCKET",
+      "insert_text": "WIDTH_BUCKET(${1:v}, ${2:min}, ${3:max}, ${4:count})",
+      "detail": "WIDTH_BUCKET(operand, b1, b2, count)",
+      "note": "直方分桶编号"
+    }
+  ]
+}

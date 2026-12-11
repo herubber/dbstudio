@@ -1,0 +1,82 @@
+# PostgreSQL 备份/恢复规则（docs/06 §2.1）。
+# 匹配三档：| 精确 / regex 显式正则 / 参数剥离前缀；顺序即优先级。
+# PG 文本协议本身可无损往返，绝大多数类型 pass_through 即可。
+dialect: postgres
+rules:
+  - native_type: "int2|int4"
+    normalized_type: int
+    pass_through: true
+  - native_type: "int8"
+    normalized_type: bigint
+    pass_through: true
+  - native_type: "serial"
+    normalized_type: serial
+    pass_through: true
+  - native_type: "bigserial"
+    normalized_type: bigserial
+    pass_through: true
+  - native_type: "float4"
+    normalized_type: float
+    pass_through: true
+  - native_type: "float8"
+    normalized_type: double
+    pass_through: true
+  - native_type: "numeric|decimal"
+    normalized_type: decimal
+    pass_through: true
+  - native_type: "bool"
+    normalized_type: bool
+    pass_through: true
+  - native_type: "date"
+    normalized_type: date
+    pass_through: true
+  - native_type: "time"
+    normalized_type: time
+    pass_through: true
+  - native_type: "timestamp"
+    normalized_type: timestamp
+    pass_through: true
+  - native_type: "timestamptz"
+    normalized_type: timestamptz
+    pass_through: true
+  - native_type: "interval"
+    normalized_type: interval
+    pass_through: true
+  - native_type: "text|varchar|bpchar|char|name"
+    normalized_type: text
+    pass_through: true
+  - native_type: "bytea"
+    normalized_type: blob
+    pass_through: true
+  - native_type: "json|jsonb"
+    normalized_type: json
+    pass_through: true
+  - native_type: "uuid"
+    normalized_type: uuid
+    pass_through: true
+  - native_type: "money"
+    normalized_type: money
+    pass_through: true
+  - native_type: "inet|cidr|macaddr|macaddr8"
+    normalized_type: text
+    pass_through: true
+  # 带参空间类型：正则优先命中（geography(Point,4326)）
+  - native_type: "geography\\(.*"
+    regex: true
+    normalized_type: geo
+    import_expr: "ST_GeomFromText({value})"
+  - native_type: "geometry"
+    normalized_type: geo
+    import_expr: "ST_GeomFromText({value})"
+  # 数组：以 _ 开头（PG 数组如 _int4），参数剥离前缀匹配不到，正则兜底。
+  # 必须锚定 ^（is_match 是任意位置匹配，否则含下划线的类型都会误命中数组）
+  - native_type: "^_.*"
+    regex: true
+    normalized_type: array
+    pass_through: false
+fallback:
+  native_type: ".*"
+  regex: true
+  normalized_type: unknown
+  pass_through: false
+  comment: "未匹配类型：备份记入 backup_report，恢复按文本绑定"

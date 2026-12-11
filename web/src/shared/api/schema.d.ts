@@ -4,6 +4,109 @@
  */
 
 export interface paths {
+    "/api/v1/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出所有已保存的数据库连接（自动脱敏） */
+        get: operations["listConnections"];
+        put?: never;
+        /** 新建或更新数据库连接配置（AES-256-GCM 加密凭据） */
+        post: operations["saveConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 批量导入脱敏连接配置 */
+        post: operations["importConnections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 测试数据库连通性、版本与驱动能力 */
+        post: operations["testConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{conn_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除连接配置并自动按作用域释放全部关联会话 */
+        delete: operations["deleteConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{conn_id}/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 克隆连接配置（含加密凭据） */
+        post: operations["cloneConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dialects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取全部 47 个数据库方言与连接向导元数据 */
+        get: operations["listDialects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -15,6 +118,193 @@ export interface paths {
         get: operations["getHealth"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前所有活跃与宽限期数据库会话 */
+        get: operations["listSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/close-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按连接或连接+数据库作用域批量关闭会话 */
+        post: operations["closeSessionsByScope"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 打开新数据库会话或收养宽限期会话（支持 persistent/ephemeral/maintenance） */
+        post: operations["openSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 显式关闭指定会话（立即取消在途查询并回滚活动事务） */
+        post: operations["closeSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/rebind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 页签内无缝切换数据库（MySQL/MSSQL 原地 USE，PG/Kingbase 透明重连替换） */
+        post: operations["rebindSessionDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/autocommit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 切换会话自动提交模式 */
+        post: operations["txSetAutocommit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 开始显式事务 */
+        post: operations["txBegin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交当前事务 */
+        post: operations["txCommit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 回滚当前事务 */
+        post: operations["txRollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/rollback-to": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 回滚至指定事务保存点 */
+        post: operations["txRollbackTo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tx/savepoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 创建事务保存点 */
+        post: operations["txSavepoint"];
         delete?: never;
         options?: never;
         head?: never;
@@ -42,6 +332,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AutocommitRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/AutocommitRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 是否开启自动提交 */
+            enabled: boolean;
+        };
         BuildInfo: {
             /** @description CPU 架构（amd64/arm64/loong64 等） */
             arch: string;
@@ -57,6 +357,176 @@ export interface components {
             os: string;
             /** @description 语义化版本号 */
             version: string;
+        };
+        Capabilities: {
+            /** @description 是否支持结果网格直接编辑 */
+            editable: boolean;
+            /** @description 是否支持 EXPLAIN */
+            explain: boolean;
+            /** @description 是否支持 EXPLAIN ANALYZE */
+            explain_analyze: boolean;
+            /** @description 是否支持存储过程/函数 */
+            routines: boolean;
+            /** @description 是否支持序列 */
+            sequences: boolean;
+            /** @description 是否支持流式游标 */
+            server_cursors: boolean;
+            /** @description 是否支持驱动级真取消长查询 */
+            streaming_cancel: boolean;
+            /** @description 是否支持显式事务控制 */
+            transactions: boolean;
+            /** @description 是否支持视图 */
+            views: boolean;
+        };
+        CloneConnectionRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/CloneConnectionRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 可选：克隆后的新名称（留空则自动追加副本后缀） */
+            name?: string;
+        };
+        CloseScopeRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/CloseScopeRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 目标连接 ID */
+            conn_id: string;
+            /** @description 可选：仅关闭绑定到该库的会话 */
+            database?: string;
+            /** @description true 仅释放瞬态/维护/宽限期孤儿会话，保护活跃事务 */
+            only_disposable?: boolean;
+        };
+        CloseScopeResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/CloseScopeResponseBody.json
+             */
+            readonly $schema?: string;
+            closed_session_ids: string[];
+        };
+        CloseSessionResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/CloseSessionResponseBody.json
+             */
+            readonly $schema?: string;
+            closed: boolean;
+        };
+        ConnTestResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/ConnTestResult.json
+             */
+            readonly $schema?: string;
+            /** @description 能力清单 */
+            capabilities: components["schemas"]["Capabilities"];
+            /** @description 识别/确认后的方言标识 */
+            dialect: string;
+            /**
+             * Format: int64
+             * @description 建连与探测总耗时（毫秒）
+             */
+            latency_ms: number;
+            /** @description 数据库服务端版本串 */
+            server_version: string;
+        };
+        ConnectionProfile: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/ConnectionProfile.json
+             */
+            readonly $schema?: string;
+            /** @description 颜色标签（如 #ef4444 生产） */
+            color?: string;
+            /** @description 服务端分配的连接唯一 ID */
+            conn_id?: string;
+            /**
+             * Format: int64
+             * @description 创建时间戳（毫秒）
+             */
+            created_at?: number;
+            /** @description 默认数据库/服务名 */
+            database?: string;
+            /** @description 方言/驱动标识 */
+            driver: string;
+            /** @description SQLite 文件路径 */
+            file_path?: string;
+            /** @description 连接分组名称 */
+            group?: string;
+            /** @description 是否已保存密码（供前端编辑态展示占位） */
+            has_password?: boolean;
+            /** @description 数据库主机 */
+            host?: string;
+            /**
+             * @description 标识符引号策略
+             * @enum {string}
+             */
+            identifier_quote_mode?: "auto" | "always" | "never";
+            /** @description 连接显示名称（不可重名） */
+            name: string;
+            /** @description 附加驱动参数键值对 */
+            params?: {
+                [key: string]: string;
+            };
+            /** @description 登录密码（列表接口永不回传明文） */
+            password?: string;
+            /**
+             * Format: int64
+             * @description 数据库端口
+             */
+            port?: number;
+            /** @description SSH 隧道配置 */
+            ssh?: components["schemas"]["SSHConfig"];
+            /** @description SSL/TLS 加密配置 */
+            ssl?: components["schemas"]["SSLConfig"];
+            /**
+             * Format: int64
+             * @description 更新时间戳（毫秒）
+             */
+            updated_at?: number;
+            /** @description 登录用户名 */
+            username?: string;
+        };
+        ConnectionsListResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/ConnectionsListResponseBody.json
+             */
+            readonly $schema?: string;
+            /** @description 已保存的连接列表（已脱敏） */
+            connections: components["schemas"]["ConnectionProfile"][];
+        };
+        DeleteConnectionResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/DeleteConnectionResponseBody.json
+             */
+            readonly $schema?: string;
+            /** @description 同步关闭的关联会话 ID */
+            closed_session_ids: string[];
+            deleted: boolean;
+        };
+        DialectsResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/DialectsResponseBody.json
+             */
+            readonly $schema?: string;
+            /** @description 全部 47 个受支持数据库方言规格 */
+            dialects: components["schemas"]["Spec"][];
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -123,6 +593,169 @@ export interface components {
              */
             timestamp: number;
         };
+        ImportConnectionsRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/ImportConnectionsRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 待导入的脱敏连接列表 */
+            connections: components["schemas"]["ConnectionProfile"][] | null;
+            /** @description 重名时是否自动改名导入（否则跳过） */
+            rename_on_conflict?: boolean;
+        };
+        ImportConnectionsResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/ImportConnectionsResponseBody.json
+             */
+            readonly $schema?: string;
+            imported: components["schemas"]["ConnectionProfile"][];
+            skipped: string[];
+        };
+        OpenResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/OpenResult.json
+             */
+            readonly $schema?: string;
+            adopted: boolean;
+            capabilities: components["schemas"]["Capabilities"];
+            conn_id?: string;
+            database: string;
+            dialect: string;
+            mode: string;
+            server_version: string;
+            session_id: string;
+            tx: components["schemas"]["TxSnapshot"];
+        };
+        OpenSessionRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/OpenSessionRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 已保存的连接 ID */
+            conn_id?: string;
+            /** @description 可选：覆盖目标数据库 */
+            database?: string;
+            /**
+             * @description 会话生命周期模式
+             * @enum {string}
+             */
+            mode?: "persistent" | "ephemeral" | "maintenance";
+            /** @description 归属 WS 客户端 ID（用于断连清理与防抢占） */
+            owner_client_id?: string;
+            /** @description 可选：未保存配置直连 */
+            profile?: components["schemas"]["ConnectionProfile"];
+            /** @description 可选：页签指定会话 ID（刷新/重连时用于同 ID 收养） */
+            session_id?: string;
+        };
+        RebindSessionRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/RebindSessionRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 要切换的目标数据库名 */
+            database: string;
+        };
+        SSHConfig: {
+            /**
+             * @description 认证方式
+             * @enum {string}
+             */
+            auth: "password" | "key";
+            /** @description 是否启用 SSH 隧道 */
+            enabled: boolean;
+            /** @description SSH 跳板机地址 */
+            host: string;
+            /** @description 私钥口令（列表接口永不回传） */
+            passphrase?: string;
+            /**
+             * Format: int64
+             * @description SSH 端口，默认 22
+             */
+            port?: number;
+            /** @description 密码或私钥内容/路径（列表接口永不回传） */
+            secret?: string;
+            /** @description SSH 登录用户名 */
+            username: string;
+        };
+        SSLConfig: {
+            /** @description CA 证书 PEM 内容或本机路径 */
+            ca?: string;
+            /** @description 客户端证书 PEM 内容或路径 */
+            client_cert?: string;
+            /** @description 客户端私钥 PEM 内容或路径（读取时脱敏） */
+            client_key?: string;
+            /**
+             * @description SSL 模式
+             * @enum {string}
+             */
+            mode: "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
+        };
+        SavepointRequestBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/SavepointRequestBody.json
+             */
+            readonly $schema?: string;
+            /** @description 保存点名称（留空则自动生成 sp_N） */
+            name?: string;
+        };
+        SessionSummary: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/SessionSummary.json
+             */
+            readonly $schema?: string;
+            conn_id?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            database: string;
+            dialect: string;
+            mode: string;
+            /** Format: int64 */
+            orphan_until_ms?: number;
+            orphaned: boolean;
+            session_id: string;
+            tx: components["schemas"]["TxSnapshot"];
+        };
+        SessionsListResponseBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/SessionsListResponseBody.json
+             */
+            readonly $schema?: string;
+            sessions: components["schemas"]["SessionSummary"][];
+        };
+        Spec: {
+            analysis_only: boolean;
+            category: string;
+            concat_op: string;
+            /** Format: int64 */
+            default_port: number;
+            family: string;
+            form: string;
+            id: string;
+            label: string;
+            maintenance_databases: string[];
+            native_driver: boolean;
+            pagination: string;
+            quote_style: string;
+            quoted_case_sensitive: boolean;
+            supports_schema: boolean;
+            unquoted_fold: string;
+        };
         SystemInfoResponseBody: {
             /**
              * Format: uri
@@ -145,6 +778,28 @@ export interface components {
              */
             protocol_version: number;
         };
+        TxSnapshot: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/schemas/TxSnapshot.json
+             */
+            readonly $schema?: string;
+            /** @description 是否自动提交 */
+            autocommit: boolean;
+            /**
+             * Format: int64
+             * @description 当前事务内已执行的写操作次数
+             */
+            pending_ops: number;
+            /** @description 当前事务内活跃保存点栈 */
+            savepoints: string[];
+            /**
+             * @description 事务状态
+             * @enum {string}
+             */
+            state: "idle" | "active" | "aborted";
+        };
     };
     responses: never;
     parameters: never;
@@ -154,6 +809,231 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionsListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    saveConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionProfile"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    importConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportConnectionsRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportConnectionsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    testConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionProfile"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnTestResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 连接配置唯一 ID */
+                conn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteConnectionResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cloneConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 源连接 ID */
+                conn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneConnectionRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listDialects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DialectsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getHealth: {
         parameters: {
             query?: never;
@@ -170,6 +1050,369 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionsListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    closeSessionsByScope: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloseScopeRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseScopeResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    openSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenSessionRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    closeSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseSessionResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rebindSessionDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebindSessionRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSummary"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txSetAutocommit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutocommitRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txBegin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txCommit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txRollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txRollbackTo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavepointRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    txSavepoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavepointRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxSnapshot"];
                 };
             };
             /** @description Error */

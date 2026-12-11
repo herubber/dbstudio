@@ -1,0 +1,1127 @@
+{
+  "dialect": "clickhouse",
+  "functions": [
+    {
+      "name": "ABS",
+      "insert_text": "ABS(${1:x})",
+      "detail": "ABS(x)",
+      "note": "绝对值"
+    },
+    {
+      "name": "ACOS",
+      "insert_text": "ACOS(${1:x})",
+      "detail": "ACOS(x)",
+      "note": "反余弦"
+    },
+    {
+      "name": "ASIN",
+      "insert_text": "ASIN(${1:x})",
+      "detail": "ASIN(x)",
+      "note": "反正弦"
+    },
+    {
+      "name": "ATAN",
+      "insert_text": "ATAN(${1:x})",
+      "detail": "ATAN(x)",
+      "note": "反正切"
+    },
+    {
+      "name": "IPv4NumToString",
+      "insert_text": "IPv4NumToString(${1:num})",
+      "detail": "IPv4NumToString(num)",
+      "note": "数值转 IPv4 文本"
+    },
+    {
+      "name": "IPv4StringToNum",
+      "insert_text": "IPv4StringToNum(${1:ip})",
+      "detail": "IPv4StringToNum(s)",
+      "note": "IPv4 转数值"
+    },
+    {
+      "name": "JSONExtract",
+      "insert_text": "JSONExtract(${1:json}, '${2:type}')",
+      "detail": "JSONExtract(json[, type], paths...)",
+      "note": "按类型解析 JSON"
+    },
+    {
+      "name": "JSONExtractArrayRaw",
+      "insert_text": "JSONExtractArrayRaw(${1:json})",
+      "detail": "JSONExtractArrayRaw(json)",
+      "note": "原始元素数组"
+    },
+    {
+      "name": "JSONExtractString",
+      "insert_text": "JSONExtractString(${1:json}, '${2:key}')",
+      "detail": "JSONExtractString(json, keys...)",
+      "note": "取 JSON 字符串字段"
+    },
+    {
+      "name": "JSONLength",
+      "insert_text": "JSONLength(${1:json})",
+      "detail": "JSONLength(json [, path])",
+      "note": "数组长度/成员数"
+    },
+    {
+      "name": "MD5",
+      "insert_text": "MD5(${1:s})",
+      "detail": "MD5(s)",
+      "note": "MD5 摘要（hex）"
+    },
+    {
+      "name": "addDays",
+      "insert_text": "addDays(${1:date}, ${2:n})",
+      "detail": "addDays(date, n)",
+      "note": "加天数"
+    },
+    {
+      "name": "addHours",
+      "insert_text": "addHours(${1:date}, ${2:n})",
+      "detail": "addHours(date, n)",
+      "note": "加小时"
+    },
+    {
+      "name": "addMonths",
+      "insert_text": "addMonths(${1:date}, ${2:n})",
+      "detail": "addMonths(date, n)",
+      "note": "加月数"
+    },
+    {
+      "name": "addYears",
+      "insert_text": "addYears(${1:date}, ${2:n})",
+      "detail": "addYears(date, n)",
+      "note": "加年数"
+    },
+    {
+      "name": "any",
+      "insert_text": "any(${1:expr})",
+      "detail": "any(expr)",
+      "note": "聚合：任一值（FirstNonEmpty）"
+    },
+    {
+      "name": "anyLast",
+      "insert_text": "anyLast(${1:expr})",
+      "detail": "anyLast(expr)",
+      "note": "聚合：最后一个值"
+    },
+    {
+      "name": "appendTrailingCharIfAbsent",
+      "insert_text": "appendTrailingCharIfAbsent(${1:s}, '${2:/}')",
+      "detail": "appendTrailingCharIfAbsent(s, char)",
+      "note": "路径尾补字符"
+    },
+    {
+      "name": "argMax",
+      "insert_text": "argMax(${1:expr}, ${2:val})",
+      "detail": "argMax(arg, val)",
+      "note": "聚合：val 最大时的 arg（超常用）"
+    },
+    {
+      "name": "argMin",
+      "insert_text": "argMin(${1:expr}, ${2:val})",
+      "detail": "argMin(arg, val)",
+      "note": "聚合：val 最小时的 arg"
+    },
+    {
+      "name": "arrayConcat",
+      "insert_text": "arrayConcat(${1:a}, ${2:b})",
+      "detail": "arrayConcat(arr, ...)",
+      "note": "数组拼接"
+    },
+    {
+      "name": "arrayCount",
+      "insert_text": "arrayCount(x -> x > ${2:0}, ${1:arr})",
+      "detail": "arrayCount([func,] arr)",
+      "note": "满足条件元素数"
+    },
+    {
+      "name": "arrayDistinct",
+      "insert_text": "arrayDistinct(${1:arr})",
+      "detail": "arrayDistinct(arr)",
+      "note": "去重"
+    },
+    {
+      "name": "arrayElement",
+      "insert_text": "arrayElement(, )",
+      "detail": "arr[n] / arrayElement(arr, n)",
+      "note": "取下标（从 1 起）"
+    },
+    {
+      "name": "arrayFilter",
+      "insert_text": "arrayFilter(x -> x != '', ${1:arr})",
+      "detail": "arrayFilter([func,] arr)",
+      "note": "按 lambda 过滤"
+    },
+    {
+      "name": "arrayFlatten",
+      "insert_text": "arrayFlatten(${1:nested})",
+      "detail": "arrayFlatten(array_of_arrays)",
+      "note": "展平一层"
+    },
+    {
+      "name": "arrayIntersect",
+      "insert_text": "arrayIntersect(${1:a}, ${2:b})",
+      "detail": "arrayIntersect(arr, ...)",
+      "note": "交集"
+    },
+    {
+      "name": "arrayJoin",
+      "insert_text": "arrayJoin(${1:arr})",
+      "detail": "arrayJoin(arr)",
+      "note": "数组展开成行（核心特色）"
+    },
+    {
+      "name": "arrayMap",
+      "insert_text": "arrayMap(x -> x * 2, ${1:arr})",
+      "detail": "arrayMap(func, arr)",
+      "note": "lambda 映射"
+    },
+    {
+      "name": "arrayReverse",
+      "insert_text": "arrayReverse(${1:arr})",
+      "detail": "arrayReverse(arr)",
+      "note": "反转"
+    },
+    {
+      "name": "arraySort",
+      "insert_text": "arraySort(x -> -x, ${1:arr})",
+      "detail": "arraySort([func,] arr)",
+      "note": "排序（lambda 定键）"
+    },
+    {
+      "name": "arrayStringConcat",
+      "insert_text": "arrayStringConcat(${1:arr}, ',')",
+      "detail": "arrayStringConcat(arr [, delim])",
+      "note": "数组拼字符串"
+    },
+    {
+      "name": "arrayUniq",
+      "insert_text": "arrayUniq(${1:arr})",
+      "detail": "arrayUniq(arr)",
+      "note": "去重计数"
+    },
+    {
+      "name": "assumeNotNull",
+      "insert_text": "assumeNotNull(${1:x})",
+      "detail": "assumeNotNull(x)",
+      "note": "断言非空（优化提示）"
+    },
+    {
+      "name": "avg",
+      "insert_text": "avg(${1:expr})",
+      "detail": "avg(expr)",
+      "note": "聚合：平均值"
+    },
+    {
+      "name": "avgIf",
+      "insert_text": "avgIf(${1:expr}, ${2:cond})",
+      "detail": "avgIf(expr, cond)",
+      "note": "条件聚合：平均"
+    },
+    {
+      "name": "bar",
+      "insert_text": "bar(${1:value}, ${2:min}, ${3:max}, ${4:len})",
+      "detail": "bar(x, min, max, width)",
+      "note": "ASCII 进度条（终端分析）"
+    },
+    {
+      "name": "base64Decode",
+      "insert_text": "base64Decode(${1:str})",
+      "detail": "base64Encode/Decode(s)",
+      "note": "Base64 编解码"
+    },
+    {
+      "name": "bitAnd",
+      "insert_text": "bitAnd(${1:a}, ${2:b})",
+      "detail": "bitAnd(a, b)",
+      "note": "按位与"
+    },
+    {
+      "name": "bitOr",
+      "insert_text": "bitOr(${1:a}, ${2:b})",
+      "detail": "bitOr(a, b)",
+      "note": "按位或"
+    },
+    {
+      "name": "bitShiftLeft",
+      "insert_text": "bitShiftLeft(${1:a}, ${2:n})",
+      "detail": "bitShiftLeft(a, n)",
+      "note": "左移"
+    },
+    {
+      "name": "bitShiftRight",
+      "insert_text": "bitShiftRight(${1:a}, ${2:n})",
+      "detail": "bitShiftRight(a, n)",
+      "note": "右移"
+    },
+    {
+      "name": "bitXor",
+      "insert_text": "bitXor(${1:a}, ${2:b})",
+      "detail": "bitXor(a, b)",
+      "note": "按位异或"
+    },
+    {
+      "name": "cbrt",
+      "insert_text": "cbrt(${1:x})",
+      "detail": "cbrt(x)",
+      "note": "立方根"
+    },
+    {
+      "name": "cityHash64",
+      "insert_text": "cityHash64(${1:expr})",
+      "detail": "cityHash64(par, ...)",
+      "note": "CityHash 64"
+    },
+    {
+      "name": "coalesce",
+      "insert_text": "coalesce(${1:a}, ${2:b})",
+      "detail": "coalesce(x, ...)",
+      "note": "首个非空值"
+    },
+    {
+      "name": "concat",
+      "insert_text": "concat(${1:a}, ${2:b})",
+      "detail": "concat(s1, s2, ...)",
+      "note": "拼接"
+    },
+    {
+      "name": "corr",
+      "insert_text": "corr(${1:y}, ${2:x})",
+      "detail": "corr(x, y)",
+      "note": "聚合：皮尔逊相关系数"
+    },
+    {
+      "name": "count",
+      "insert_text": "count(${1:*})",
+      "detail": "count(*) / count(DISTINCT expr)",
+      "note": "聚合：计数"
+    },
+    {
+      "name": "countIf",
+      "insert_text": "countIf(${1:cond})",
+      "detail": "countIf(cond)",
+      "note": "条件聚合：计数"
+    },
+    {
+      "name": "countMatches",
+      "insert_text": "countMatches(${1:s}, '${2:pat}')",
+      "detail": "countMatches(s [, pattern])",
+      "note": "正则匹配次数"
+    },
+    {
+      "name": "covarPop",
+      "insert_text": "covarPop(${1:y}, ${2:x})",
+      "detail": "covarPop(x, y)",
+      "note": "聚合：总体协方差"
+    },
+    {
+      "name": "currentDatabase",
+      "insert_text": "currentDatabase()",
+      "detail": "currentDatabase()",
+      "note": "当前数据库"
+    },
+    {
+      "name": "currentUser",
+      "insert_text": "currentUser()",
+      "detail": "currentUser()",
+      "note": "当前用户"
+    },
+    {
+      "name": "cutQueryString",
+      "insert_text": "cutQueryString(${1:url})",
+      "detail": "cutQueryString(url)",
+      "note": "去查询串"
+    },
+    {
+      "name": "cutWWW",
+      "insert_text": "cutWWW(${1:url})",
+      "detail": "cutWWW(url)",
+      "note": "去 www 前缀"
+    },
+    {
+      "name": "dateDiff",
+      "insert_text": "dateDiff('${1|second,minute,hour,day,month|}', ${2:from}, ${3:to})",
+      "detail": "dateDiff(unit, start, end)",
+      "note": "时间差（整数）"
+    },
+    {
+      "name": "dateName",
+      "insert_text": "dateName('${1:month}', ${2:date})",
+      "detail": "dateName(datepart, date)",
+      "note": "部分名称（2024+）"
+    },
+    {
+      "name": "date_trunc",
+      "insert_text": "date_trunc('${1|day,month,year,hour|}', ${2:dt})",
+      "detail": "date_trunc(unit, date)",
+      "note": "截断到单位（别名 dateTrunc）"
+    },
+    {
+      "name": "decodeURLComponent",
+      "insert_text": "decodeURLComponent(${1:s})",
+      "detail": "decodeURLComponent(s)",
+      "note": "URL 解码"
+    },
+    {
+      "name": "domain",
+      "insert_text": "domain(${1:url})",
+      "detail": "domain(url)",
+      "note": "URL 域名"
+    },
+    {
+      "name": "domainWithoutWWW",
+      "insert_text": "domainWithoutWWW(${1:url})",
+      "detail": "domainWithoutWWW(url)",
+      "note": "去 www 域名"
+    },
+    {
+      "name": "e",
+      "insert_text": "e()",
+      "detail": "e()",
+      "note": "自然常数"
+    },
+    {
+      "name": "empty",
+      "insert_text": "empty(${1:x})",
+      "detail": "empty(x)",
+      "note": "空串/空数组判断"
+    },
+    {
+      "name": "endsWith",
+      "insert_text": "endsWith(${1:s}, ${2:suffix})",
+      "detail": "endsWith(s, suffix)",
+      "note": "后缀判断"
+    },
+    {
+      "name": "entropy",
+      "insert_text": "entropy(${1:expr})",
+      "detail": "entropy(expr)",
+      "note": "聚合：香农熵"
+    },
+    {
+      "name": "erf",
+      "insert_text": "erf(${1:x})",
+      "detail": "erf(x)",
+      "note": "误差函数"
+    },
+    {
+      "name": "extract",
+      "insert_text": "extract(${1:s}, '${2:pat}')",
+      "detail": "extract(s, pattern)",
+      "note": "正则提取（RE2）"
+    },
+    {
+      "name": "extractAll",
+      "insert_text": "extractAll(${1:s}, '${2:pat}')",
+      "detail": "extractAll(s, pattern)",
+      "note": "正则全部提取为数组"
+    },
+    {
+      "name": "formatDateTime",
+      "insert_text": "formatDateTime(${1:dt}, '%Y-%m-%d %H:%i')",
+      "detail": "formatDateTime(time, format)",
+      "note": "按格式输出（%Y/%m/%d/%H/%i/%S）"
+    },
+    {
+      "name": "gcd",
+      "insert_text": "gcd(${1:a}, ${2:b})",
+      "detail": "gcd(a, b)",
+      "note": "最大公约数"
+    },
+    {
+      "name": "generateUUIDv4",
+      "insert_text": "generateUUIDv4()",
+      "detail": "generateUUIDv4()",
+      "note": "v4 随机 UUID"
+    },
+    {
+      "name": "geoDistance",
+      "insert_text": "geoDistance(${1:lon1}, ${2:lat1}, ${3:lon2}, ${4:lat2})",
+      "detail": "geoDistance(lon1, lat1, lon2, lat2)",
+      "note": "球面距离（米）"
+    },
+    {
+      "name": "greatest",
+      "insert_text": "greatest(${1:a}, ${2:b})",
+      "detail": "greatest(a, b)",
+      "note": "较大值"
+    },
+    {
+      "name": "groupArray",
+      "insert_text": "groupArray(${1:expr})",
+      "detail": "groupArray(expr)",
+      "note": "聚合：聚成数组"
+    },
+    {
+      "name": "groupArraySample",
+      "insert_text": "groupArraySample(${1:k})(${2:expr})",
+      "detail": "groupArraySample(k)(expr)",
+      "note": "聚合：抽样 k 个成数组"
+    },
+    {
+      "name": "groupBitAnd",
+      "insert_text": "groupBitAnd(${1:expr})",
+      "detail": "groupBitAnd(expr)",
+      "note": "聚合：按位与"
+    },
+    {
+      "name": "groupBitOr",
+      "insert_text": "groupBitOr(${1:expr})",
+      "detail": "groupBitOr(expr)",
+      "note": "聚合：按位或"
+    },
+    {
+      "name": "groupUniqArray",
+      "insert_text": "groupUniqArray(${1:expr})",
+      "detail": "groupUniqArray(expr)",
+      "note": "聚合：去重成数组"
+    },
+    {
+      "name": "has",
+      "insert_text": "has(${1:arr}, ${2:elem})",
+      "detail": "has(arr, elem)",
+      "note": "是否包含元素"
+    },
+    {
+      "name": "hasToken",
+      "insert_text": "hasToken(${1:s}, '${2:word}')",
+      "detail": "hasToken(s, token)",
+      "note": "分词包含判断（索引友好）"
+    },
+    {
+      "name": "hostName",
+      "insert_text": "hostName()",
+      "detail": "hostName()",
+      "note": "服务器主机名"
+    },
+    {
+      "name": "hostname",
+      "insert_text": "hostname(${1:url})",
+      "detail": "hostname(url)",
+      "note": "主机名部分"
+    },
+    {
+      "name": "if",
+      "insert_text": "if(${1:cond}, ${2:t}, ${3:f})",
+      "detail": "if(cond, then, else)",
+      "note": "三元条件（CH 函数化）"
+    },
+    {
+      "name": "ifNull",
+      "insert_text": "ifNull(${1:a}, ${2:b})",
+      "detail": "ifNull(a, b)",
+      "note": "空值替换"
+    },
+    {
+      "name": "ilike",
+      "insert_text": "ilike(${1:s}, ${2:'%x%'})",
+      "detail": "ilike(s, pattern)",
+      "note": "忽略大小写 LIKE"
+    },
+    {
+      "name": "indexOf",
+      "insert_text": "indexOf(${1:arr}, ${2:elem})",
+      "detail": "indexOf(arr, elem)",
+      "note": "元素下标（0 为未找到）"
+    },
+    {
+      "name": "intDiv",
+      "insert_text": "intDiv(${1:a}, ${2:b})",
+      "detail": "intDiv(a, b)",
+      "note": "整除"
+    },
+    {
+      "name": "intDivOrZero",
+      "insert_text": "intDivOrZero(${1:a}, ${2:b})",
+      "detail": "intDivOrZero(a, b)",
+      "note": "整除（除零得 0）"
+    },
+    {
+      "name": "isFinite",
+      "insert_text": "isFinite(${1:x})",
+      "detail": "isFinite(x)",
+      "note": "有限数判断"
+    },
+    {
+      "name": "isNaN",
+      "insert_text": "isNaN(${1:x})",
+      "detail": "isNaN(x)",
+      "note": "NaN 判断"
+    },
+    {
+      "name": "isNotNull",
+      "insert_text": "isNotNull(${1:x})",
+      "detail": "isNotNull(x)",
+      "note": "非空判断"
+    },
+    {
+      "name": "isNull",
+      "insert_text": "isNull(${1:x})",
+      "detail": "isNull(x)",
+      "note": "空判断"
+    },
+    {
+      "name": "isValidJSON",
+      "insert_text": "isValidJSON(${1:s})",
+      "detail": "isValidJSON(s)",
+      "note": "JSON 合法性"
+    },
+    {
+      "name": "javaHash",
+      "insert_text": "javaHash(${1:s})",
+      "detail": "javaHash(s)",
+      "note": "Java String.hashCode 兼容"
+    },
+    {
+      "name": "kurtPop",
+      "insert_text": "kurtPop(${1:expr})",
+      "detail": "kurtPop(expr)",
+      "note": "聚合：总体峰度"
+    },
+    {
+      "name": "lcm",
+      "insert_text": "lcm(${1:a}, ${2:b})",
+      "detail": "lcm(a, b)",
+      "note": "最小公倍数"
+    },
+    {
+      "name": "least",
+      "insert_text": "least(${1:a}, ${2:b})",
+      "detail": "least(a, b)",
+      "note": "较小值"
+    },
+    {
+      "name": "length",
+      "insert_text": "length(${1:x})",
+      "detail": "length(x)",
+      "note": "字符串字符数/数组长度"
+    },
+    {
+      "name": "lengthUTF8",
+      "insert_text": "lengthUTF8(${1:s})",
+      "detail": "lengthUTF8(s)",
+      "note": "UTF-8 字符数"
+    },
+    {
+      "name": "like",
+      "insert_text": "like(${1:s}, ${2:'%x%'})",
+      "detail": "like(s, pattern)",
+      "note": "SQL LIKE 匹配"
+    },
+    {
+      "name": "log",
+      "insert_text": "log(${1:x})",
+      "detail": "log(x) — 自然对数",
+      "note": "ln 别名"
+    },
+    {
+      "name": "log10",
+      "insert_text": "log10(${1:x})",
+      "detail": "log10(x)",
+      "note": "以 10 为底对数"
+    },
+    {
+      "name": "log2",
+      "insert_text": "log2(${1:x})",
+      "detail": "log2(x)",
+      "note": "以 2 为底对数"
+    },
+    {
+      "name": "lower",
+      "insert_text": "lower(${1:s})",
+      "detail": "lower(s)",
+      "note": "转小写（仅 ASCII）"
+    },
+    {
+      "name": "lowerUTF8",
+      "insert_text": "lowerUTF8(${1:s})",
+      "detail": "lowerUTF8(s)",
+      "note": "转小写（UTF-8 感知）"
+    },
+    {
+      "name": "mapFromArrays",
+      "insert_text": "mapFromArrays(${1:keys}, ${2:vals})",
+      "detail": "mapFromArrays(keys, values)",
+      "note": "数组转 Map"
+    },
+    {
+      "name": "mapKeys",
+      "insert_text": "mapKeys(${1:m})",
+      "detail": "mapKeys(map)",
+      "note": "Map 键数组"
+    },
+    {
+      "name": "mapValues",
+      "insert_text": "mapValues(${1:m})",
+      "detail": "mapValues(map)",
+      "note": "Map 值数组"
+    },
+    {
+      "name": "match",
+      "insert_text": "match(${1:s}, '${2:pat}')",
+      "detail": "match(s, pattern)",
+      "note": "正则匹配判断（RE2）"
+    },
+    {
+      "name": "max",
+      "insert_text": "max(${1:expr})",
+      "detail": "max(expr)",
+      "note": "聚合：最大值"
+    },
+    {
+      "name": "maxIf",
+      "insert_text": "maxIf(${1:expr}, ${2:cond})",
+      "detail": "maxIf(expr, cond)",
+      "note": "条件聚合：最大"
+    },
+    {
+      "name": "min",
+      "insert_text": "min(${1:expr})",
+      "detail": "min(expr)",
+      "note": "聚合：最小值"
+    },
+    {
+      "name": "minus",
+      "insert_text": "minus(, )",
+      "detail": "a - b / minus(a, b)",
+      "note": "减法"
+    },
+    {
+      "name": "multiIf",
+      "insert_text": "multiIf(${1:c1}, ${2:v1}, ${3:c2}, ${4:v2}, ${5:def})",
+      "detail": "multiIf(cond1, val1, ..., default)",
+      "note": "多分支条件"
+    },
+    {
+      "name": "multiSearchAny",
+      "insert_text": "multiSearchAny(${1:s}, [${2:'a'}, '${3:b}'])",
+      "detail": "multiSearchAny(s, needles)",
+      "note": "多子串任一命中"
+    },
+    {
+      "name": "murmurHash3_64",
+      "insert_text": "murmurHash3_64(${1:expr})",
+      "detail": "murmurHash3_64(par, ...)",
+      "note": "MurmurHash3 64"
+    },
+    {
+      "name": "negate",
+      "insert_text": "negate(${1:x})",
+      "detail": "negate(x)",
+      "note": "取负"
+    },
+    {
+      "name": "notEmpty",
+      "insert_text": "notEmpty(${1:x})",
+      "detail": "notEmpty(x)",
+      "note": "非空串/数组"
+    },
+    {
+      "name": "now",
+      "insert_text": "now()",
+      "detail": "now([timezone])",
+      "note": "当前日期时间"
+    },
+    {
+      "name": "now64",
+      "insert_text": "now64()",
+      "detail": "now64(scale)",
+      "note": "高精度当前时间"
+    },
+    {
+      "name": "nullIf",
+      "insert_text": "nullIf(${1:a}, ${2:b})",
+      "detail": "nullIf(a, b)",
+      "note": "相等则 NULL"
+    },
+    {
+      "name": "parseDateTimeBestEffort",
+      "insert_text": "parseDateTimeBestEffort('${1:text}')",
+      "detail": "parseDateTimeBestEffort(str)",
+      "note": "宽松解析多种日期文本"
+    },
+    {
+      "name": "pathFull",
+      "insert_text": "pathFull(${1:url})",
+      "detail": "pathFull(url)",
+      "note": "完整路径（含查询串）"
+    },
+    {
+      "name": "pi",
+      "insert_text": "pi()",
+      "detail": "pi()",
+      "note": "圆周率"
+    },
+    {
+      "name": "plus",
+      "insert_text": "plus(, )",
+      "detail": "a + b / plus(a, b)",
+      "note": "加法"
+    },
+    {
+      "name": "position",
+      "insert_text": "position(${1:haystack} IN ${2:needle})",
+      "detail": "position(haystack IN needle)",
+      "note": "子串位置（1 起）"
+    },
+    {
+      "name": "positionCaseInsensitive",
+      "insert_text": "positionCaseInsensitive(${1:h}, ${2:n})",
+      "detail": "positionCaseInsensitive(h, n)",
+      "note": "忽略大小写位置"
+    },
+    {
+      "name": "pow",
+      "insert_text": "pow(${1:x}, ${2:y})",
+      "detail": "pow(x, y)",
+      "note": "幂（power 别名）"
+    },
+    {
+      "name": "protocol",
+      "insert_text": "protocol(${1:url})",
+      "detail": "protocol(url)",
+      "note": "URL 协议"
+    },
+    {
+      "name": "quantile",
+      "insert_text": "quantile(0.9)(${1:expr})",
+      "detail": "quantile(level)(expr)",
+      "note": "近似分位数（reservoir）"
+    },
+    {
+      "name": "quantileExact",
+      "insert_text": "quantileExact(0.95)(${1:expr})",
+      "detail": "quantileExact(level)(expr)",
+      "note": "精确分位数"
+    },
+    {
+      "name": "quantileTDigest",
+      "insert_text": "quantileTDigest(0.95)(${1:expr})",
+      "detail": "quantileTDigest(level)(expr)",
+      "note": "t-digest 近似分位（内存低）"
+    },
+    {
+      "name": "queryString",
+      "insert_text": "queryString(${1:url})",
+      "detail": "queryString(url)",
+      "note": "查询串部分"
+    },
+    {
+      "name": "rand",
+      "insert_text": "rand()",
+      "detail": "rand() / rand32",
+      "note": "随机 UInt32"
+    },
+    {
+      "name": "rand64",
+      "insert_text": "rand64()",
+      "detail": "rand64()",
+      "note": "随机 UInt64"
+    },
+    {
+      "name": "randCanonical",
+      "insert_text": "randCanonical()",
+      "detail": "randCanonical()",
+      "note": "[0,1) 随机浮点"
+    },
+    {
+      "name": "replaceAll",
+      "insert_text": "replaceAll(${1:s}, ${2:from}, ${3:to})",
+      "detail": "replaceAll(s, from, to)",
+      "note": "全量替换"
+    },
+    {
+      "name": "replaceOne",
+      "insert_text": "replaceOne(${1:s}, ${2:from}, ${3:to})",
+      "detail": "replaceOne(s, from, to)",
+      "note": "替换首个"
+    },
+    {
+      "name": "replaceRegexpAll",
+      "insert_text": "replaceRegexpAll(${1:s}, '${2:pat}', '${3:repl}')",
+      "detail": "replaceRegexpAll(s, pattern, repl)",
+      "note": "正则全量替换（RE2）"
+    },
+    {
+      "name": "reverse",
+      "insert_text": "reverse(${1:s})",
+      "detail": "reverse(s)",
+      "note": "反转字符串/数组"
+    },
+    {
+      "name": "round",
+      "insert_text": "round(${1:x}, ${2:d})",
+      "detail": "round(x [, n])",
+      "note": "银行家舍入（注意与常规不同）"
+    },
+    {
+      "name": "roundBankers",
+      "insert_text": "roundBankers(${1:x}, ${2:d})",
+      "detail": "roundBankers(x [, n])",
+      "note": "显式银行家舍入"
+    },
+    {
+      "name": "sha256",
+      "insert_text": "SHA256(${1:s})",
+      "detail": "SHA256(s)",
+      "note": "SHA-256 摘要（hex）"
+    },
+    {
+      "name": "sipHash64",
+      "insert_text": "sipHash64(${1:expr})",
+      "detail": "sipHash64(par, ...)",
+      "note": "SipHash 64"
+    },
+    {
+      "name": "skewSamp",
+      "insert_text": "skewSamp(${1:expr})",
+      "detail": "skewSamp(expr)",
+      "note": "聚合：样本偏度"
+    },
+    {
+      "name": "splitByChar",
+      "insert_text": "splitByChar('${1:,}', ${2:s})",
+      "detail": "splitByChar(sep, s)",
+      "note": "按单字符切分数组"
+    },
+    {
+      "name": "splitByString",
+      "insert_text": "splitByString(${2:sep}, ${1:s})",
+      "detail": "splitByString(sep, s)",
+      "note": "按字符串切分"
+    },
+    {
+      "name": "startsWith",
+      "insert_text": "startsWith(${1:s}, ${2:prefix})",
+      "detail": "startsWith(s, prefix)",
+      "note": "前缀判断"
+    },
+    {
+      "name": "stddevPop",
+      "insert_text": "stddevPop(${1:expr})",
+      "detail": "stddevPop(expr)",
+      "note": "聚合：总体标准差"
+    },
+    {
+      "name": "stddevSamp",
+      "insert_text": "stddevSamp(${1:expr})",
+      "detail": "stddevSamp(expr)",
+      "note": "聚合：样本标准差"
+    },
+    {
+      "name": "subHours",
+      "insert_text": "subHours(${1:date}, ${2:n})",
+      "detail": "subHours(date, n)",
+      "note": "减小时"
+    },
+    {
+      "name": "subWeeks",
+      "insert_text": "subWeeks(${1:date}, ${2:n})",
+      "detail": "subWeeks(date, n)",
+      "note": "减周"
+    },
+    {
+      "name": "substring",
+      "insert_text": "substring(${1:s}, ${2:start}, ${3:len})",
+      "detail": "substring(s, offset [, length])",
+      "note": "子串（offset 从 1 起）"
+    },
+    {
+      "name": "subtractDays",
+      "insert_text": "subtractDays(${1:date}, ${2:n})",
+      "detail": "subtractDays(date, n)",
+      "note": "减天数"
+    },
+    {
+      "name": "subtractMonths",
+      "insert_text": "subtractMonths(${1:date}, ${2:n})",
+      "detail": "subtractMonths(date, n)",
+      "note": "减月数"
+    },
+    {
+      "name": "sum",
+      "insert_text": "sum(${1:expr})",
+      "detail": "sum(expr)",
+      "note": "聚合：求和"
+    },
+    {
+      "name": "sumIf",
+      "insert_text": "sumIf(${1:expr}, ${2:cond})",
+      "detail": "sumIf(expr, cond)",
+      "note": "条件聚合：求和"
+    },
+    {
+      "name": "tan",
+      "insert_text": "tan(${1:x})",
+      "detail": "tan(x)",
+      "note": "正切"
+    },
+    {
+      "name": "throwIf",
+      "insert_text": "throwIf(${1:cond}, '${2:msg}')",
+      "detail": "throwIf(condition [, message])",
+      "note": "条件抛错"
+    },
+    {
+      "name": "toDateTime",
+      "insert_text": "toDateTime(${1:expr})",
+      "detail": "toDateTime(expr [, timezone])",
+      "note": "转 DateTime"
+    },
+    {
+      "name": "toIPv4",
+      "insert_text": "toIPv4('${1:ip}')",
+      "detail": "toIPv4(string)",
+      "note": "文本转 IPv4 类型"
+    },
+    {
+      "name": "toStartOfDay",
+      "insert_text": "toStartOfDay(${1:dt})",
+      "detail": "toStartOfDay(dt)",
+      "note": "截断到天"
+    },
+    {
+      "name": "toStartOfFiveMinutes",
+      "insert_text": "toStartOfFiveMinutes(${1:dt})",
+      "detail": "toStartOfFiveMinutes(dt)",
+      "note": "截断到 5 分钟"
+    },
+    {
+      "name": "toStartOfHour",
+      "insert_text": "toStartOfHour(${1:dt})",
+      "detail": "toStartOfHour(dt)",
+      "note": "截断到小时"
+    },
+    {
+      "name": "toStartOfMonth",
+      "insert_text": "toStartOfMonth(${1:dt})",
+      "detail": "toStartOfMonth(dt)",
+      "note": "截断到月"
+    },
+    {
+      "name": "toStartOfQuarter",
+      "insert_text": "toStartOfQuarter(${1:dt})",
+      "detail": "toStartOfQuarter(dt)",
+      "note": "截断到季"
+    },
+    {
+      "name": "toStartOfWeek",
+      "insert_text": "toStartOfWeek(${1:dt})",
+      "detail": "toStartOfWeek(dt [, mode])",
+      "note": "截断到周"
+    },
+    {
+      "name": "toStartOfYear",
+      "insert_text": "toStartOfYear(${1:dt})",
+      "detail": "toStartOfYear(dt)",
+      "note": "截断到年"
+    },
+    {
+      "name": "toString",
+      "insert_text": "toString(${1:expr})",
+      "detail": "toString(x)",
+      "note": "转字符串"
+    },
+    {
+      "name": "toUnixTimestamp",
+      "insert_text": "toUnixTimestamp(${1:dt})",
+      "detail": "toUnixTimestamp(datetime)",
+      "note": "Unix 时间戳"
+    },
+    {
+      "name": "today",
+      "insert_text": "today()",
+      "detail": "today()",
+      "note": "当前日期（Date）"
+    },
+    {
+      "name": "topK",
+      "insert_text": "topK(${1:k})(${2:expr})",
+      "detail": "topK(k)(expr)",
+      "note": "近似 Top-K 常用值"
+    },
+    {
+      "name": "transform",
+      "insert_text": "transform(${1:x}, [${2:from}], [${3:to}], ${4:def})",
+      "detail": "transform(x, from_array, to_array, default)",
+      "note": "映射查找替换"
+    },
+    {
+      "name": "trim",
+      "insert_text": "trim(BOTH ' ' FROM ${1:s})",
+      "detail": "trim([[BOTH|LEADING|TRAILING] char] FROM s)",
+      "note": "去两侧空白"
+    },
+    {
+      "name": "trimBoth",
+      "insert_text": "trimBoth(${1:s})",
+      "detail": "trimBoth(s)",
+      "note": "去两侧空白（函数式）"
+    },
+    {
+      "name": "tupleElement",
+      "insert_text": "tupleElement(${1:t}, '${2:name}')",
+      "detail": "t.name / tupleElement(tuple, n)",
+      "note": "元组取成员"
+    },
+    {
+      "name": "uniq",
+      "insert_text": "uniq(${1:expr})",
+      "detail": "uniq(expr, ...)",
+      "note": "聚合：自适应近似去重（推荐）"
+    },
+    {
+      "name": "uniqCombined",
+      "insert_text": "uniqCombined(${1:expr})",
+      "detail": "uniqCombined(expr)",
+      "note": "HLL+ 组合近似去重"
+    },
+    {
+      "name": "uniqExact",
+      "insert_text": "uniqExact(${1:expr})",
+      "detail": "uniqExact(expr)",
+      "note": "精确去重（= COUNT DISTINCT，内存高）"
+    },
+    {
+      "name": "upper",
+      "insert_text": "upper(${1:s})",
+      "detail": "upper(s)",
+      "note": "转大写（仅 ASCII）"
+    },
+    {
+      "name": "upperUTF8",
+      "insert_text": "upperUTF8(${1:s})",
+      "detail": "upperUTF8(s)",
+      "note": "转大写（UTF-8）"
+    },
+    {
+      "name": "uptime",
+      "insert_text": "uptime()",
+      "detail": "uptime()",
+      "note": "进程运行秒数"
+    },
+    {
+      "name": "version",
+      "insert_text": "version()",
+      "detail": "version()",
+      "note": "服务器版本"
+    },
+    {
+      "name": "xor",
+      "insert_text": "xor(${1:a}, ${2:b})",
+      "detail": "xor(a, b)",
+      "note": "逻辑异或"
+    },
+    {
+      "name": "xxHash64",
+      "insert_text": "xxHash64(${1:expr})",
+      "detail": "xxHash64(par, ...)",
+      "note": "XXH64"
+    },
+    {
+      "name": "yesterday",
+      "insert_text": "yesterday()",
+      "detail": "yesterday()",
+      "note": "昨天日期"
+    }
+  ]
+}
