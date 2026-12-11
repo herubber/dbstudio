@@ -1,0 +1,245 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"dbstudio/internal/core"
+	"dbstudio/internal/dialect"
+	"dbstudio/internal/driver"
+)
+
+type sqliteProvider struct{}
+
+func (sqliteProvider) ListDatabases(ctx context.Context, conn driver.Conn) ([]DatabaseInfo, error) {
+	rows, err := queryAllRows(ctx, conn, "PRAGMA database_list")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DatabaseInfo, 0, len(rows))
+	for _, r := range rows {
+		if name := valStr(r, 1); name != "" {
+			out = append(out, DatabaseInfo{Name: name})
+		}
+	}
+	return out, nil
+}
+
+func (sqliteProvider) ListSchemas(_ context.Context, _ driver.Conn) ([]SchemaInfo, error) {
+	return []SchemaInfo{}, nil
+}
+
+func (sqliteProvider) ListTables(ctx context.Context, conn driver.Conn, _ string) ([]TableSummary, error) {
+	rows, err := queryAllRows(ctx, conn, `
+		SELECT name, type
+		FROM sqlite_master
+		WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+		ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TableSummary, 0, len(rows))
+	for _, r := range rows {
+		name := valStr(r, 0)
+		if name == "" {
+			continue
+		}
+		kind := KindTable
+		if strings.EqualFold(valStr(r, 1), "view") {
+			kind = KindView
+		}
+		out = append(out, TableSummary{Name: name, Kind: kind})
+	}
+	return out, nil
+}
+
+func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, table string) (*TableSchema, error) {
+	table = strings.TrimSpace(table)
+	if table == "" {
+		return nil, core.NewError(core.CodeBadRequest, "表名不能为空", nil)
+	}
+
+	masterRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT type, COALESCE(sql, '') FROM sqlite_master
+		WHERE type IN ('table', 'view') AND name = '%s'
+	`, escSQL(table)))
+	if err != nil {
+		return nil, err
+	}
+	if len(masterRows) == 0 {
+		return nil, core.NewError(core.CodeNotFound, "表不存在: "+table, nil)
+	}
+	kind := KindTable
+	if strings.EqualFold(valStr(masterRows[0], 0), "view") {
+		kind = KindView
+	}
+	rawCreateSQL := strings.ToUpper(valStr(masterRows[0], 1))
+	hasAutoIncKeyword := strings.Contains(rawCreateSQL, "AUTOINCREMENT")
+
+	ts := initEmptyTableSchema("", table, kind)
+	quoted := dialect.QuoteIdent(table, core.DialectSQLite, core.QuoteAlways)
+
+	// 1. 列与主键序（PRAGMA table_info）
+	colRows, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA table_info(%s)", quoted))
+	if err != nil {
+		return nil, err
+	}
+	type pkItem struct {
+		ord  int
+		name string
+	}
+	var pkItems []pkItem
+	for _, r := range colRows {
+		ord := 0
+		if p := valInt64Ptr(r, 0); p != nil {
+			ord = int(*p) + 1
+		}
+		name := valStr(r, 1)
+		dataType := valStr(r, 2)
+		notNull := valBool(r, 3)
+		defPtr := valStrPtr(r, 4)
+		pkOrd := 0
+		if p := valInt64Ptr(r, 5); p != nil {
+			pkOrd = int(*p)
+		}
+		isPK := pkOrd > 0
+		if isPK {
+			pkItems = append(pkItems, pkItem{ord: pkOrd, name: name})
+		}
+		autoInc := isPK && hasAutoIncKeyword && strings.EqualFold(strings.TrimSpace(dataType), "INTEGER")
+		ts.Columns = append(ts.Columns, ColumnDef{
+			Name:          name,
+			Ordinal:       ord,
+			DataType:      dataType,
+			Nullable:      !notNull && !isPK,
+			DefaultExpr:   defPtr,
+			AutoIncrement: autoInc,
+			IsPrimaryKey:  isPK,
+		})
+	}
+	// 按 pkOrd 排序还原复合主键列序
+	for i := 0; i < len(pkItems); i++ {
+		for j := i + 1; j < len(pkItems); j++ {
+			if pkItems[j].ord < pkItems[i].ord {
+				pkItems[i], pkItems[j] = pkItems[j], pkItems[i]
+			}
+		}
+	}
+	for _, p := range pkItems {
+		ts.PrimaryKey = append(ts.PrimaryKey, p.name)
+	}
+
+	// 2. 索引（PRAGMA index_list + PRAGMA index_info）
+	if idxList, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA index_list(%s)", quoted)); err == nil {
+		for _, r := range idxList {
+			idxName := valStr(r, 1)
+			origin := valStr(r, 3) // c=CREATE INDEX, u=UNIQUE constraint, pk=PRIMARY KEY
+			if idxName == "" || origin == "pk" {
+				continue
+			}
+			unique := valBool(r, 2)
+			infoRows, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA index_info(%s)", dialect.QuoteIdent(idxName, core.DialectSQLite, core.QuoteAlways)))
+			if err != nil {
+				continue
+			}
+			cols := make([]string, 0, len(infoRows))
+			for _, ir := range infoRows {
+				if cn := valStr(ir, 2); cn != "" {
+					cols = append(cols, cn)
+				}
+			}
+			if len(cols) > 0 {
+				ts.Indexes = append(ts.Indexes, IndexDef{
+					Name:    idxName,
+					Columns: cols,
+					Unique:  unique,
+				})
+			}
+		}
+	}
+
+	// 3. 外键（PRAGMA foreign_key_list）
+	if fkRows, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA foreign_key_list(%s)", quoted)); err == nil {
+		fkOrder := make([]string, 0)
+		fkMap := make(map[string]*ForeignKeyDef)
+		for _, r := range fkRows {
+			id := valStr(r, 0)
+			fkName := fmt.Sprintf("fk_%s_%s", table, id)
+			fk, ok := fkMap[id]
+			if !ok {
+				fk = &ForeignKeyDef{
+					Name:       fkName,
+					Columns:    []string{},
+					RefTable:   valStr(r, 2),
+					RefColumns: []string{},
+					OnUpdate:   valStr(r, 5),
+					OnDelete:   valStr(r, 6),
+				}
+				fkMap[id] = fk
+				fkOrder = append(fkOrder, id)
+			}
+			fk.Columns = append(fk.Columns, valStr(r, 3))
+			fk.RefColumns = append(fk.RefColumns, valStr(r, 4))
+		}
+		for _, id := range fkOrder {
+			ts.ForeignKeys = append(ts.ForeignKeys, *fkMap[id])
+		}
+	}
+
+	// 4. 触发器
+	if trigRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT name, COALESCE(sql, '') FROM sqlite_master
+		WHERE type = 'trigger' AND tbl_name = '%s'
+		ORDER BY name
+	`, escSQL(table))); err == nil {
+		for _, r := range trigRows {
+			if name := valStr(r, 0); name != "" {
+				ts.Triggers = append(ts.Triggers, TriggerDef{Name: name, SQL: valStr(r, 1)})
+			}
+		}
+	}
+
+	return ts, nil
+}
+
+func (sqliteProvider) ListRoutines(ctx context.Context, conn driver.Conn, _ string) ([]RoutineInfo, error) {
+	rows, err := queryAllRows(ctx, conn, `
+		SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RoutineInfo, 0, len(rows))
+	for _, r := range rows {
+		if name := valStr(r, 0); name != "" {
+			out = append(out, RoutineInfo{Name: name, Kind: KindTrigger})
+		}
+	}
+	return out, nil
+}
+
+func (sqliteProvider) GetObjectSource(ctx context.Context, conn driver.Conn, kind ObjectKind, _, name string) (string, error) {
+	var typ string
+	switch kind {
+	case ObjectTable:
+		typ = "table"
+	case ObjectView:
+		typ = "view"
+	case ObjectTrigger:
+		typ = "trigger"
+	default:
+		return "", core.NewError(core.CodeUnsupported, "SQLite 不支持查看该对象源码: "+string(kind), nil)
+	}
+	rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT sql FROM sqlite_master WHERE type = '%s' AND name = '%s' AND sql IS NOT NULL
+	`, typ, escSQL(name)))
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", core.NewError(core.CodeNotFound, "对象不存在: "+name, nil)
+	}
+	return valStr(rows[0], 0), nil
+}

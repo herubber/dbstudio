@@ -233,3 +233,134 @@ func TestConnectionsSessionsAndTxAPI(t *testing.T) {
 		t.Fatalf("删除连接未自动关闭关联会话: %+v", delBody)
 	}
 }
+
+func TestCatalogStreamingQueryAndEditEndToEnd(t *testing.T) {
+	st, err := storage.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("打开临时配置库失败: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	reg := driver.NewDefaultRegistry()
+	mgr := session.NewManager(reg, st, 5*time.Second)
+	defer mgr.CloseAll(context.Background())
+
+	srv := NewServer(ServerConfig{Store: st, Drivers: reg, Sessions: mgr})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. 打开内存 SQLite 会话
+	openReq := `{"session_id":"e2e-q1","mode":"persistent","profile":{"name":"mem","driver":"sqlite","file_path":":memory:"}}`
+	resp, err := http.Post(ts.URL+"/api/v1/sessions/open", "application/json", bytes.NewBufferString(openReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("open session 失败: err=%v resp=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+
+	// 2. 通过 WS 执行 DDL 建表 + INSERT + SELECT 流式查询
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/v1"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("WS 连接失败: %v", err)
+	}
+	defer func() { _ = wsConn.CloseNow() }()
+
+	runWSQuery := func(qid, sqlText string) (gotMeta bool, rowsCount int, status string) {
+		req := WSEnvelope{
+			Type: "query.start",
+			ID:   "req-" + qid,
+			TS:   time.Now().UnixMilli(),
+			Payload: json.RawMessage(`{"query_id":"` + qid + `","session_id":"e2e-q1","sql":` +
+				strconvQuote(sqlText) + `,"chunk_size":2}`),
+		}
+		b, _ := json.Marshal(req)
+		if err := wsConn.Write(ctx, websocket.MessageText, b); err != nil {
+			t.Fatalf("发送 query.start 失败: %v", err)
+		}
+		for {
+			_, raw, err := wsConn.Read(ctx)
+			if err != nil {
+				t.Fatalf("读取 WS 帧失败: %v", err)
+			}
+			var env WSEnvelope
+			_ = json.Unmarshal(raw, &env)
+			switch env.Type {
+			case "query.meta":
+				gotMeta = true
+			case "query.chunk":
+				var p struct {
+					Rows [][]any `json:"rows"`
+				}
+				_ = json.Unmarshal(env.Payload, &p)
+				rowsCount += len(p.Rows)
+			case "query.done":
+				var p struct {
+					Status string `json:"status"`
+				}
+				_ = json.Unmarshal(env.Payload, &p)
+				return gotMeta, rowsCount, p.Status
+			}
+		}
+	}
+
+	_, _, st1 := runWSQuery("q-ddl", "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+	_, _, st2 := runWSQuery("q-ins1", "INSERT INTO notes (id, title) VALUES (1, 'Hello'), (2, 'World'), (3, 'DBStudio')")
+	gotMeta, rowCnt, st3 := runWSQuery("q-sel", "SELECT id, title FROM notes ORDER BY id")
+	if st1 != "ok" || st2 != "ok" || st3 != "ok" || !gotMeta || rowCnt != 3 {
+		t.Fatalf("WS 流式查询结果异常: st=%s/%s/%s meta=%v rows=%d", st1, st2, st3, gotMeta, rowCnt)
+	}
+
+	// 3. HTTP 目录自省验证
+	resp, err = http.Get(ts.URL + "/api/v1/sessions/e2e-q1/tables/notes")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET table schema 失败: err=%v resp=%v", err, resp)
+	}
+	var tbl struct {
+		PrimaryKey []string `json:"primary_key"`
+		Columns    []any    `json:"columns"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tbl)
+	_ = resp.Body.Close()
+	if len(tbl.PrimaryKey) != 1 || tbl.PrimaryKey[0] != "id" || len(tbl.Columns) != 2 {
+		t.Fatalf("目录表模型异常: %+v", tbl)
+	}
+
+	// 4. HTTP 补全与分页验证
+	compReq := `{"session_id":"e2e-q1","sql":"SELECT n. FROM notes n","cursor_pos":9}`
+	resp, err = http.Post(ts.URL+"/api/v1/query/complete", "application/json", bytes.NewBufferString(compReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/query/complete 失败: err=%v", err)
+	}
+	var compResp struct {
+		Context string `json:"context"`
+		Items   []any  `json:"items"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&compResp)
+	_ = resp.Body.Close()
+	if compResp.Context != "column_of_alias" || len(compResp.Items) < 2 {
+		t.Fatalf("补全结果异常: %+v", compResp)
+	}
+
+	// 5. HTTP 乐观锁编辑全链路（begin -> apply）
+	beginReq := `{"session_id":"e2e-q1","sql":"SELECT id, title FROM notes"}`
+	resp, err = http.Post(ts.URL+"/api/v1/query/edit/begin", "application/json", bytes.NewBufferString(beginReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/query/edit/begin 失败: err=%v", err)
+	}
+	_ = resp.Body.Close()
+
+	applyReq := `{"session_id":"e2e-q1","table":"notes","optimistic":true,"changes":[{"op":"update","keys":{"id":1},"old_values":{"title":"Hello"},"new_values":{"title":"Updated"}}]}`
+	resp, err = http.Post(ts.URL+"/api/v1/query/edit/apply", "application/json", bytes.NewBufferString(applyReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/query/edit/apply 失败: err=%v status=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

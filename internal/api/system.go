@@ -64,6 +64,10 @@ func (s *Server) registerSystemRoutes() {
 			"encrypted-storage",
 			"session-grace-period",
 			"explicit-transactions",
+			"catalog-introspection",
+			"streaming-query-cancel",
+			"dialect-completion",
+			"optimistic-grid-edit",
 		}
 		return resp, nil
 	})

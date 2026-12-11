@@ -1,0 +1,183 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"dbstudio/internal/catalog"
+	"dbstudio/internal/core"
+)
+
+type DatabasesResponse struct {
+	Body struct {
+		Databases []catalog.DatabaseInfo `json:"databases" nullable:"false"`
+	}
+}
+
+type SchemasResponse struct {
+	Body struct {
+		Schemas []catalog.SchemaInfo `json:"schemas" nullable:"false"`
+	}
+}
+
+type SessionSchemaQuery struct {
+	SessionID string `path:"session_id" doc:"会话 ID"`
+	Schema    string `query:"schema" doc:"可选模式名（PG/Kingbase/MSSQL 等）"`
+}
+
+type TablesResponse struct {
+	Body struct {
+		Tables []catalog.TableSummary `json:"tables" nullable:"false"`
+	}
+}
+
+type TableIntrospectRequest struct {
+	SessionID string `path:"session_id" doc:"会话 ID"`
+	Table     string `path:"table" doc:"表或视图名称"`
+	Schema    string `query:"schema" doc:"可选模式名"`
+}
+
+type TableSchemaResponse struct {
+	Body catalog.TableSchema
+}
+
+type RoutinesResponse struct {
+	Body struct {
+		Routines []catalog.RoutineInfo `json:"routines" nullable:"false"`
+	}
+}
+
+type ObjectSourceRequest struct {
+	SessionID string             `path:"session_id" doc:"会话 ID"`
+	Kind      catalog.ObjectKind `query:"kind" required:"true" enum:"table,view,mview,function,procedure,trigger" doc:"对象类型"`
+	Name      string             `query:"name" required:"true" doc:"对象名称"`
+	Schema    string             `query:"schema" doc:"可选模式名"`
+}
+
+type ObjectSourceResponse struct {
+	Body struct {
+		Kind   catalog.ObjectKind `json:"kind"`
+		Schema string             `json:"schema,omitempty"`
+		Name   string             `json:"name"`
+		SQL    string             `json:"sql"`
+	}
+}
+
+func (s *Server) registerCatalogRoutes() {
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listDatabases",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/databases",
+		Summary:     "列出当前连接下的全部数据库",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionIDPath) (*DatabasesResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListDatabases(ctx, req.SessionID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &DatabasesResponse{}
+		resp.Body.Databases = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listSchemas",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/schemas",
+		Summary:     "列出当前数据库下的全部用户模式",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionIDPath) (*SchemasResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListSchemas(ctx, req.SessionID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &SchemasResponse{}
+		resp.Body.Schemas = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listTables",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/tables",
+		Summary:     "列出表、视图与物化视图摘要",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionSchemaQuery) (*TablesResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListTables(ctx, req.SessionID, req.Schema)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &TablesResponse{}
+		resp.Body.Tables = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "introspectTable",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/tables/{table}",
+		Summary:     "直查系统目录获取权威表结构模型（列/主键/索引/外键/检查/触发器）",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *TableIntrospectRequest) (*TableSchemaResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		ts, err := s.catalog.IntrospectTable(ctx, req.SessionID, req.Schema, req.Table)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &TableSchemaResponse{Body: *ts}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listRoutines",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/routines",
+		Summary:     "列出函数、存储过程与触发器目录",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionSchemaQuery) (*RoutinesResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListRoutines(ctx, req.SessionID, req.Schema)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &RoutinesResponse{}
+		resp.Body.Routines = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "getObjectSource",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/source",
+		Summary:     "获取单对象数据库精确原文源码",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *ObjectSourceRequest) (*ObjectSourceResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		sqlText, err := s.catalog.GetObjectSource(ctx, req.SessionID, req.Kind, req.Schema, req.Name)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &ObjectSourceResponse{}
+		resp.Body.Kind = req.Kind
+		resp.Body.Schema = req.Schema
+		resp.Body.Name = req.Name
+		resp.Body.SQL = sqlText
+		return resp, nil
+	})
+}

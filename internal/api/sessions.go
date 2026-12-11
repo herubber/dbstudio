@@ -136,6 +136,9 @@ func (s *Server) registerSessionRoutes() {
 		if s.sessions != nil {
 			resp.Body.Closed = s.sessions.Close(ctx, req.SessionID)
 		}
+		if s.completer != nil {
+			s.completer.InvalidateSession(req.SessionID)
+		}
 		return resp, nil
 	})
 
@@ -149,6 +152,11 @@ func (s *Server) registerSessionRoutes() {
 		var closed []string
 		if s.sessions != nil {
 			closed = s.sessions.CloseByScope(ctx, req.Body.ConnID, req.Body.Database, req.Body.OnlyDisposable)
+		}
+		if s.completer != nil {
+			for _, sid := range closed {
+				s.completer.InvalidateSession(sid)
+			}
 		}
 		if closed == nil {
 			closed = []string{}
@@ -171,6 +179,9 @@ func (s *Server) registerSessionRoutes() {
 		snap, err := s.sessions.RebindDatabase(ctx, req.SessionID, req.Body.Database)
 		if err != nil {
 			return nil, mapHumaError(err)
+		}
+		if s.completer != nil {
+			s.completer.InvalidateSession(req.SessionID)
 		}
 		return &SessionSummaryResponse{Body: snap}, nil
 	})

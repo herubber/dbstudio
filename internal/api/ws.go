@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"dbstudio/internal/core"
+	"dbstudio/internal/driver"
+	"dbstudio/internal/query"
 )
 
 // WSProtocolVersion WebSocket 流式协议版本
@@ -144,7 +146,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	<-writeDone
 }
 
-func (s *Server) dispatchWSMessage(_ context.Context, clientID string, req WSEnvelope, send func(msgType, id string, payload any)) {
+func (s *Server) dispatchWSMessage(ctx context.Context, clientID string, req WSEnvelope, send func(msgType, id string, payload any)) {
 	switch req.Type {
 	case "system.hello":
 		var hello WSHelloPayload
@@ -171,6 +173,12 @@ func (s *Server) dispatchWSMessage(_ context.Context, clientID string, req WSEnv
 			ServerTS: time.Now().UnixMilli(),
 		})
 
+	case "query.start":
+		s.handleWSQueryStart(ctx, req, send)
+
+	case "query.cancel":
+		s.handleWSQueryCancel(ctx, req, send)
+
 	default:
 		send("system.error", req.ID, core.NewError(
 			core.CodeBadRequest,
@@ -178,4 +186,90 @@ func (s *Server) dispatchWSMessage(_ context.Context, clientID string, req WSEnv
 			nil,
 		))
 	}
+}
+
+type wsQuerySink struct {
+	sessionID string
+	send      func(msgType, id string, payload any)
+}
+
+func (w wsQuerySink) OnMeta(queryID string, cols []driver.ColumnMeta, queryMs int64) {
+	w.send("query.meta", "", map[string]any{
+		"query_id": queryID,
+		"columns":  cols,
+		"query_ms": queryMs,
+	})
+}
+
+func (w wsQuerySink) OnChunk(queryID string, rows [][]any, totalFetched int64) {
+	w.send("query.chunk", "", map[string]any{
+		"query_id":      queryID,
+		"rows":          rows,
+		"total_fetched": totalFetched,
+	})
+}
+
+func (w wsQuerySink) OnDone(summary query.ExecSummary) {
+	w.send("query.done", "", summary)
+	if summary.TxChanged && summary.Tx != nil {
+		w.send("session.tx_changed", "", map[string]any{
+			"session_id": w.sessionID,
+			"tx":         summary.Tx,
+		})
+	}
+}
+
+func (w wsQuerySink) OnError(queryID string, err *core.DbError) {
+	w.send("query.error", "", map[string]any{
+		"query_id": queryID,
+		"error":    err,
+	})
+}
+
+func (s *Server) handleWSQueryStart(ctx context.Context, req WSEnvelope, send func(msgType, id string, payload any)) {
+	if s.runner == nil {
+		send("system.error", req.ID, core.NewError(core.CodeInternal, "查询执行器未初始化", nil))
+		return
+	}
+	var payload query.StreamRequest
+	if err := json.Unmarshal(req.Payload, &payload); err != nil {
+		send("system.error", req.ID, core.NewError(core.CodeBadRequest, "无效的 query.start 参数", err))
+		return
+	}
+	if payload.SessionID == "" || payload.SQL == "" {
+		send("system.error", req.ID, core.NewError(core.CodeBadRequest, "query.start 缺少 session_id 或 sql", nil))
+		return
+	}
+	if payload.QueryID == "" {
+		payload.QueryID = "q-" + uuid.NewString()
+	}
+
+	// 严格遵循契约：所有请求型 WS 消息先回 ok 确认 query_id，再异步持续推送流式事件
+	send("query.start.ok", req.ID, map[string]any{
+		"query_id": payload.QueryID,
+	})
+
+	s.runner.ExecuteStream(ctx, payload, wsQuerySink{
+		sessionID: payload.SessionID,
+		send:      send,
+	})
+}
+
+func (s *Server) handleWSQueryCancel(ctx context.Context, req WSEnvelope, send func(msgType, id string, payload any)) {
+	if s.runner == nil {
+		send("system.error", req.ID, core.NewError(core.CodeInternal, "查询执行器未初始化", nil))
+		return
+	}
+	var payload struct {
+		QueryID string `json:"query_id"`
+	}
+	if err := json.Unmarshal(req.Payload, &payload); err != nil || payload.QueryID == "" {
+		send("system.error", req.ID, core.NewError(core.CodeBadRequest, "query.cancel 缺少 query_id", err))
+		return
+	}
+	cancelled := s.runner.CancelQuery(ctx, payload.QueryID)
+	send("query.cancel.ok", req.ID, map[string]any{
+		"query_id":  payload.QueryID,
+		"cancelled": cancelled,
+	})
 }

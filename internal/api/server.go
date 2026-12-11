@@ -10,8 +10,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
+	"dbstudio/internal/query"
 	"dbstudio/internal/session"
 	"dbstudio/internal/storage"
 	"dbstudio/internal/webembed"
@@ -19,22 +21,30 @@ import (
 
 // ServerConfig 服务端运行配置与依赖注入
 type ServerConfig struct {
-	BasePath string           // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
-	WebFS    fs.FS            // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
-	Store    *storage.Store   // 本地加密配置仓库
-	Drivers  *driver.Registry // 数据库驱动注册表
-	Sessions *session.Manager // 应用侧会话管理器
+	BasePath  string           // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
+	WebFS     fs.FS            // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+	Store     *storage.Store   // 本地加密配置仓库
+	Drivers   *driver.Registry // 数据库驱动注册表
+	Sessions  *session.Manager // 应用侧会话管理器
+	Catalog   *catalog.Service // 可选：为空且 Sessions 非空时自动构造
+	Completer *query.Completer // 可选：为空且 Sessions 非空时自动构造
+	Runner    *query.Runner    // 可选：为空且 Sessions 非空时自动构造
+	Editor    *query.Editor    // 可选：为空且 Sessions 非空时自动构造
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
 type Server struct {
-	cfg      ServerConfig
-	store    *storage.Store
-	drivers  *driver.Registry
-	sessions *session.Manager
-	mux      *http.ServeMux
-	humaAPI  huma.API
-	handler  http.Handler
+	cfg       ServerConfig
+	store     *storage.Store
+	drivers   *driver.Registry
+	sessions  *session.Manager
+	catalog   *catalog.Service
+	completer *query.Completer
+	runner    *query.Runner
+	editor    *query.Editor
+	mux       *http.ServeMux
+	humaAPI   huma.API
+	handler   http.Handler
 }
 
 // NormalizeBasePath 将反代前缀归一化："/dbstudio/" / "dbstudio" -> "/dbstudio"；空 / "." / "/" -> ""
@@ -56,22 +66,50 @@ func NewServer(cfg ServerConfig) *Server {
 	humaCfg.OpenAPIPath = "/api/openapi"
 	humaCfg.DocsPath = "/api/docs"
 	humaCfg.SchemasPath = "/api/schemas"
-	// 去除响应体中自动附加的 $schema 链接，保持 JSON 载荷干净
+	// 禁用 Huma 自动注入 $schema 字段的默认 Hook：
+	// 1) 保持 API 响应 JSON 精简无冗余字段；
+	// 2) 避免与数据库领域字段 Schema (表所属模式) 发生反射命名冲突。
+	humaCfg.CreateHooks = nil
 	humaCfg.Transformers = nil
 
 	humaAPI := humago.New(mux, humaCfg)
+	catSvc := cfg.Catalog
+	compSvc := cfg.Completer
+	runSvc := cfg.Runner
+	editSvc := cfg.Editor
+	if cfg.Sessions != nil {
+		if catSvc == nil {
+			catSvc = catalog.NewService(cfg.Sessions)
+		}
+		if compSvc == nil {
+			compSvc = query.NewCompleter(cfg.Sessions, catSvc)
+		}
+		if runSvc == nil {
+			runSvc = query.NewRunner(cfg.Sessions, compSvc)
+		}
+		if editSvc == nil {
+			editSvc = query.NewEditor(cfg.Sessions, catSvc)
+		}
+	}
+
 	s := &Server{
-		cfg:      cfg,
-		store:    cfg.Store,
-		drivers:  cfg.Drivers,
-		sessions: cfg.Sessions,
-		mux:      mux,
-		humaAPI:  humaAPI,
+		cfg:       cfg,
+		store:     cfg.Store,
+		drivers:   cfg.Drivers,
+		sessions:  cfg.Sessions,
+		catalog:   catSvc,
+		completer: compSvc,
+		runner:    runSvc,
+		editor:    editSvc,
+		mux:       mux,
+		humaAPI:   humaAPI,
 	}
 
 	s.registerSystemRoutes()
 	s.registerConnectionRoutes()
 	s.registerSessionRoutes()
+	s.registerCatalogRoutes()
+	s.registerQueryRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 
