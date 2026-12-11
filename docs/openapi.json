@@ -1490,6 +1490,9 @@
           "target_dialect": {
             "type": "string"
           },
+          "target_read_only": {
+            "type": "boolean"
+          },
           "total_delete": {
             "format": "int64",
             "type": "integer"
@@ -1664,6 +1667,225 @@
         ],
         "type": "object"
       },
+      "DataRowPatchApplyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_delete": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "applied_insert": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "applied_update": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "backup_artifact": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/DataRowPatchTableAudit"
+            },
+            "type": "array"
+          },
+          "undo_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "applied_insert",
+          "applied_update",
+          "applied_delete",
+          "failed_count",
+          "duration_ms",
+          "tables",
+          "undo_statements",
+          "warnings",
+          "errors"
+        ],
+        "type": "object"
+      },
+      "DataRowPatchItem": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key_values": {
+            "items": {},
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "row_values": {
+            "items": {},
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_row": {
+            "items": {},
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "key_values"
+        ],
+        "type": "object"
+      },
+      "DataRowPatchPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "insert_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "undo_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "update_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "statements",
+          "undo_statements",
+          "insert_count",
+          "update_count",
+          "delete_count",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "DataRowPatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_before_sync": {
+            "type": "boolean"
+          },
+          "disable_fk_checks": {
+            "type": "boolean"
+          },
+          "post_sql": {
+            "type": "string"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/DataTablePatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointRef"
+          }
+        },
+        "required": [
+          "target",
+          "tables"
+        ],
+        "type": "object"
+      },
+      "DataRowPatchTableAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_delete": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "applied_insert": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "applied_update": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "applied_insert",
+          "applied_update",
+          "applied_delete",
+          "failed_count"
+        ],
+        "type": "object"
+      },
       "DataSyncPreviewResult": {
         "additionalProperties": false,
         "properties": {
@@ -1722,6 +1944,15 @@
           },
           "post_sql": {
             "type": "string"
+          },
+          "row_overrides": {
+            "items": {
+              "$ref": "#/components/schemas/TableRowOverride"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "skip_errors": {
             "type": "boolean"
@@ -1857,6 +2088,42 @@
           "applied_transforms",
           "truncated",
           "diffs"
+        ],
+        "type": "object"
+      },
+      "DataTablePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "primary_key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DataRowPatchItem"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "primary_key",
+          "columns",
+          "rows"
         ],
         "type": "object"
       },
@@ -2340,13 +2607,73 @@
           "database": {
             "type": "string"
           },
+          "filter_logic": {
+            "enum": [
+              "and",
+              "or",
+              ""
+            ],
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRowFilter"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "format": {
+            "enum": [
+              "csv",
+              "tsv",
+              "json",
+              "ndjson",
+              "xlsx",
+              ""
+            ],
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "database",
+              "file",
+              "dbbak",
+              ""
+            ],
+            "type": "string"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMapping"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "max_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
           "schema": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "start_row": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_table": {
+            "type": "string"
+          },
+          "upload_id": {
             "type": "string"
           }
         },
-        "required": [
-          "conn_id"
-        ],
         "type": "object"
       },
       "ErrorDetail": {
@@ -4105,7 +4432,8 @@
           "kind": {
             "enum": [
               "backup",
-              "sql_script"
+              "sql_script",
+              "sync_profile"
             ],
             "type": "string"
           },
@@ -4142,7 +4470,6 @@
           "kind",
           "cron_expr",
           "enabled",
-          "conn_id",
           "payload",
           "retention_count"
         ],
@@ -4925,6 +5252,40 @@
         ],
         "type": "object"
       },
+      "TableRowOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "excluded_keys": {
+            "items": {
+              "items": {},
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "patched_rows": {
+            "items": {
+              "$ref": "#/components/schemas/DataRowPatchItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
       "TableSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5106,6 +5467,15 @@
               "null"
             ]
           },
+          "match_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "source_where": {
             "type": "string"
           },
@@ -5162,6 +5532,15 @@
             "type": "string"
           },
           "sql": {
+            "type": "string"
+          },
+          "sync_dry_run": {
+            "type": "boolean"
+          },
+          "sync_profile_id": {
+            "type": "string"
+          },
+          "sync_since_expr": {
             "type": "string"
           },
           "tables": {
@@ -6074,6 +6453,47 @@
         ]
       }
     },
+    "/api/v1/compare/data/apply-rows": {
+      "post": {
+        "operationId": "compare-data-apply-rows",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataRowPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataRowPatchApplyResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "所见即所得执行可视化逐行勾选并手工微调过的精确行变更（支持前置 .dbbak 备份、SAVEPOINT 容错与逆向 Undo SQL）",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
     "/api/v1/compare/data/export-diff": {
       "post": {
         "operationId": "compare-data-export-diff",
@@ -6110,6 +6530,47 @@
           }
         },
         "summary": "将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/data/preview-rows": {
+      "post": {
+        "operationId": "compare-data-preview-rows",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataRowPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataRowPatchPreviewResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "预览可视化逐行勾选与手工修改后的精确同步 DML 及自动生成的逆向回滚 Undo SQL",
         "tags": [
           "compare"
         ]

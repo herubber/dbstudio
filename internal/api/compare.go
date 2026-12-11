@@ -51,6 +51,18 @@ type DataDiffExportHTTPRequest struct {
 	Body compare.DataDiffExportRequest
 }
 
+type DataRowPatchHTTPRequest struct {
+	Body compare.DataRowPatchRequest
+}
+
+type DataRowPatchPreviewHTTPResponse struct {
+	Body compare.DataRowPatchPreviewResult
+}
+
+type DataRowPatchApplyHTTPResponse struct {
+	Body compare.DataRowPatchApplyResult
+}
+
 type SyncProfileListResponse struct {
 	Body struct {
 		Profiles []storage.SyncProfileRecord `json:"profiles" nullable:"false"`
@@ -172,6 +184,40 @@ func (s *Server) registerCompareRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-data-preview-rows",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/data/preview-rows",
+		Summary:     "预览可视化逐行勾选与手工修改后的精确同步 DML 及自动生成的逆向回滚 Undo SQL",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *DataRowPatchHTTPRequest) (*DataRowPatchPreviewHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.PreviewDataRowPatch(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &DataRowPatchPreviewHTTPResponse{Body: *res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-data-apply-rows",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/data/apply-rows",
+		Summary:     "所见即所得执行可视化逐行勾选并手工微调过的精确行变更（支持前置 .dbbak 备份、SAVEPOINT 容错与逆向 Undo SQL）",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *DataRowPatchHTTPRequest) (*DataRowPatchApplyHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.ApplyDataRowPatch(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &DataRowPatchApplyHTTPResponse{Body: *res}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

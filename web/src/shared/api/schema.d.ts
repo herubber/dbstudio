@@ -209,6 +209,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/data/apply-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 所见即所得执行可视化逐行勾选并手工微调过的精确行变更（支持前置 .dbbak 备份、SAVEPOINT 容错与逆向 Undo SQL） */
+        post: operations["compare-data-apply-rows"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/data/export-diff": {
         parameters: {
             query?: never;
@@ -220,6 +237,23 @@ export interface paths {
         put?: never;
         /** 将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核 */
         post: operations["compare-data-export-diff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/data/preview-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预览可视化逐行勾选与手工修改后的精确同步 DML 及自动生成的逆向回滚 Undo SQL */
+        post: operations["compare-data-preview-rows"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1858,6 +1892,7 @@ export interface components {
             source_dialect: string;
             tables: components["schemas"]["DataTableDiff"][];
             target_dialect: string;
+            target_read_only?: boolean;
             /** Format: int64 */
             total_delete: number;
             /** Format: int64 */
@@ -1894,6 +1929,61 @@ export interface components {
             source_row?: unknown[] | null;
             target_row?: unknown[] | null;
         };
+        DataRowPatchApplyResult: {
+            /** Format: int64 */
+            applied_delete: number;
+            /** Format: int64 */
+            applied_insert: number;
+            /** Format: int64 */
+            applied_update: number;
+            backup_artifact?: string;
+            /** Format: int64 */
+            duration_ms: number;
+            errors: string[];
+            /** Format: int64 */
+            failed_count: number;
+            tables: components["schemas"]["DataRowPatchTableAudit"][];
+            undo_statements: string[];
+            warnings: string[];
+        };
+        DataRowPatchItem: {
+            changed_columns?: string[] | null;
+            key_values: unknown[];
+            /** @enum {string} */
+            kind: "insert" | "update" | "delete";
+            row_values?: unknown[] | null;
+            target_row?: unknown[] | null;
+        };
+        DataRowPatchPreviewResult: {
+            /** Format: int64 */
+            delete_count: number;
+            /** Format: int64 */
+            insert_count: number;
+            statements: string[];
+            undo_statements: string[];
+            /** Format: int64 */
+            update_count: number;
+            warnings: string[];
+        };
+        DataRowPatchRequest: {
+            backup_before_sync?: boolean;
+            disable_fk_checks?: boolean;
+            post_sql?: string;
+            skip_errors?: boolean;
+            tables: components["schemas"]["DataTablePatch"][] | null;
+            target: components["schemas"]["EndpointRef"];
+        };
+        DataRowPatchTableAudit: {
+            /** Format: int64 */
+            applied_delete: number;
+            /** Format: int64 */
+            applied_insert: number;
+            /** Format: int64 */
+            applied_update: number;
+            /** Format: int64 */
+            failed_count: number;
+            table: string;
+        };
         DataSyncPreviewResult: {
             statements: string[];
             /** Format: int64 */
@@ -1911,6 +2001,7 @@ export interface components {
             max_preview_sql?: number;
             options?: components["schemas"]["CompareOptions"];
             post_sql?: string;
+            row_overrides?: components["schemas"]["TableRowOverride"][] | null;
             skip_errors?: boolean;
             source: components["schemas"]["EndpointRef"];
             table_rules?: components["schemas"]["TableSyncRule"][] | null;
@@ -1943,6 +2034,13 @@ export interface components {
             truncated: boolean;
             /** Format: int64 */
             update_count: number;
+        };
+        DataTablePatch: {
+            columns: string[];
+            primary_key: string[];
+            rows: components["schemas"]["DataRowPatchItem"][];
+            schema?: string;
+            table: string;
         };
         DatabaseInfo: {
             charset?: string;
@@ -2061,9 +2159,24 @@ export interface components {
             statements: string[];
         };
         EndpointRef: {
-            conn_id: string;
+            conn_id?: string;
             database?: string;
+            /** @enum {string} */
+            filter_logic?: "and" | "or" | "";
+            filters?: components["schemas"]["ImportRowFilter"][] | null;
+            /** @enum {string} */
+            format?: "csv" | "tsv" | "json" | "ndjson" | "xlsx" | "";
+            /** @enum {string} */
+            kind?: "database" | "file" | "dbbak" | "";
+            mappings?: components["schemas"]["ColumnMapping"][] | null;
+            /** Format: int64 */
+            max_rows?: number;
             schema?: string;
+            sheet?: string;
+            /** Format: int64 */
+            start_row?: number;
+            target_table?: string;
+            upload_id?: string;
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -2574,13 +2687,13 @@ export interface components {
             name?: string;
         };
         ScheduledTask: {
-            conn_id: string;
+            conn_id?: string;
             cron_expr: string;
             database?: string;
             enabled: boolean;
             id?: string;
             /** @enum {string} */
-            kind: "backup" | "sql_script";
+            kind: "backup" | "sql_script" | "sync_profile";
             last_message?: string;
             /** Format: int64 */
             last_run_at_ms?: number;
@@ -2809,6 +2922,11 @@ export interface components {
             quote_mode?: string;
             session_id: string;
         };
+        TableRowOverride: {
+            excluded_keys?: (unknown[] | null)[] | null;
+            patched_rows?: components["schemas"]["DataRowPatchItem"][] | null;
+            table: string;
+        };
         TableSchema: {
             charset?: string;
             checks: components["schemas"]["CheckDef"][];
@@ -2857,6 +2975,7 @@ export interface components {
         };
         TableSyncRule: {
             ignore_columns?: string[] | null;
+            match_keys?: string[] | null;
             source_where?: string;
             /** @enum {string} */
             sync_mode?: "insert_only" | "upsert" | "full_sync" | "skip" | "";
@@ -2872,6 +2991,9 @@ export interface components {
             include_views?: boolean;
             output_dir?: string;
             sql?: string;
+            sync_dry_run?: boolean;
+            sync_profile_id?: string;
+            sync_since_expr?: string;
             tables?: string[] | null;
         };
         TaskRunRecord: {
@@ -3406,6 +3528,39 @@ export interface operations {
             };
         };
     };
+    "compare-data-apply-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataRowPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataRowPatchApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "compare-data-export-diff": {
         parameters: {
             query?: never;
@@ -3426,6 +3581,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-data-preview-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataRowPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataRowPatchPreviewResult"];
                 };
             };
             /** @description Error */

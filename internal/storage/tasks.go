@@ -12,7 +12,7 @@ import (
 	"dbstudio/internal/core"
 )
 
-// TaskPayload 定期任务执行配置载荷（备份计划或定时 SQL 脚本）
+// TaskPayload 定期任务执行配置载荷（备份计划、定时 SQL 脚本或定时增量同步方案）
 type TaskPayload struct {
 	Tables             []string `json:"tables,omitempty"`
 	OutputDir          string   `json:"output_dir,omitempty"`
@@ -20,16 +20,19 @@ type TaskPayload struct {
 	IncludeRoutines    bool     `json:"include_routines,omitempty"`
 	ConsistentSnapshot bool     `json:"consistent_snapshot,omitempty"`
 	SQL                string   `json:"sql,omitempty"`
+	SyncProfileID      string   `json:"sync_profile_id,omitempty"` // 绑定的增量迁移方案 ID（kind == sync_profile）
+	SyncDryRun         bool     `json:"sync_dry_run,omitempty"`    // 仅试跑只读比对不写入
+	SyncSinceExpr      string   `json:"sync_since_expr,omitempty"` // 可选时间窗口替换（如 -24h / -7d 替换 {{since}}）
 }
 
 // ScheduledTask 定期任务持久化定义（同时服务内置 Cron 引擎与 CLI task-trigger）
 type ScheduledTask struct {
 	ID             string      `json:"id,omitempty"`
 	Name           string      `json:"name"`
-	Kind           string      `json:"kind" enum:"backup,sql_script"`
+	Kind           string      `json:"kind" enum:"backup,sql_script,sync_profile"`
 	CronExpr       string      `json:"cron_expr"`
 	Enabled        bool        `json:"enabled"`
-	ConnID         string      `json:"conn_id"`
+	ConnID         string      `json:"conn_id,omitempty"`
 	Database       string      `json:"database,omitempty"`
 	Schema         string      `json:"schema,omitempty"`
 	Payload        TaskPayload `json:"payload"`
@@ -117,7 +120,7 @@ func (s *Store) SaveScheduledTask(ctx context.Context, t ScheduledTask) (Schedul
 	if strings.TrimSpace(t.Name) == "" {
 		return ScheduledTask{}, core.NewError(core.CodeBadRequest, "任务名称不能为空", nil)
 	}
-	if strings.TrimSpace(t.ConnID) == "" {
+	if t.Kind != "sync_profile" && strings.TrimSpace(t.ConnID) == "" {
 		return ScheduledTask{}, core.NewError(core.CodeBadRequest, "必须选择目标连接", nil)
 	}
 	if t.ID == "" {

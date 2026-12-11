@@ -129,6 +129,16 @@ export function ServerMonitorWorkspace({ tab }: Props) {
     enabled: subTab === 'tasks',
   });
 
+  const syncProfilesQuery = useQuery({
+    queryKey: ['sync-profiles'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/compare/profiles');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.profiles;
+    },
+    enabled: subTab === 'tasks',
+  });
+
   const runsQuery = useQuery({
     queryKey: ['scheduled-task-runs', viewingRunsTaskId],
     queryFn: async () => {
@@ -212,18 +222,27 @@ export function ServerMonitorWorkspace({ tab }: Props) {
 
   const handleSaveTask = async () => {
     if (!editingTask) return;
-    if (!editingTask.name?.trim() || !editingTask.conn_id) {
-      toast.warning('请填写任务名称并选择连接');
+    if (!editingTask.name?.trim()) {
+      toast.warning('请填写任务名称');
+      return;
+    }
+    if (editingTask.kind === 'sync_profile') {
+      if (!editingTask.payload?.sync_profile_id) {
+        toast.warning('请选择要绑定的增量迁移方案 (Sync Profile)');
+        return;
+      }
+    } else if (!editingTask.conn_id) {
+      toast.warning('请选择目标连接');
       return;
     }
     const { error } = await apiClient.POST('/api/v1/tasks', {
       body: {
         id: editingTask.id || undefined,
         name: editingTask.name.trim(),
-        kind: (editingTask.kind ?? 'backup') as 'backup' | 'sql_script',
+        kind: (editingTask.kind ?? 'backup') as 'backup' | 'sql_script' | 'sync_profile',
         cron_expr: editingTask.cron_expr?.trim() || '0 2 * * *',
         enabled: editingTask.enabled ?? true,
-        conn_id: editingTask.conn_id,
+        conn_id: editingTask.kind === 'sync_profile' ? editingTask.conn_id || undefined : editingTask.conn_id,
         database: editingTask.database || undefined,
         schema: editingTask.schema || undefined,
         retention_count: editingTask.retention_count ?? 7,
@@ -657,27 +676,56 @@ export function ServerMonitorWorkspace({ tab }: Props) {
                       <span className="text-[var(--text-secondary)]">任务类型</span>
                       <select
                         value={editingTask.kind ?? 'backup'}
-                        onChange={(e) => setEditingTask({ ...editingTask, kind: e.target.value as 'backup' | 'sql_script' })}
+                        onChange={(e) =>
+                          setEditingTask({
+                            ...editingTask,
+                            kind: e.target.value as 'backup' | 'sql_script' | 'sync_profile',
+                          })
+                        }
                         className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
                         <option value="backup">.dbbak 一致性自动备份</option>
                         <option value="sql_script">定时 SQL 运维/清理脚本</option>
+                        <option value="sync_profile">定时增量同步方案 (Sync Profile)</option>
                       </select>
                     </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-secondary)]">目标连接 *</span>
-                      <select
-                        value={editingTask.conn_id ?? ''}
-                        onChange={(e) => setEditingTask({ ...editingTask, conn_id: e.target.value })}
-                        className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
-                      >
-                        {conns.map((c) => (
-                          <option key={c.conn_id} value={c.conn_id}>
-                            {c.name} ({c.driver})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {editingTask.kind === 'sync_profile' ? (
+                      <label className="space-y-1">
+                        <span className="text-[var(--text-secondary)]">绑定增量迁移方案 *</span>
+                        <select
+                          value={editingTask.payload?.sync_profile_id ?? ''}
+                          onChange={(e) =>
+                            setEditingTask({
+                              ...editingTask,
+                              payload: { ...editingTask.payload, sync_profile_id: e.target.value },
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+                        >
+                          <option value="">-- 请选择已保存方案 --</option>
+                          {(syncProfilesQuery.data ?? []).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : (
+                      <label className="space-y-1">
+                        <span className="text-[var(--text-secondary)]">目标连接 *</span>
+                        <select
+                          value={editingTask.conn_id ?? ''}
+                          onChange={(e) => setEditingTask({ ...editingTask, conn_id: e.target.value })}
+                          className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+                        >
+                          {conns.map((c) => (
+                            <option key={c.conn_id} value={c.conn_id}>
+                              {c.name} ({c.driver})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-4 gap-2.5">
@@ -746,6 +794,46 @@ export function ServerMonitorWorkspace({ tab }: Props) {
                         className="w-full p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
                       />
                     </label>
+                  ) : editingTask.kind === 'sync_profile' ? (
+                    <div className="grid grid-cols-2 gap-2.5 items-end">
+                      <label className="space-y-1">
+                        <span className="text-[var(--text-secondary)]">动态时间窗口 {'{{since}}'}（如 -24h / -7d / 留空用方案原值）</span>
+                        <input
+                          value={editingTask.payload?.sync_since_expr ?? ''}
+                          onChange={(e) =>
+                            setEditingTask({
+                              ...editingTask,
+                              payload: { ...editingTask.payload, sync_since_expr: e.target.value },
+                            })
+                          }
+                          placeholder="例如：-24h 或 -7d"
+                          className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                        />
+                      </label>
+                      <div className="flex items-center gap-4 pb-1">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingTask.payload?.sync_dry_run)}
+                            onChange={(e) =>
+                              setEditingTask({
+                                ...editingTask,
+                                payload: { ...editingTask.payload, sync_dry_run: e.target.checked },
+                              })
+                            }
+                          />
+                          仅试跑只读比对 (Dry-Run)
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editingTask.enabled ?? true}
+                            onChange={(e) => setEditingTask({ ...editingTask, enabled: e.target.checked })}
+                          />
+                          启用调度
+                        </label>
+                      </div>
+                    </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-2.5 items-end">
                       <label className="space-y-1">
@@ -827,7 +915,11 @@ export function ServerMonitorWorkspace({ tab }: Props) {
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-xs">{t.name}</span>
                             <span className="px-1.5 py-0.2 rounded bg-[var(--bg-elevated)] text-[10px]">
-                              {t.kind === 'backup' ? '.dbbak 备份' : '定时 SQL'}
+                              {t.kind === 'backup'
+                                ? '.dbbak 备份'
+                                : t.kind === 'sync_profile'
+                                  ? '定时增量同步'
+                                  : '定时 SQL'}
                             </span>
                             <span className="font-mono-code text-[11px] text-[var(--accent-primary)]">
                               {t.cron_expr}
@@ -843,9 +935,22 @@ export function ServerMonitorWorkspace({ tab }: Props) {
                             </span>
                           </div>
                           <div className="text-[11px] text-[var(--text-secondary)]">
-                            连接：{connName}
-                            {t.database ? ` / ${t.database}` : ''}
-                            {t.kind === 'backup' && ` · 保留最近 ${t.retention_count} 份`}
+                            {t.kind === 'sync_profile' ? (
+                              <>
+                                方案：
+                                {(syncProfilesQuery.data ?? []).find((p) => p.id === t.payload?.sync_profile_id)?.name ??
+                                  t.payload?.sync_profile_id ??
+                                  '-'}
+                                {t.payload?.sync_since_expr ? ` · 窗口 ${t.payload.sync_since_expr}` : ''}
+                                {t.payload?.sync_dry_run ? ' · Dry-Run' : ''}
+                              </>
+                            ) : (
+                              <>
+                                连接：{connName}
+                                {t.database ? ` / ${t.database}` : ''}
+                                {t.kind === 'backup' && ` · 保留最近 ${t.retention_count} 份`}
+                              </>
+                            )}
                           </div>
                           {t.last_message && (
                             <div className="text-[11px] flex items-center gap-1.5 text-[var(--text-muted)]">

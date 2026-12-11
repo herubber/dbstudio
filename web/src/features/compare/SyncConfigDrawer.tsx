@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Code2,
@@ -21,6 +21,8 @@ interface SyncConfigDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   availableTables: string[];
+  /** 可选：打开抽屉时自动过滤聚焦到指定表 */
+  focusTable?: string;
   options: CompareOptions;
   onOptionsChange: (next: CompareOptions) => void;
   tableRules: TableSyncRule[];
@@ -53,6 +55,7 @@ export function SyncConfigDrawer({
   open,
   onOpenChange,
   availableTables,
+  focusTable,
   options,
   onOptionsChange,
   tableRules,
@@ -69,6 +72,15 @@ export function SyncConfigDrawer({
   const [tab, setTab] = useState<'tables' | 'transforms' | 'cutover'>('tables');
   const [tableSearch, setTableSearch] = useState('');
   const [newRuleTable, setNewRuleTable] = useState('');
+
+  useEffect(() => {
+    if (open && focusTable) {
+      setTab('tables');
+      setTableSearch(focusTable);
+    } else if (!open) {
+      setTableSearch('');
+    }
+  }, [open, focusTable]);
 
   const ruleMap = useMemo(() => {
     const m = new Map<string, TableSyncRule>();
@@ -110,13 +122,15 @@ export function SyncConfigDrawer({
       source_where: existing?.source_where ?? '',
       target_where: existing?.target_where ?? '',
       ignore_columns: existing?.ignore_columns ?? [],
+      match_keys: existing?.match_keys ?? [],
       ...patch,
     };
     const isEmptyRule =
       !merged.sync_mode &&
       !(merged.source_where ?? '').trim() &&
       !(merged.target_where ?? '').trim() &&
-      (merged.ignore_columns?.length ?? 0) === 0;
+      (merged.ignore_columns?.length ?? 0) === 0 &&
+      (merged.match_keys?.length ?? 0) === 0;
 
     if (isEmptyRule) {
       onTableRulesChange(tableRules.filter((r) => r.table.toLowerCase() !== low));
@@ -225,10 +239,11 @@ export function SyncConfigDrawer({
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
               <div className="grid grid-cols-12 gap-2 px-2.5 py-1.5 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[10px] font-semibold text-[var(--text-muted)]">
                 <div className="col-span-2">表名</div>
-                <div className="col-span-3">同步模式</div>
-                <div className="col-span-3">源端增量 WHERE（留空全表归并）</div>
+                <div className="col-span-2">同步模式</div>
+                <div className="col-span-3">源端增量 WHERE（支持 {'{{since}}'}）</div>
                 <div className="col-span-2">目标端过滤 WHERE</div>
                 <div className="col-span-2">忽略列（逗号分隔）</div>
+                <div className="col-span-1">匹配键</div>
               </div>
               <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]/50">
                 {mergedTableNames.length === 0 ? (
@@ -262,7 +277,7 @@ export function SyncConfigDrawer({
                             </button>
                           )}
                         </div>
-                        <div className="col-span-3">
+                        <div className="col-span-2">
                           <select
                             value={mode}
                             onChange={(e) =>
@@ -284,7 +299,7 @@ export function SyncConfigDrawer({
                             disabled={isSkip}
                             value={r?.source_where ?? ''}
                             onChange={(e) => upsertTableRule(tName, { source_where: e.target.value })}
-                            placeholder="如 CreatedTime >= '2026-12-03'"
+                            placeholder="如 UpdateTime >= '{{since}}'"
                             className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-45"
                           />
                         </div>
@@ -293,7 +308,7 @@ export function SyncConfigDrawer({
                             disabled={isSkip}
                             value={r?.target_where ?? ''}
                             onChange={(e) => upsertTableRule(tName, { target_where: e.target.value })}
-                            placeholder="可选目标窗口"
+                            placeholder="留空走主键点查"
                             className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-45"
                           />
                         </div>
@@ -311,6 +326,23 @@ export function SyncConfigDrawer({
                             }
                             placeholder="如 UpdateTime"
                             className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-45"
+                          />
+                        </div>
+                        <div className="col-span-1">
+                          <input
+                            disabled={isSkip}
+                            value={(r?.match_keys ?? []).join(',')}
+                            onChange={(e) =>
+                              upsertTableRule(tName, {
+                                match_keys: e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            placeholder="默认PK"
+                            title="自定义匹配键（逗号分隔），无主键表可指定唯一业务键"
+                            className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-45"
                           />
                         </div>
                       </div>

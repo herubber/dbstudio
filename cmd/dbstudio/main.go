@@ -15,6 +15,7 @@ import (
 
 	"dbstudio/internal/api"
 	"dbstudio/internal/catalog"
+	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
 	"dbstudio/internal/dba"
 	"dbstudio/internal/driver"
@@ -46,6 +47,8 @@ func main() {
 		exitCode = 0
 	case "task-trigger":
 		exitCode = runTaskTrigger(args)
+	case "sync":
+		exitCode = runSync(args)
 	case "version", "--version", "-v":
 		info := core.GetBuildInfo()
 		fmt.Printf("%s %s (%s, %s, %s/%s, %s)\n",
@@ -213,7 +216,10 @@ func runTaskTrigger(args []string) int {
 	jobMgr := job.NewManager(*dataDir)
 	defer jobMgr.Shutdown()
 	pipe := pipeline.NewService(sessions, cat, jobMgr, *dataDir)
+	cmpSvc := compare.NewService(sessions, cat, jobMgr)
+	cmpSvc.SetPipeline(pipe)
 	dbaSvc := dba.NewService(store, sessions, jobMgr, pipe, *dataDir)
+	dbaSvc.SetCompare(cmpSvc)
 
 	rec, runErr := dbaSvc.TriggerTask(ctx, *taskID, "cli-crontab")
 	if runErr != nil {
@@ -239,8 +245,9 @@ func printUsage() {
 
 子命令:
   serve         启动 Web 服务端（默认，监听 127.0.0.1:8520）
-  tui           启动终端 TUI 客户端（Phase 10 接入）
+  sync          增量数据比对与同步触发器（默认 --dry-run 只读，显式 --apply 写入，适配 Crontab）
   task-trigger  定期任务单次触发器（供系统 crontab / systemd timer 无常驻调用）
+  tui           启动终端 TUI 客户端（Phase 10 接入）
   openapi       导出 OpenAPI 3.1 JSON 契约
   version       打印版本与平台信息`)
 }

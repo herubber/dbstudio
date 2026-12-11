@@ -136,6 +136,9 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 		if dbaSvc == nil {
 			dbaSvc = dba.NewService(cfg.Store, cfg.Sessions, jobMgr, pipeSvc, dataDir)
+			if cmpSvc != nil {
+				dbaSvc.SetCompare(cmpSvc)
+			}
 		}
 		if aiSvc == nil {
 			aiSvc = ai.NewService(cfg.Store, cfg.Sessions, catSvc, dbaSvc)

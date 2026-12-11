@@ -569,6 +569,121 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
   ).json();
   assert(dataDiff2.total_insert === 0 && dataDiff2.total_update === 0 && dataDiff2.total_delete === 0, `数据同步后未完全收敛: ${JSON.stringify(dataDiff2)}`);
 
+  // 7b. 三源统一比对（CSV 文件条件筛选 → 目标库）+ 可视化精确行修改执行 (+自动逆向回滚 Undo SQL) + CLI `dbstudio sync`
+  const fileDiffFD = new FormData();
+  fileDiffFD.append(
+    'file',
+    new Blob(['id,dept_name\n1,研发一部_文件改\n99,文件新增部\n100,被过滤部\n'], { type: 'text/csv' }),
+    'dept_patch.csv',
+  );
+  const fileDiffUp = await (await fetch(`${baseUrl}/api/v1/pipeline/upload`, { method: 'POST', body: fileDiffFD })).json();
+  assert(fileDiffUp.upload_id, `三源比对文件上传失败: ${JSON.stringify(fileDiffUp)}`);
+  const fileDiffRep = await (
+    await fetch(`${baseUrl}/api/v1/compare/data`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: {
+          kind: 'file',
+          upload_id: fileDiffUp.upload_id,
+          format: 'csv',
+          target_table: 'departments',
+          filter_logic: 'and',
+          filters: [{ source_column: 'dept_name', operator: 'not_contains', value: '被过滤' }],
+        },
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+      }),
+    })
+  ).json();
+  assert(
+    fileDiffRep.total_insert === 1 && fileDiffRep.total_update === 1,
+    `文件条件比对结果异常: ${JSON.stringify(fileDiffRep)}`,
+  );
+
+  // 精确行预览 + 手工改值精确提交 + 验证逆向回滚 Undo SQL
+  const patchPreview = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/preview-rows`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        tables: [
+          {
+            table: 'departments',
+            primary_key: ['id'],
+            columns: ['id', 'dept_name'],
+            rows: [{ kind: 'insert', key_values: [99], row_values: [99, '人工微调部门'] }],
+          },
+        ],
+      }),
+    })
+  ).json();
+  assert(
+    patchPreview.insert_count === 1 && patchPreview.undo_statements?.length === 1,
+    `精确行预览或 Undo 生成异常: ${JSON.stringify(patchPreview)}`,
+  );
+
+  const patchApply = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/apply-rows`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        tables: [
+          {
+            table: 'departments',
+            primary_key: ['id'],
+            columns: ['id', 'dept_name'],
+            rows: [{ kind: 'insert', key_values: [99], row_values: [99, '人工微调部门'] }],
+          },
+        ],
+      }),
+    })
+  ).json();
+  assert(
+    patchApply.applied_insert === 1 && patchApply.undo_statements?.length === 1,
+    `精确行执行结果异常: ${JSON.stringify(patchApply)}`,
+  );
+
+  // 真单二进制 CLI `dbstudio sync --dry-run --report` 验证
+  const cliProf = await (
+    await fetch(`${baseUrl}/api/v1/compare/profiles`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: '',
+        name: 'E2E-CLI增量方案',
+        config_json: JSON.stringify({
+          source: { kind: 'database', conn_id: connRes.conn_id },
+          target: { kind: 'database', conn_id: xferConnRes.conn_id },
+          tables: ['departments'],
+          include_insert: true,
+          include_update: true,
+          include_delete: false,
+        }),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    })
+  ).json();
+  assert(cliProf.id, `保存 CLI Sync Profile 失败: ${JSON.stringify(cliProf)}`);
+  const syncReportMd = path.join(tmpDir, 'cli-sync-dryrun.md');
+  const syncCliProc = Bun.spawnSync([
+    BIN_PATH,
+    'sync',
+    '--data-dir',
+    tmpDir,
+    '--profile',
+    cliProf.id,
+    '--dry-run',
+    '--report',
+    syncReportMd,
+  ]);
+  assert(
+    syncCliProc.exitCode === 0 && fs.existsSync(syncReportMd),
+    `CLI dbstudio sync --dry-run 失败 (code=${syncCliProc.exitCode}): ${syncCliProc.stderr.toString()}`,
+  );
+
   // 8. Phase 7：执行计划静态诊断 + DBA 监控/权限/变量 + Cron 校验 + 真单二进制 CLI `task-trigger` 触发定期备份
   const expRep = await (
     await fetch(`${baseUrl}/api/v1/dba/explain`, {
@@ -869,20 +984,29 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '关闭任务中心' }).click();
     console.log('  [8/11] 数据搬运全联动下拉 + 部分导出 WHERE + 项目 upload 查找 + 可视化选表 + XLSX 产物验证通过');
 
-    // 9. Phase 6+：打开顶栏「双向比对」工作室，验证结构比对 + 增量迁移方案栏与逐表策略/列变换/割接保护配置弹窗
+    // 9. Phase 6+：打开顶栏「双向比对」工作室，验证结构比对 + 三源统一数据比对与裁决 + 高级策略弹窗 + 统一保存方案弹窗（无 window.prompt）
     currentStep = 'compare-studio';
     await page.locator('header').getByRole('button', { name: '双向比对' }).click();
     await page.getByRole('button', { name: '开始结构比对' }).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '开始结构比对' }).click();
     await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
     await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
-    await page.getByRole('button', { name: '数据比对' }).click();
+    await page.getByRole('button', { name: '数据比对与裁决' }).click();
     await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
-    await page.getByRole('button', { name: /逐表策略 \/ 列变换 \/ 割接保护/ }).click();
+    // 验证三源切换按钮（库 / 文件 / 备份）可见
+    await page.getByRole('button', { name: '文件', exact: true }).waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: '备份', exact: true }).first().waitFor({ timeout: 5_000 });
+    // 验证高级策略弹窗（含匹配键列）
+    await page.getByRole('button', { name: /高级策略/ }).click();
     const syncCfgDialog = page.getByRole('dialog');
     await syncCfgDialog.getByText('生产增量迁移与并行割接策略配置').waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
-    console.log('  [9/11] 双向比对工作室 + 生产增量迁移方案与逐表策略/列变换/割接配置验证通过');
+    // 验证保存迁移方案使用统一模态弹窗而非浏览器原生 prompt
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    const saveProfDialog = page.getByRole('dialog');
+    await saveProfDialog.getByText('保存增量迁移方案').waitFor({ timeout: 5_000 });
+    await saveProfDialog.getByRole('button', { name: '取消' }).click();
+    console.log('  [9/11] 双向比对工作室 + 三源切换 + 逐表策略弹窗 + 统一保存方案弹窗验证通过');
 
     // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
     currentStep = 'dba-monitor-and-explain';

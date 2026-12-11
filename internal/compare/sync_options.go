@@ -40,6 +40,7 @@ type TableSyncRule struct {
 	SourceWhere   string   `json:"source_where,omitempty"`
 	TargetWhere   string   `json:"target_where,omitempty"`
 	IgnoreColumns []string `json:"ignore_columns,omitempty"`
+	MatchKeys     []string `json:"match_keys,omitempty"` // 可选自定义业务匹配键（覆盖默认主键，支持无主键表或外部文件比对）
 }
 
 // DataDiffExportRequest 全量数据差异明细导出请求（供切流前人工复核双端变更与并行期新增记录）
@@ -315,13 +316,13 @@ func normalizeTemporalLayout(s string) string {
 	return s
 }
 
-// StartDataDiffExportJob 后台流式导出全量差异明细（CSV 或原生 Excel .xlsx），供生产割接前人工逐条复核
+// StartDataDiffExportJob 后台流式导出全量差异明细（CSV 或原生 Excel .xlsx），支持异构库 / 文件 / .dbbak 全部比对组合
 func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record, error) {
 	if s.jobs == nil {
 		return job.Record{}, core.NewError(core.CodeInternal, "Job Center 未初始化", nil)
 	}
-	if strings.TrimSpace(req.Source.ConnID) == "" || strings.TrimSpace(req.Target.ConnID) == "" {
-		return job.Record{}, core.NewError(core.CodeBadRequest, "必须指定源连接与目标连接", nil)
+	if err := validateCompareEndpoints(req.Source, req.Target, false); err != nil {
+		return job.Record{}, err
 	}
 	fmtLower := strings.ToLower(strings.TrimSpace(req.Format))
 	if fmtLower != "csv" && fmtLower != "xlsx" {
@@ -330,19 +331,14 @@ func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record,
 
 	title := fmt.Sprintf("导出数据差异复核表 (%s)", strings.ToUpper(fmtLower))
 	rec := s.jobs.Submit(job.KindExport, title, func(ctx context.Context, rep *job.Reporter) error {
-		rep.SetStage("建立源端与目标端只读连接")
-		srcSess, closeSrc, err := s.openEphemeral(ctx, req.Source)
+		rep.SetStage("初始化源端与目标端只读数据源")
+		env, cleanup, err := s.openUnifiedCompareEnv(ctx, req.Source, req.Target)
 		if err != nil {
 			return err
 		}
-		defer closeSrc()
-		dstSess, closeDst, err := s.openEphemeral(ctx, req.Target)
-		if err != nil {
-			return err
-		}
-		defer closeDst()
+		defer cleanup()
 
-		plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables, req.TableRules, req.Transforms)
+		plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, req.TableRules, req.Transforms)
 		if err != nil {
 			return err
 		}
@@ -406,7 +402,7 @@ func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record,
 			if modeLabel == "" {
 				modeLabel = "default"
 			}
-			err = s.streamMergeTableDiff(ctx, srcSess, dstSess, p, req.Options, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
+			err = s.streamUnifiedTableDiff(ctx, env, p, req.Options, true, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 				if kind == "identical" {
 					return nil
 				}
@@ -414,27 +410,27 @@ func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record,
 				switch kind {
 				case "insert":
 					kindCN = "源端新增 (INSERT)"
-					pkJSON = marshalRowCompact(p.pkCols, extractValues(srcRow, p.pkIdxInCols))
-					changedStr = strings.Join(p.commonCols, ", ")
-					srcJSON = marshalRowCompact(p.commonCols, srcRow)
+					pkJSON = marshalRowCompact(p.dstPKCols, extractValues(srcRow, p.pkIdxInCols))
+					changedStr = strings.Join(p.dstCommonCols, ", ")
+					srcJSON = marshalRowCompact(p.dstCommonCols, srcRow)
 					writeRowVals := p.applyTransformsForWrite(srcRow, req.Options)
-					sqlPreview = buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, writeRowVals)
+					sqlPreview = buildInsertDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, writeRowVals)
 				case "update":
 					kindCN = "双端变更 (UPDATE)"
-					pkJSON = marshalRowCompact(p.pkCols, extractValues(srcRow, p.pkIdxInCols))
+					pkJSON = marshalRowCompact(p.dstPKCols, extractValues(srcRow, p.pkIdxInCols))
 					names := make([]string, len(changedIdx))
 					for i, ci := range changedIdx {
-						names[i] = p.commonCols[ci]
+						names[i] = p.dstCommonCols[ci]
 					}
 					changedStr = strings.Join(names, ", ")
-					srcJSON = marshalRowCompact(p.commonCols, srcRow)
-					dstJSON = marshalRowCompact(p.commonCols, dstRow)
+					srcJSON = marshalRowCompact(p.dstCommonCols, srcRow)
+					dstJSON = marshalRowCompact(p.dstCommonCols, dstRow)
 					writeRowVals := p.applyTransformsForWrite(srcRow, req.Options)
-					sqlPreview = buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, writeRowVals)
+					sqlPreview = buildUpdateDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, changedIdx, writeRowVals)
 				case "delete":
 					kindCN = "仅目标独有 (默认保留)"
-					pkJSON = marshalRowCompact(p.pkCols, extractValues(dstRow, p.pkIdxInCols))
-					dstJSON = marshalRowCompact(p.commonCols, dstRow)
+					pkJSON = marshalRowCompact(p.dstPKCols, extractValues(dstRow, p.pkIdxInCols))
+					dstJSON = marshalRowCompact(p.dstCommonCols, dstRow)
 					sqlPreview = "-- 并行期目标库独有数据默认保留；如需删除请显式启用 DELETE"
 				}
 				if wErr := writeRow([]string{p.tableName, modeLabel, kindCN, pkJSON, changedStr, srcJSON, dstJSON, sqlPreview}); wErr != nil {

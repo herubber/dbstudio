@@ -2,27 +2,25 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  Archive,
   ArrowLeftRight,
   Check,
-  CheckCircle2,
   Code2,
   Database,
-  Download,
   Eye,
   FileCode2,
   FolderDown,
   FolderUp,
   GitCompareArrows,
   Layers,
+  ListChecks,
   Loader2,
-  Play,
   RefreshCw,
   Save,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Table2,
+  Terminal,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -33,20 +31,30 @@ import {
   type ColumnTransformRule,
   type CompareOptions,
   type DataCompareReport,
-  type DataRowDiff,
-  type DataTableDiff,
+  type DataRowPatchApplyResult,
+  type DataTablePatch,
+  type EndpointRef,
   type SchemaCompareReport,
   type SchemaDiffItem,
   type SyncProfileRecord,
+  type TableRowOverride,
   type TableSyncRule,
 } from '@/shared/api/types';
-import { ComboInput } from '@/shared/ui/ComboInput';
+import { Modal } from '@/shared/ui/Modal';
+import { TableMultiPicker, type PickerTableItem } from '@/shared/ui/TableMultiPicker';
 import { confirmAction, toast } from '@/shared/ui/Toast';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import { useJobStore } from '@/features/jobs/jobStore';
-import { downloadTextFile, formatCellText } from '@/features/result-grid/cellFormat';
+import { downloadTextFile } from '@/features/result-grid/cellFormat';
 import { SyncConfigDrawer } from './SyncConfigDrawer';
+import {
+  createInitialEndpointState,
+  SourceEndpointPanel,
+  type EndpointUIState,
+} from './SourceEndpointPanel';
+import { DataDiffReviewGrid, type DataRowFilter } from './DataDiffReviewGrid';
 
 interface Props {
   tab: WorkbenchTab;
@@ -54,12 +62,12 @@ interface Props {
 
 type CompareMode = 'schema' | 'data';
 type SchemaFilter = 'all' | 'diff' | 'create' | 'alter' | 'drop';
-type DataRowFilter = 'all' | 'insert' | 'update' | 'delete';
 
 /**
- * 双向比对工作室：
+ * 统一双向比对与可视化裁决工作室：
  * 1) 结构两步制比对（只读快照比对 → 勾选审核同步 DDL 预览与风险分级 → 一键应用）
- * 2) 数据流式主键比对（单/多表有序归并 → 单元格级红绿变更高亮 → 预览 DML 或后台异步流式同步）
+ * 2) 三源统一数据比对（异构数据库 / CSV·XLSX·JSON 文件 / .dbbak 备份包 → 条件筛选比对 →
+ *    逐行勾选与单元格级三向裁决改值 → 精确行落库(+自动逆向回滚 SQL) 或 后台全量流式同步）
  */
 export function CompareWorkspace({ tab }: Props) {
   const queryClient = useQueryClient();
@@ -68,20 +76,25 @@ export function CompareWorkspace({ tab }: Props) {
   const profileFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mode, setMode] = useState<CompareMode>(tab.compareMode ?? 'schema');
-  const [srcConnId, setSrcConnId] = useState(tab.connId || '');
-  const [srcDb, setSrcDb] = useState(tab.database || '');
-  const [srcSchema, setSrcSchema] = useState(tab.schema || '');
+  const [srcEp, setSrcEp] = useState<EndpointUIState>(() =>
+    createInitialEndpointState(tab.connId || '', tab.database || '', tab.schema || ''),
+  );
+  const [dstEp, setDstEp] = useState<EndpointUIState>(() => createInitialEndpointState('', '', ''));
 
-  const [dstConnId, setDstConnId] = useState('');
-  const [dstDb, setDstDb] = useState('');
-  const [dstSchema, setDstSchema] = useState('');
+  // 顶部表范围多选状态
+  const [allTablesMode, setAllTablesMode] = useState(!tab.tableName);
+  const [pickedTables, setPickedTables] = useState<string[]>(tab.tableName ? [tab.tableName] : []);
+  const [tablePickerOpen, setTablePickerOpen] = useState(false);
 
-  const [tablesFilter, setTablesFilter] = useState(tab.tableName || '');
-
-  // 生产增量迁移与并行割接高级配置状态（含可保存复用的 Sync Profile）
+  // 生产增量迁移与并行割接方案状态
   const [activeProfileId, setActiveProfileId] = useState('');
   const [profileName, setProfileName] = useState('');
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [saveAsNew, setSaveAsNew] = useState(false);
+  const [saveNameDraft, setSaveNameDraft] = useState('');
+
   const [configOpen, setConfigOpen] = useState(false);
+  const [configFocusTable, setConfigFocusTable] = useState<string | undefined>(undefined);
   const [compareOpts, setCompareOpts] = useState<CompareOptions>({
     temporal_semantic_equal: true,
     temporal_precision: 'microsecond',
@@ -118,6 +131,7 @@ export function CompareWorkspace({ tab }: Props) {
   const [syncInsert, setSyncInsert] = useState(true);
   const [syncUpdate, setSyncUpdate] = useState(true);
   const [syncDelete, setSyncDelete] = useState(false);
+  const [lastRowApplyResult, setLastRowApplyResult] = useState<DataRowPatchApplyResult | null>(null);
 
   const connsQuery = useQuery({
     queryKey: ['connections'],
@@ -147,14 +161,189 @@ export function CompareWorkspace({ tab }: Props) {
     },
   });
 
+  const conns = connsQuery.data ?? [];
   const syncProfiles = profilesQuery.data ?? [];
 
+  const srcBrowse = useCatalogBrowse({
+    connId: srcEp.connId,
+    database: srcEp.database,
+    schema: srcEp.schema,
+    enabled: srcEp.kind === 'database' && Boolean(srcEp.connId),
+  });
+  const dstBrowse = useCatalogBrowse({
+    connId: dstEp.connId,
+    database: dstEp.database,
+    schema: dstEp.schema,
+    enabled: dstEp.kind === 'database' && Boolean(dstEp.connId),
+  });
+
+  // 自动补齐默认库/模式
+  useEffect(() => {
+    if (srcEp.kind !== 'database') return;
+    if (!srcEp.database && srcBrowse.defaultDatabase) {
+      setSrcEp((prev) => (prev.database ? prev : { ...prev, database: srcBrowse.defaultDatabase }));
+    }
+    if (srcBrowse.supportsSchema && !srcEp.schema && srcBrowse.defaultSchema) {
+      setSrcEp((prev) => (prev.schema ? prev : { ...prev, schema: srcBrowse.defaultSchema }));
+    }
+  }, [srcEp.kind, srcEp.database, srcEp.schema, srcBrowse.defaultDatabase, srcBrowse.defaultSchema, srcBrowse.supportsSchema]);
+
+  useEffect(() => {
+    if (dstEp.kind !== 'database') return;
+    if (!dstEp.database && dstBrowse.defaultDatabase) {
+      setDstEp((prev) => (prev.database ? prev : { ...prev, database: dstBrowse.defaultDatabase }));
+    }
+    if (dstBrowse.supportsSchema && !dstEp.schema && dstBrowse.defaultSchema) {
+      setDstEp((prev) => (prev.schema ? prev : { ...prev, schema: dstBrowse.defaultSchema }));
+    }
+  }, [dstEp.kind, dstEp.database, dstEp.schema, dstBrowse.defaultDatabase, dstBrowse.defaultSchema, dstBrowse.supportsSchema]);
+
+  // 初始化默认源/目标连接
+  useEffect(() => {
+    if (conns.length === 0) return;
+    setSrcEp((prev) => {
+      if (prev.connId) return prev;
+      const first = conns[0]!;
+      return { ...prev, connId: first.conn_id!, database: prev.database || first.database || '' };
+    });
+    setDstEp((prev) => {
+      if (prev.connId) return prev;
+      const srcId = srcEp.connId || conns[0]!.conn_id!;
+      const preferred = conns.find((c) => c.conn_id !== srcId) ?? conns[0]!;
+      return { ...prev, connId: preferred.conn_id!, database: prev.database || preferred.database || '' };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conns]);
+
+  // 切换到结构比对时若两端处于文件/备份模式，自动切回数据库端点
+  useEffect(() => {
+    if (mode === 'schema') {
+      if (srcEp.kind !== 'database') setSrcEp((p) => ({ ...p, kind: 'database' }));
+      if (dstEp.kind !== 'database') setDstEp((p) => ({ ...p, kind: 'database' }));
+    }
+  }, [mode, srcEp.kind, dstEp.kind]);
+
+  // 切换源/目标端点关键标识时自动清空旧比对报告，避免误看其他库/文件的残留结果
+  const updateSrcEp = (next: EndpointUIState) => {
+    const endpointChanged =
+      next.kind !== srcEp.kind ||
+      next.connId !== srcEp.connId ||
+      next.database !== srcEp.database ||
+      next.schema !== srcEp.schema ||
+      next.uploadId !== srcEp.uploadId;
+    setSrcEp(next);
+    if (endpointChanged) {
+      setDataReport(null);
+      setSchemaReport(null);
+      setLastRowApplyResult(null);
+    }
+  };
+
+  const updateDstEp = (next: EndpointUIState) => {
+    const endpointChanged =
+      next.kind !== dstEp.kind ||
+      next.connId !== dstEp.connId ||
+      next.database !== dstEp.database ||
+      next.schema !== dstEp.schema ||
+      next.uploadId !== dstEp.uploadId;
+    setDstEp(next);
+    if (endpointChanged) {
+      setDataReport(null);
+      setSchemaReport(null);
+      setLastRowApplyResult(null);
+    }
+  };
+
+  // 将 UI 端点状态转为 OpenAPI EndpointRef
+  const buildEndpointRef = (ep: EndpointUIState): EndpointRef => {
+    if (ep.kind === 'database') {
+      return {
+        kind: 'database',
+        conn_id: ep.connId,
+        database: ep.database || undefined,
+        schema: ep.schema || undefined,
+      };
+    }
+    const startRow = Number(ep.startRow);
+    const maxRows = Number(ep.maxRows);
+    const activeFilters = ep.filters.filter((f) => f.source_column.trim() !== '');
+    if (ep.kind === 'file') {
+      return {
+        kind: 'file',
+        upload_id: ep.uploadId,
+        format: ep.format,
+        sheet: ep.sheet || undefined,
+        target_table: ep.targetTable.trim() || undefined,
+        mappings: ep.mappings.length > 0 ? ep.mappings : undefined,
+        start_row: !Number.isNaN(startRow) && startRow > 0 ? Math.floor(startRow) : undefined,
+        max_rows: !Number.isNaN(maxRows) && maxRows > 0 ? Math.floor(maxRows) : undefined,
+        filter_logic: activeFilters.length > 0 ? ep.filterLogic : undefined,
+        filters: activeFilters.length > 0 ? activeFilters : undefined,
+      };
+    }
+    return {
+      kind: 'dbbak',
+      upload_id: ep.uploadId,
+      start_row: !Number.isNaN(startRow) && startRow > 0 ? Math.floor(startRow) : undefined,
+      max_rows: !Number.isNaN(maxRows) && maxRows > 0 ? Math.floor(maxRows) : undefined,
+      filter_logic: activeFilters.length > 0 ? ep.filterLogic : undefined,
+      filters: activeFilters.length > 0 ? activeFilters : undefined,
+    };
+  };
+
+  // 若文件源配置了自定义匹配键，合并到本次请求的 table_rules 中
+  const effectiveTableRules = useMemo<TableSyncRule[]>(() => {
+    if (srcEp.kind !== 'file' || !srcEp.matchKeysText.trim() || !srcEp.targetTable.trim()) {
+      return tableRules;
+    }
+    const keys = srcEp.matchKeysText
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (keys.length === 0) return tableRules;
+    const tbl = srcEp.targetTable.trim();
+    const exists = tableRules.find((r) => r.table.toLowerCase() === tbl.toLowerCase());
+    if (exists) {
+      return tableRules.map((r) =>
+        r.table.toLowerCase() === tbl.toLowerCase() ? { ...r, match_keys: keys } : r,
+      );
+    }
+    return [...tableRules, { table: tbl, match_keys: keys }];
+  }, [srcEp.kind, srcEp.matchKeysText, srcEp.targetTable, tableRules]);
+
+  const effectiveTablesFilter = useMemo(() => {
+    if (srcEp.kind === 'file') {
+      return srcEp.targetTable.trim() ? [srcEp.targetTable.trim()] : [];
+    }
+    return allTablesMode ? [] : pickedTables;
+  }, [srcEp.kind, srcEp.targetTable, allTablesMode, pickedTables]);
+
+  // 顶部可选表列表（自动适配数据库表清单与 .dbbak 包内表清单）
+  const availablePickerTables = useMemo<PickerTableItem[]>(() => {
+    if (srcEp.kind === 'dbbak' && srcEp.bakInspect) {
+      return srcEp.bakInspect.tables.map((t) => ({
+        name: t.name,
+        rowCount: t.row_count,
+        comment: `${t.column_count} 列`,
+      }));
+    }
+    return srcBrowse.tables
+      .filter((t) => t.kind === 'table')
+      .map((t) => ({
+        name: t.name,
+        comment: t.comment || undefined,
+        rowCount: t.estimated_rows,
+      }));
+  }, [srcEp.kind, srcEp.bakInspect, srcBrowse.tables]);
+
+  // ---- 方案序列化与持久化（替代浏览器原生 window.prompt） ----
   const serializeCurrentProfile = () => ({
-    source: { conn_id: srcConnId, database: srcDb, schema: srcSchema },
-    target: { conn_id: dstConnId, database: dstDb, schema: dstSchema },
-    tables_filter: tablesFilter,
+    source: buildEndpointRef(srcEp),
+    target: buildEndpointRef(dstEp),
+    tables: effectiveTablesFilter,
+    tables_filter: effectiveTablesFilter.join(','),
     options: compareOpts,
-    table_rules: tableRules,
+    table_rules: effectiveTableRules,
     transforms,
     include_insert: syncInsert,
     include_update: syncUpdate,
@@ -165,13 +354,43 @@ export function CompareWorkspace({ tab }: Props) {
   });
 
   const applyProfilePayload = (payload: Record<string, any>) => {
-    if (payload.source?.conn_id) setSrcConnId(payload.source.conn_id);
-    if (typeof payload.source?.database === 'string') setSrcDb(payload.source.database);
-    if (typeof payload.source?.schema === 'string') setSrcSchema(payload.source.schema);
-    if (payload.target?.conn_id) setDstConnId(payload.target.conn_id);
-    if (typeof payload.target?.database === 'string') setDstDb(payload.target.database);
-    if (typeof payload.target?.schema === 'string') setDstSchema(payload.target.schema);
-    if (typeof payload.tables_filter === 'string') setTablesFilter(payload.tables_filter);
+    if (payload.source && typeof payload.source === 'object') {
+      setSrcEp((prev) => ({
+        ...prev,
+        kind: (payload.source.kind || 'database') as EndpointUIState['kind'],
+        connId: payload.source.conn_id ?? prev.connId,
+        database: payload.source.database ?? '',
+        schema: payload.source.schema ?? '',
+        uploadId: payload.source.upload_id ?? '',
+        format: payload.source.format ?? prev.format,
+        sheet: payload.source.sheet ?? '',
+        targetTable: payload.source.target_table ?? '',
+        mappings: Array.isArray(payload.source.mappings) ? payload.source.mappings : [],
+        filters: Array.isArray(payload.source.filters) ? payload.source.filters : [],
+        filterLogic: payload.source.filter_logic === 'or' ? 'or' : 'and',
+      }));
+    }
+    if (payload.target && typeof payload.target === 'object') {
+      setDstEp((prev) => ({
+        ...prev,
+        kind: (payload.target.kind || 'database') as EndpointUIState['kind'],
+        connId: payload.target.conn_id ?? prev.connId,
+        database: payload.target.database ?? '',
+        schema: payload.target.schema ?? '',
+        uploadId: payload.target.upload_id ?? '',
+      }));
+    }
+    const nextTables: string[] = Array.isArray(payload.tables)
+      ? payload.tables.filter((x: unknown) => typeof x === 'string' && x.trim())
+      : typeof payload.tables_filter === 'string' && payload.tables_filter.trim()
+        ? payload.tables_filter
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean)
+        : [];
+    setAllTablesMode(nextTables.length === 0);
+    setPickedTables(nextTables);
+
     if (payload.options && typeof payload.options === 'object') {
       setCompareOpts({
         temporal_semantic_equal: true,
@@ -187,6 +406,7 @@ export function CompareWorkspace({ tab }: Props) {
     if (typeof payload.backup_before_sync === 'boolean') setBackupBeforeSync(payload.backup_before_sync);
     if (typeof payload.disable_fk_checks === 'boolean') setDisableFKChecks(payload.disable_fk_checks);
     if (typeof payload.post_sql === 'string') setPostSQL(payload.post_sql);
+    setDataReport(null);
   };
 
   const handleLoadProfile = (id: string) => {
@@ -203,14 +423,25 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  const handleSaveProfile = async (asNew = false) => {
-    const name = (profileName.trim() || window.prompt('请输入增量迁移方案名称（如：东城OA割接方案）', profileName || '增量迁移方案') || '').trim();
-    if (!name) return;
+  const openSaveProfileModal = (asNew: boolean) => {
+    setSaveAsNew(asNew);
+    setSaveNameDraft(
+      asNew ? `${profileName || '增量迁移方案'} (副本)` : profileName || `${srcEp.database || srcEp.filename || 'source'}→${dstEp.database || 'target'}`,
+    );
+    setSaveModalOpen(true);
+  };
+
+  const handleConfirmSaveProfile = async () => {
+    const name = saveNameDraft.trim();
+    if (!name) {
+      toast.warning('请输入迁移方案名称');
+      return;
+    }
     const { data, error } = await apiClient.POST('/api/v1/compare/profiles', {
       body: {
-        id: asNew ? '' : activeProfileId,
+        id: saveAsNew ? '' : activeProfileId,
         name,
-        description: `${srcDb || 'source'} → ${dstDb || 'target'} (${tableRules.length} 表策略 / ${transforms.length} 列变换)`,
+        description: `${srcEp.database || srcEp.filename || srcEp.kind} → ${dstEp.database || dstEp.filename || dstEp.kind} (${effectiveTableRules.length} 表策略 / ${transforms.length} 列变换)`,
         config_json: JSON.stringify(serializeCurrentProfile()),
         created_at_ms: 0,
         updated_at_ms: 0,
@@ -222,6 +453,7 @@ export function CompareWorkspace({ tab }: Props) {
     }
     setActiveProfileId(data.id);
     setProfileName(data.name);
+    setSaveModalOpen(false);
     void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
     toast.success(`已保存迁移方案「${data.name}」`);
   };
@@ -249,6 +481,14 @@ export function CompareWorkspace({ tab }: Props) {
     toast.success('已删除迁移方案');
   };
 
+  const handleCopyCLICommand = async () => {
+    const targetArg = activeProfileId ? `--profile ${activeProfileId}` : `--profile-file ./sync_profile.json`;
+    const dryCmd = `dbstudio sync ${targetArg} --dry-run --export-diff ./diff_review.xlsx`;
+    const applyCmd = `0 2 * * * /usr/local/bin/dbstudio sync ${targetArg} --apply --since -24h --report ./sync_audit.md`;
+    await safeCopyText(`# 1) 只读试算复核:\n${dryCmd}\n\n# 2) Crontab 定时增量执行:\n${applyCmd}`);
+    toast.success('已复制 CLI 试算与 Crontab 定时增量命令');
+  };
+
   const handleExportProfileJSON = () => {
     const fname = `${(profileName.trim() || 'sync_profile').replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.json`;
     downloadTextFile(
@@ -273,69 +513,22 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  const conns = connsQuery.data ?? [];
-
-  const srcBrowse = useCatalogBrowse({
-    connId: srcConnId,
-    database: srcDb,
-    schema: srcSchema,
-    enabled: Boolean(srcConnId),
-  });
-  const dstBrowse = useCatalogBrowse({
-    connId: dstConnId,
-    database: dstDb,
-    schema: dstSchema,
-    enabled: Boolean(dstConnId),
-  });
-
-  useEffect(() => {
-    if (!srcDb && srcBrowse.defaultDatabase) setSrcDb(srcBrowse.defaultDatabase);
-    if (srcBrowse.supportsSchema && !srcSchema && srcBrowse.defaultSchema) setSrcSchema(srcBrowse.defaultSchema);
-  }, [srcDb, srcSchema, srcBrowse.defaultDatabase, srcBrowse.defaultSchema, srcBrowse.supportsSchema]);
-
-  useEffect(() => {
-    if (!dstDb && dstBrowse.defaultDatabase) setDstDb(dstBrowse.defaultDatabase);
-    if (dstBrowse.supportsSchema && !dstSchema && dstBrowse.defaultSchema) setDstSchema(dstBrowse.defaultSchema);
-  }, [dstDb, dstSchema, dstBrowse.defaultDatabase, dstBrowse.defaultSchema, dstBrowse.supportsSchema]);
-
-  // 初始化默认源/目标连接（若有两个以上连接，目标自动预选第二个连接，单连接则选同一连接方便跨库比对）
-  useEffect(() => {
-    if (conns.length === 0) return;
-    if (!srcConnId) {
-      const first = conns[0]!;
-      setSrcConnId(first.conn_id!);
-      if (!srcDb && first.database) setSrcDb(first.database);
-    }
-    if (!dstConnId) {
-      const preferred = conns.find((c) => c.conn_id !== (srcConnId || conns[0]!.conn_id)) ?? conns[0]!;
-      setDstConnId(preferred.conn_id!);
-      if (!dstDb && preferred.database) setDstDb(preferred.database);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conns]);
-
   const handleSwapEndpoints = () => {
-    setSrcConnId(dstConnId);
-    setDstConnId(srcConnId);
-    setSrcDb(dstDb);
-    setDstDb(srcDb);
-    setSrcSchema(dstSchema);
-    setDstSchema(srcSchema);
+    if (srcEp.kind === 'file') {
+      toast.warning('数据文件仅支持作为源端与目标库比对，不可互换到目标端');
+      return;
+    }
+    const prevSrc = srcEp;
+    setSrcEp(dstEp);
+    setDstEp(prevSrc);
+    setDataReport(null);
+    setSchemaReport(null);
     toast.info('已互换源端与目标端方向');
   };
 
-  const parsedTables = useMemo(
-    () =>
-      tablesFilter
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [tablesFilter],
-  );
-
-  // ---- 执行第 1 步：结构比对 ----
+  // ---- 第 1 步：结构比对 ----
   const handleRunSchemaCompare = async () => {
-    if (!srcConnId || !dstConnId) {
+    if (!srcEp.connId || !dstEp.connId) {
       toast.warning('请先选择源连接与目标连接');
       return;
     }
@@ -343,9 +536,9 @@ export function CompareWorkspace({ tab }: Props) {
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/schema', {
         body: {
-          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
-          tables: parsedTables.length > 0 ? parsedTables : undefined,
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
+          tables: effectiveTablesFilter.length > 0 ? effectiveTablesFilter : undefined,
           include_views: includeViews,
           include_routines: includeRoutines,
           include_drops: false,
@@ -391,15 +584,17 @@ export function CompareWorkspace({ tab }: Props) {
     return schemaReport.items.filter((i) => selectedSchemaIds[i.id] && i.statements.length > 0);
   }, [schemaReport, selectedSchemaIds]);
 
-  const allCheckedStatements = useMemo(
-    () => checkedSchemaItems.flatMap((i) => i.statements),
-    [checkedSchemaItems],
-  );
+  const allCheckedStatements = useMemo(() => checkedSchemaItems.flatMap((i) => i.statements), [checkedSchemaItems]);
+  const hasDestructiveChecked = useMemo(() => checkedSchemaItems.some((i) => i.risk === 'destructive'), [checkedSchemaItems]);
 
-  const hasDestructiveChecked = useMemo(
-    () => checkedSchemaItems.some((i) => i.risk === 'destructive'),
-    [checkedSchemaItems],
-  );
+  const openScriptInTargetEditor = (title: string, script: string) => {
+    const dstConn = dstEp.kind === 'database' ? conns.find((c) => c.conn_id === dstEp.connId) : undefined;
+    if (dstConn) {
+      openNewQueryTab(dstConn, dstEp.database || dstConn.database || '', dstEp.schema, script);
+    } else {
+      openTextOutputTab(title, script, 'sql');
+    }
+  };
 
   const handleSendSchemaSQLToEditor = () => {
     if (allCheckedStatements.length === 0) {
@@ -407,13 +602,8 @@ export function CompareWorkspace({ tab }: Props) {
       return;
     }
     const script = allCheckedStatements.map((s) => `${s};`).join('\n\n');
-    const dstConn = conns.find((c) => c.conn_id === dstConnId);
-    if (dstConn) {
-      openNewQueryTab(dstConn, dstDb || dstConn.database || '', dstSchema, script);
-      toast.success(`已发送 ${allCheckedStatements.length} 条同步 DDL 到目标库查询页签`);
-    } else {
-      openTextOutputTab('结构同步 DDL.sql', script, 'sql');
-    }
+    openScriptInTargetEditor('结构同步 DDL.sql', script);
+    toast.success(`已发送 ${allCheckedStatements.length} 条同步 DDL 到查询编辑器`);
   };
 
   const handleApplySchemaSync = async () => {
@@ -424,7 +614,7 @@ export function CompareWorkspace({ tab }: Props) {
     const ok = await confirmAction({
       title: hasDestructiveChecked ? '高危结构同步确认（含删除操作）' : '确认应用结构同步 DDL',
       message: `即将向目标库顺序执行 ${allCheckedStatements.length} 条 DDL 语句（涉及 ${checkedSchemaItems.length} 个对象）。${
-        hasDestructiveChecked ? '\n⚠ 警告：勾选列表包含 DROP TABLE / 删除列等不可逆破坏性操作，请确认已做好 .dbbak 备份！' : ''
+        hasDestructiveChecked ? '\n⚠ 警告：勾选列表包含 DROP TABLE / 删除列等不可逆操作，请确认已备份！' : ''
       }`,
       confirmText: hasDestructiveChecked ? '我已备份，确认执行' : '确认应用同步',
       danger: hasDestructiveChecked,
@@ -435,7 +625,7 @@ export function CompareWorkspace({ tab }: Props) {
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/schema/apply', {
         body: {
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
+          target: buildEndpointRef(dstEp),
           statements: allCheckedStatements,
           stop_on_error: true,
         },
@@ -445,37 +635,61 @@ export function CompareWorkspace({ tab }: Props) {
         return;
       }
       if (data.failed_count > 0) {
-        toast.warning(
-          `部分同步完成：成功 ${data.executed_count} 条，失败 ${data.failed_count} 条`,
-          data.errors[0],
-        );
+        toast.warning(`部分同步完成：成功 ${data.executed_count} 条，失败 ${data.failed_count} 条`, data.errors[0]);
       } else {
         toast.success(`结构同步成功：已执行 ${data.executed_count} 条 DDL（耗时 ${data.duration_ms}ms）`);
       }
       bumpCatalogRefresh();
-      // 自动重跑一次比对确认收敛状态
       await handleRunSchemaCompare();
     } finally {
       setApplyBusy(false);
     }
   };
 
-  // ---- 执行第 1 步：数据流式比对 ----
-  const handleRunDataCompare = async () => {
-    if (!srcConnId || !dstConnId) {
-      toast.warning('请先选择源连接与目标连接');
-      return;
+  // ---- 第 1 步：三源统一数据比对 ----
+  const validateBeforeDataCompare = (): boolean => {
+    if (srcEp.kind === 'database' && !srcEp.connId) {
+      toast.warning('请先选择源数据库连接');
+      return false;
     }
+    if (srcEp.kind === 'file') {
+      if (!srcEp.uploadId) {
+        toast.warning('请先上传或从项目 upload 目录选择源数据文件');
+        return false;
+      }
+      if (!srcEp.targetTable.trim()) {
+        toast.warning('请指定文件要比对的目标表名');
+        return false;
+      }
+    }
+    if (srcEp.kind === 'dbbak' && !srcEp.uploadId) {
+      toast.warning('请先上传或选择源 .dbbak 备份包');
+      return false;
+    }
+    if (dstEp.kind === 'database' && !dstEp.connId) {
+      toast.warning('请先选择目标数据库连接');
+      return false;
+    }
+    if (dstEp.kind === 'dbbak' && !dstEp.uploadId) {
+      toast.warning('请先上传或选择目标 .dbbak 备份包');
+      return false;
+    }
+    return true;
+  };
+
+  const handleRunDataCompare = async () => {
+    if (!validateBeforeDataCompare()) return;
     setDataBusy(true);
+    setLastRowApplyResult(null);
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/data', {
         body: {
-          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
-          tables: parsedTables.length > 0 ? parsedTables : undefined,
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
+          tables: effectiveTablesFilter.length > 0 ? effectiveTablesFilter : undefined,
           max_diff_rows: maxDiffRows,
           options: compareOpts,
-          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
         },
       });
@@ -502,36 +716,117 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  const currentDataTable: DataTableDiff | null = useMemo(() => {
-    if (!dataReport || !activeDataTable) return null;
-    return dataReport.tables.find((t) => t.table === activeDataTable) ?? null;
-  }, [dataReport, activeDataTable]);
-
-  const filteredDataRows = useMemo(() => {
-    if (!currentDataTable) return [];
-    if (rowFilter === 'all') return currentDataTable.diffs;
-    return currentDataTable.diffs.filter((d) => d.kind === rowFilter);
-  }, [currentDataTable, rowFilter]);
-
   const checkedDataTableNames = useMemo(
     () => Object.entries(selectedDataTables).filter(([, v]) => v).map(([k]) => k),
     [selectedDataTables],
   );
 
-  const handleExportDiffReview = async (format: 'xlsx' | 'csv') => {
-    if (!srcConnId || !dstConnId) {
-      toast.warning('请先选择源连接与目标连接');
+  // ---- 精确行预览（同步 DML + 自动逆向回滚 Undo SQL） ----
+  const handlePreviewCheckedRows = async (patches: DataTablePatch[]) => {
+    if (patches.length === 0) {
+      toast.warning('请先在差异网格中勾选至少一条变更记录');
       return;
     }
     setDataSyncBusy(true);
     try {
+      const { data, error } = await apiClient.POST('/api/v1/compare/data/preview-rows', {
+        body: {
+          target: buildEndpointRef(dstEp),
+          tables: patches,
+        },
+      });
+      if (error || !data) {
+        toast.error('生成精确同步 SQL 失败', extractApiError(error));
+        return;
+      }
+      const sections: string[] = [
+        `-- ============================================================\n-- DBStudio 可视化精确行同步 DML（+${data.insert_count} 新增 / ~${data.update_count} 变更 / -${data.delete_count} 删除）\n-- ============================================================`,
+        data.statements.map((s) => `${s};`).join('\n'),
+      ];
+      if (data.undo_statements.length > 0) {
+        sections.push(
+          `\n-- ============================================================\n-- 自动生成的逆向回滚脚本 (Undo SQL · 如需撤销上述操作可按序执行)\n-- ============================================================`,
+          data.undo_statements.map((s) => `-- ${s};`).join('\n'),
+        );
+      }
+      openScriptInTargetEditor('精确数据同步与回滚脚本.sql', sections.join('\n\n'));
+      toast.success(`已生成 ${data.statements.length} 条精确同步 DML 及 ${data.undo_statements.length} 条逆向回滚脚本`);
+    } finally {
+      setDataSyncBusy(false);
+    }
+  };
+
+  // ---- 精确行所见即所得执行 ----
+  const handleApplyCheckedRows = async (patches: DataTablePatch[]) => {
+    if (patches.length === 0) {
+      toast.warning('请先在差异网格中勾选至少一条变更记录');
+      return;
+    }
+    let ins = 0;
+    let upd = 0;
+    let del = 0;
+    for (const p of patches) {
+      for (const r of p.rows) {
+        if (r.kind === 'insert') ins++;
+        else if (r.kind === 'update') upd++;
+        else del++;
+      }
+    }
+    const ok = await confirmAction({
+      title: del > 0 ? '高危精确行同步确认（含 DELETE 删除）' : '确认执行已勾选的精确变更行',
+      message: `即将向目标库精确落库 ${ins + upd + del} 条记录（涉及 ${patches.length} 张表）：\n• +${ins} 条 INSERT 新增 · ~${upd} 条 UPDATE 变更 · -${del} 条 DELETE 删除${
+        backupBeforeSync ? '\n• 保险：执行前自动对涉及表做 .dbbak 备份' : ''
+      }${postSQL.trim() ? '\n• 后置钩子：执行结束后运行自定义后置 SQL' : ''}\n• 执行后自动提供逆向回滚 Undo SQL`,
+      confirmText: del > 0 ? '确认精确执行（含删除）' : '确认精确执行',
+      danger: del > 0,
+    });
+    if (!ok) return;
+
+    setDataSyncBusy(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/compare/data/apply-rows', {
+        body: {
+          target: buildEndpointRef(dstEp),
+          tables: patches,
+          backup_before_sync: backupBeforeSync,
+          disable_fk_checks: disableFKChecks,
+          post_sql: postSQL.trim() || undefined,
+        },
+      });
+      if (error || !data) {
+        toast.error('执行精确变更行失败', extractApiError(error));
+        return;
+      }
+      setLastRowApplyResult(data);
+      toast.success(
+        `精确执行完成（${data.duration_ms}ms）：+${data.applied_insert} 新增 · ~${data.applied_update} 变更 · -${data.applied_delete} 删除${
+          data.backup_artifact ? `（已自动备份 ${data.backup_artifact}）` : ''
+        }`,
+      );
+      // 自动重跑一次比对确认收敛状态
+      await handleRunDataCompare();
+    } finally {
+      setDataSyncBusy(false);
+    }
+  };
+
+  // ---- 全量差异复核表导出 ----
+  const handleExportDiffReview = async (format: 'xlsx' | 'csv') => {
+    if (!validateBeforeDataCompare()) return;
+    setDataSyncBusy(true);
+    try {
       const { data, error } = await apiClient.POST('/api/v1/compare/data/export-diff', {
         body: {
-          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
-          tables: checkedDataTableNames.length > 0 ? checkedDataTableNames : parsedTables.length > 0 ? parsedTables : undefined,
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
+          tables:
+            checkedDataTableNames.length > 0
+              ? checkedDataTableNames
+              : effectiveTablesFilter.length > 0
+                ? effectiveTablesFilter
+                : undefined,
           options: compareOpts,
-          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
           format,
         },
@@ -548,80 +843,70 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  const handlePreviewDataDML = async () => {
+  // ---- 流式整表预览与后台全量同步（自动叠加行级排除/覆写） ----
+  const handlePreviewStreamSQL = async (overrides: TableRowOverride[]) => {
     if (checkedDataTableNames.length === 0) {
       toast.warning('请先在左侧勾选至少一张要同步的表');
-      return;
-    }
-    const hasTableRuleAction = tableRules.some((r) => r.sync_mode && r.sync_mode !== 'skip');
-    if (!syncInsert && !syncUpdate && !syncDelete && !hasTableRuleAction) {
-      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）或配置逐表策略');
       return;
     }
     setDataSyncBusy(true);
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/data/preview-sql', {
         body: {
-          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
           tables: checkedDataTableNames,
           include_insert: syncInsert,
           include_update: syncUpdate,
           include_delete: syncDelete,
           max_preview_sql: 1500,
           options: compareOpts,
-          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
+          row_overrides: overrides.length > 0 ? overrides : undefined,
         },
       });
       if (error || !data) {
-        toast.error('生成数据同步脚本失败', extractApiError(error));
+        toast.error('生成流式同步脚本失败', extractApiError(error));
         return;
       }
       if (data.statements.length === 0) {
         toast.info('当前勾选范围下没有需要同步的数据行');
         return;
       }
-      const header = `-- 数据同步 DML 预览（共 ${data.total_count} 条${data.truncated ? `，当前仅展示前 ${data.statements.length} 条；大数据量请直接点击「启动后台流式同步」` : ''}）\n\n`;
-      const script = header + data.statements.map((s) => `${s};`).join('\n');
-      const dstConn = conns.find((c) => c.conn_id === dstConnId);
-      if (dstConn) {
-        openNewQueryTab(dstConn, dstDb || dstConn.database || '', dstSchema, script);
-      } else {
-        openTextOutputTab('数据同步 DML.sql', script, 'sql');
-      }
-      toast.success(`已生成 ${data.statements.length} 条同步 DML 到新查询页签`);
+      const header = `-- 数据流式同步 DML 预览（共 ${data.total_count} 条${data.truncated ? `，当前仅展示前 ${data.statements.length} 条` : ''}）\n\n`;
+      openScriptInTargetEditor('数据流式同步 DML.sql', header + data.statements.map((s) => `${s};`).join('\n'));
+      toast.success(`已生成 ${data.statements.length} 条流式同步 DML 到查询页签`);
     } finally {
       setDataSyncBusy(false);
     }
   };
 
-  const handleStartDataSyncJob = async () => {
+  const handleStartStreamSync = async (overrides: TableRowOverride[]) => {
     if (checkedDataTableNames.length === 0) {
       toast.warning('请先在左侧勾选至少一张要同步的表');
       return;
     }
-    const hasTableRuleAction = tableRules.some((r) => r.sync_mode && r.sync_mode !== 'skip');
-    if (!syncInsert && !syncUpdate && !syncDelete && !hasTableRuleAction) {
-      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）或配置逐表策略');
-      return;
-    }
-    const hasFullSyncRule = tableRules.some(
+    const hasFullSyncRule = effectiveTableRules.some(
       (r) => r.sync_mode === 'full_sync' && checkedDataTableNames.some((t) => t.toLowerCase() === r.table.toLowerCase()),
     );
-    const hasDangerDelete = syncDelete || hasFullSyncRule;
+    const hasIndividualDel = overrides.some((o) => (o.patched_rows ?? []).some((r) => r.kind === 'delete'));
+    const hasDangerDelete = syncDelete || hasFullSyncRule || hasIndividualDel;
+
     const ok = await confirmAction({
-      title: hasDangerDelete ? '高危数据同步确认（包含 DELETE 删除目标独有行）' : '确认启动后台流式增量同步',
-      message: `即将按外键拓扑顺序将源库数据增量同步至目标库（共 ${checkedDataTableNames.length} 张表）：\n• 全局动作：${[
+      title: hasDangerDelete ? '高危全量流式同步确认（包含 DELETE）' : '确认启动后台全量流式增量同步',
+      message: `即将按外键拓扑顺序流式同步至目标库（共 ${checkedDataTableNames.length} 张表）：\n• 全局动作：${[
         syncInsert && 'INSERT 新增',
         syncUpdate && 'UPDATE 变更',
-        syncDelete ? 'DELETE 删除目标多余行' : '目标独有行默认保留不删除',
+        syncDelete ? 'DELETE 删除目标多余行' : '目标独有行默认保留',
       ]
         .filter(Boolean)
-        .join(' + ')}\n• 逐表覆盖：${tableRules.length} 张 · 列变换：${transforms.length} 条${
-        backupBeforeSync ? '\n• 保护措施：同步前自动 .dbbak 备份目标涉及表' : ''
-      }${postSQL.trim() ? '\n• 后置钩子：同步结束后执行自定义后置 SQL' : ''}`,
-      confirmText: '启动后台同步任务',
+        .join(' + ')}\n• 逐表覆盖：${effectiveTableRules.length} 张 · 列变换：${transforms.length} 条${
+        overrides.length > 0 ? `\n• 已叠加预览网格中的 ${overrides.length} 张表行级排除/改值覆写` : ''
+      }${backupBeforeSync ? '\n• 保护措施：同步前自动 .dbbak 备份目标涉及表' : ''}${
+        postSQL.trim() ? '\n• 后置钩子：同步结束后执行自定义后置 SQL' : ''
+      }`,
+      confirmText: '启动后台流式同步',
       danger: hasDangerDelete,
     });
     if (!ok) return;
@@ -630,15 +915,16 @@ export function CompareWorkspace({ tab }: Props) {
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/data/apply', {
         body: {
-          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
-          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
           tables: checkedDataTableNames,
           include_insert: syncInsert,
           include_update: syncUpdate,
           include_delete: syncDelete,
           options: compareOpts,
-          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
+          row_overrides: overrides.length > 0 ? overrides : undefined,
           backup_before_sync: backupBeforeSync,
           disable_fk_checks: disableFKChecks,
           post_sql: postSQL.trim() || undefined,
@@ -658,7 +944,7 @@ export function CompareWorkspace({ tab }: Props) {
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-xs">
-      {/* 顶部模式切换 + 源/目标双端配置条 */}
+      {/* 顶部模式切换 + 源/目标三源统一配置条 */}
       <div className="shrink-0 p-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -685,7 +971,7 @@ export function CompareWorkspace({ tab }: Props) {
                 }`}
               >
                 <Table2 className="w-3.5 h-3.5 text-[var(--accent-success)]" />
-                数据比对
+                数据比对与裁决
               </button>
             </div>
 
@@ -718,7 +1004,7 @@ export function CompareWorkspace({ tab }: Props) {
               </div>
             ) : (
               <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                单表差异预览上限
+                单表预览上限
                 <input
                   type="number"
                   min={50}
@@ -734,17 +1020,20 @@ export function CompareWorkspace({ tab }: Props) {
           </div>
 
           <div className="flex items-center gap-2">
-            <ComboInput
-              value={tablesFilter}
-              onChange={setTablesFilter}
-              options={srcBrowse.tables
-                .filter((t) => t.kind === 'table')
-                .map((t) => ({ value: t.name, sublabel: t.comment || undefined }))}
-              loading={srcBrowse.isFetching}
-              placeholder="指定表名（下拉或逗号分隔，留空全库）"
-              className="w-64"
-              inputClassName="py-1 text-[11px]"
-            />
+            {/* 多表可视化选择按钮（文件源时由目标表下拉决定，不重复显示） */}
+            {srcEp.kind !== 'file' && (
+              <button
+                type="button"
+                onClick={() => setTablePickerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+                title="点击勾选要参与比对的一张或多张表"
+              >
+                <ListChecks className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                {allTablesMode || pickedTables.length === 0
+                  ? `全库表 (${availablePickerTables.length})`
+                  : `已选 ${pickedTables.length} 张表`}
+              </button>
+            )}
             <button
               type="button"
               disabled={schemaBusy || dataBusy}
@@ -761,117 +1050,66 @@ export function CompareWorkspace({ tab }: Props) {
           </div>
         </div>
 
-        {/* 源端 <-> 目标端连接选择条 */}
-        <div className="grid grid-cols-[1fr_auto_1fr] gap-2 items-center">
-          <div className="flex items-center gap-1.5 p-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/18 text-[var(--accent-primary)] font-semibold text-[10px] shrink-0">
-              源 Source
-            </span>
-            <select
-              aria-label="源连接"
-              value={srcConnId}
-              onChange={(e) => {
-                setSrcConnId(e.target.value);
-                setSrcDb('');
-                setSrcSchema('');
-              }}
-              className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
-            >
-              {conns.map((c) => (
-                <option key={c.conn_id} value={c.conn_id}>
-                  {c.name} ({c.driver})
-                </option>
-              ))}
-            </select>
-            <ComboInput
-              value={srcDb}
-              onChange={(v) => {
-                setSrcDb(v);
-                setSrcSchema('');
-              }}
-              options={srcBrowse.databases.map((d) => ({ value: d.name }))}
-              loading={srcBrowse.isFetching}
-              placeholder="源库名"
-              className="w-36"
-              inputClassName="py-1"
-            />
-            <ComboInput
-              value={srcSchema}
-              onChange={setSrcSchema}
-              options={srcBrowse.schemas.map((s) => ({ value: s.name }))}
-              disabled={!srcBrowse.supportsSchema && srcBrowse.schemas.length === 0}
-              loading={srcBrowse.isFetching}
-              placeholder="模式"
-              className="w-24"
-              inputClassName="py-1"
-            />
-          </div>
+        {/* 源端 <-> 目标端三源统一选择面板 */}
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] gap-2 items-start">
+          <SourceEndpointPanel
+            role="source"
+            allowFile={mode === 'data'}
+            allowDbbak={mode === 'data'}
+            state={srcEp}
+            onChange={updateSrcEp}
+            conns={conns}
+            dbOptions={srcBrowse.databases.map((d) => ({ value: d.name }))}
+            schemaOptions={srcBrowse.schemas.map((s) => ({ value: s.name }))}
+            supportsSchema={srcBrowse.supportsSchema}
+            browsing={srcBrowse.isFetching}
+            targetTableOptions={
+              dstEp.kind === 'dbbak' && dstEp.bakInspect
+                ? dstEp.bakInspect.tables.map((t) => ({ value: t.name, sublabel: `${t.row_count} 行` }))
+                : dstBrowse.tables
+                    .filter((t) => t.kind === 'table')
+                    .map((t) => ({ value: t.name, sublabel: t.comment || undefined }))
+            }
+            targetConnContext={
+              dstEp.kind === 'database'
+                ? { connId: dstEp.connId, database: dstEp.database, schema: dstEp.schema }
+                : undefined
+            }
+          />
 
           <button
             type="button"
             onClick={handleSwapEndpoints}
-            className="p-1.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="p-1.5 mt-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer justify-self-center"
             title="一键互换源端与目标端（双向比对）"
           >
             <ArrowLeftRight className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-1.5 p-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-success)]/18 text-[var(--accent-success)] font-semibold text-[10px] shrink-0">
-              目标 Target
-            </span>
-            <select
-              aria-label="目标连接"
-              value={dstConnId}
-              onChange={(e) => {
-                setDstConnId(e.target.value);
-                setDstDb('');
-                setDstSchema('');
-              }}
-              className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
-            >
-              {conns.map((c) => (
-                <option key={c.conn_id} value={c.conn_id}>
-                  {c.name} ({c.driver})
-                </option>
-              ))}
-            </select>
-            <ComboInput
-              value={dstDb}
-              onChange={(v) => {
-                setDstDb(v);
-                setDstSchema('');
-              }}
-              options={dstBrowse.databases.map((d) => ({ value: d.name }))}
-              loading={dstBrowse.isFetching}
-              placeholder="目标库名"
-              className="w-36"
-              inputClassName="py-1"
-            />
-            <ComboInput
-              value={dstSchema}
-              onChange={setDstSchema}
-              options={dstBrowse.schemas.map((s) => ({ value: s.name }))}
-              disabled={!dstBrowse.supportsSchema && dstBrowse.schemas.length === 0}
-              loading={dstBrowse.isFetching}
-              placeholder="模式"
-              className="w-24"
-              inputClassName="py-1"
-            />
-          </div>
+          <SourceEndpointPanel
+            role="target"
+            allowFile={false}
+            allowDbbak={mode === 'data'}
+            state={dstEp}
+            onChange={updateDstEp}
+            conns={conns}
+            dbOptions={dstBrowse.databases.map((d) => ({ value: d.name }))}
+            schemaOptions={dstBrowse.schemas.map((s) => ({ value: s.name }))}
+            supportsSchema={dstBrowse.supportsSchema}
+            browsing={dstBrowse.isFetching}
+          />
         </div>
 
-        {/* 生产增量迁移与并行割接工具条（数据比对模式专属） */}
+        {/* 数据比对模式工具条：方案预设 + 异构语义开关 + 高级策略 */}
         {mode === 'data' && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/70 text-[11px]">
-            {/* 左侧：可复用增量迁移方案预设 */}
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[var(--text-muted)]">迁移方案:</span>
+              <span className="text-[var(--text-muted)]">方案:</span>
               <select
                 aria-label="选择已保存增量迁移方案"
                 value={activeProfileId}
                 onChange={(e) => handleLoadProfile(e.target.value)}
-                className="max-w-[170px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                className="max-w-[165px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
               >
                 <option value="">-- 未选方案 --</option>
                 {syncProfiles.map((p) => (
@@ -882,11 +1120,29 @@ export function CompareWorkspace({ tab }: Props) {
               </select>
               <button
                 type="button"
-                onClick={() => void handleSaveProfile(false)}
+                onClick={() => openSaveProfileModal(false)}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="保存或更新当前增量迁移方案到加密配置库"
+                title="保存或更新当前迁移方案到加密配置库"
               >
                 <Save className="w-3 h-3 text-[var(--accent-primary)]" /> 保存
+              </button>
+              {activeProfileId && (
+                <button
+                  type="button"
+                  onClick={() => openSaveProfileModal(true)}
+                  className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="另存为新方案"
+                >
+                  另存
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCopyCLICommand()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="复制 `dbstudio sync` 命令行与 Crontab 定时增量触发命令"
+              >
+                <Terminal className="w-3 h-3 text-emerald-400" /> CLI
               </button>
               <button
                 type="button"
@@ -900,7 +1156,7 @@ export function CompareWorkspace({ tab }: Props) {
                 type="button"
                 onClick={() => profileFileInputRef.current?.click()}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="从 JSON 文件导入增量迁移方案"
+                title="从 JSON 文件导入迁移方案"
               >
                 <FolderUp className="w-3 h-3" /> 导入
               </button>
@@ -910,7 +1166,8 @@ export function CompareWorkspace({ tab }: Props) {
                 accept=".json"
                 className="hidden"
                 onChange={(e) => {
-                  void handleImportProfileJSON(e.target.files?.[0] ?? null);
+                  const f = e.target.files?.[0] ?? null;
+                  void handleImportProfileJSON(f);
                   e.target.value = '';
                 }}
               />
@@ -919,79 +1176,65 @@ export function CompareWorkspace({ tab }: Props) {
                   type="button"
                   onClick={() => void handleDeleteProfile()}
                   className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
-                  title="删除当前方案"
+                  title="删除当前选中的迁移方案"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
               )}
             </div>
 
-            {/* 右侧：异构语义宽松比对开关 + 逐表策略抽屉入口 */}
             <div className="flex flex-wrap items-center gap-2.5 text-[var(--text-secondary)]">
-              <label className="inline-flex items-center gap-1 cursor-pointer" title="将 MSSQL datetimeoffset(7)+08:00 与 PG/Kingbase timestamptz(6) UTC 解析为同一时间瞬间">
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="将 MSSQL datetimeoffset(7) / PG timestamptz(6) 解析为 UTC 瞬间并按精度截断比对"
+              >
                 <input
                   type="checkbox"
-                  checked={compareOpts.temporal_semantic_equal !== false}
-                  onChange={(e) =>
-                    setCompareOpts((prev) => ({ ...prev, temporal_semantic_equal: e.target.checked }))
-                  }
+                  checked={compareOpts.temporal_semantic_equal ?? true}
+                  onChange={(e) => setCompareOpts({ ...compareOpts, temporal_semantic_equal: e.target.checked })}
                 />
-                <span>时间语义等价</span>
+                时间语义等价
               </label>
-              {compareOpts.temporal_semantic_equal !== false && (
-                <select
-                  aria-label="时间比对精度"
-                  value={compareOpts.temporal_precision || 'microsecond'}
-                  onChange={(e) =>
-                    setCompareOpts((prev) => ({
-                      ...prev,
-                      temporal_precision: e.target.value as CompareOptions['temporal_precision'],
-                    }))
-                  }
-                  className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
-                >
-                  <option value="microsecond">微秒(6位)</option>
-                  <option value="millisecond">毫秒(3位)</option>
-                  <option value="second">秒级</option>
-                  <option value="exact">纳秒精确</option>
-                </select>
-              )}
-              <label className="inline-flex items-center gap-1 cursor-pointer" title="Kingbase Oracle 模式 / Oracle / DM8 空串与 NULL 视为相同">
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="将空串 '' 与 NULL 视为相等（兼容 Kingbase Oracle 模式 / Oracle / DM8）"
+              >
                 <input
                   type="checkbox"
                   checked={Boolean(compareOpts.treat_empty_as_null)}
-                  onChange={(e) =>
-                    setCompareOpts((prev) => ({ ...prev, treat_empty_as_null: e.target.checked }))
-                  }
+                  onChange={(e) => setCompareOpts({ ...compareOpts, treat_empty_as_null: e.target.checked })}
                 />
-                <span>空串=NULL</span>
+                空串=NULL
               </label>
               <label className="inline-flex items-center gap-1 cursor-pointer" title="忽略 Windows CRLF 与 Linux LF 换行符差异">
                 <input
                   type="checkbox"
                   checked={Boolean(compareOpts.normalize_line_endings)}
-                  onChange={(e) =>
-                    setCompareOpts((prev) => ({ ...prev, normalize_line_endings: e.target.checked }))
-                  }
+                  onChange={(e) => setCompareOpts({ ...compareOpts, normalize_line_endings: e.target.checked })}
                 />
-                <span>忽略换行符</span>
+                忽略换行符
               </label>
+
               <button
                 type="button"
-                onClick={() => setConfigOpen(true)}
+                onClick={() => {
+                  setConfigFocusTable(undefined);
+                  setConfigOpen(true);
+                }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border cursor-pointer ${
-                  tableRules.length > 0 || transforms.length > 0 || backupBeforeSync || postSQL.trim()
-                    ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)] font-medium'
+                  effectiveTableRules.length > 0 || transforms.length > 0 || postSQL.trim()
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] font-medium'
                     : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
                 }`}
               >
                 <SlidersHorizontal className="w-3 h-3" />
-                逐表策略 / 列变换 / 割接保护
-                {(tableRules.length > 0 || transforms.length > 0 || backupBeforeSync) && (
-                  <span className="text-[10px] font-mono-code">
-                    ({tableRules.length}表·{transforms.length}变换{backupBeforeSync ? '·备份' : ''})
+                高级策略
+                {(effectiveTableRules.length > 0 || transforms.length > 0) && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono-code">
+                    ({effectiveTableRules.length}表/{transforms.length}变换)
                   </span>
                 )}
+                {transforms.length > 0 && <Sparkles className="w-3 h-3 text-amber-400" />}
               </button>
             </div>
           </div>
@@ -1006,30 +1249,29 @@ export function CompareWorkspace({ tab }: Props) {
               <GitCompareArrows className="w-10 h-10 opacity-40" />
               <div className="text-sm font-medium text-[var(--text-secondary)]">选择源库与目标库后，点击「开始结构比对」</div>
               <div className="text-xs max-w-md text-center">
-                两步制安全工作流：第 1 步只读拉取双端目录并自动完成异构方言映射与风险分级；第 2 步审核勾选同步 DDL 后一键应用。
+                支持同构及异构库（MySQL ↔ PG / KingbaseES / MSSQL / DM8 / Oracle / SQLite）表结构、索引、外键、视图与程序体两步制安全同步。
               </div>
             </div>
           ) : (
             <>
-              {/* 结构汇总 + 筛选栏 */}
               <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-[11px]">
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-3">
                   <span className="font-medium">
                     {schemaReport.source_dialect} → {schemaReport.target_dialect}
+                    {schemaReport.heterogeneous && (
+                      <span className="ml-1.5 px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px]">
+                        异构映射
+                      </span>
+                    )}
                   </span>
-                  {schemaReport.heterogeneous && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-purple-500/18 text-purple-300">
-                      <Sparkles className="w-3 h-3" /> 异构映射
-                    </span>
-                  )}
                   <span className="text-emerald-400">新建 {schemaReport.summary.create}</span>
                   <span className="text-amber-400">修改 {schemaReport.summary.alter}</span>
-                  <span className="text-red-400">删除 {schemaReport.summary.drop}</span>
-                  <span className="text-[var(--text-muted)]">一致 {schemaReport.summary.identical}</span>
-                  <span className="text-[var(--text-muted)]">· {schemaReport.duration_ms}ms</span>
+                  <span className="text-red-400">删表 {schemaReport.summary.drop}</span>
+                  <span className="text-[var(--text-muted)]">
+                    一致 {schemaReport.summary.identical} · {schemaReport.duration_ms}ms
+                  </span>
                 </div>
-
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   {(
                     [
                       ['diff', '仅差异'],
@@ -1052,45 +1294,18 @@ export function CompareWorkspace({ tab }: Props) {
                       {label}
                     </button>
                   ))}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next: Record<string, boolean> = {};
-                      for (const it of schemaReport.items) {
-                        if (it.action !== 'identical' && it.risk !== 'destructive' && it.statements.length > 0) {
-                          next[it.id] = true;
-                        }
-                      }
-                      setSelectedSchemaIds(next);
-                    }}
-                    className="ml-2 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    全选安全项
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSchemaIds({})}
-                    className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    清空
-                  </button>
                 </div>
               </div>
 
-              {/* 左右分栏：对象勾选列表 + 详细变更与 DDL 预览 */}
               <div className="flex-1 min-h-0 flex overflow-hidden">
-                <div className="w-[340px] shrink-0 border-r border-[var(--border-subtle)] overflow-y-auto p-1.5 space-y-1 bg-[var(--bg-surface)]">
+                <div className="w-[300px] shrink-0 border-r border-[var(--border-subtle)] overflow-y-auto p-1.5 space-y-1 bg-[var(--bg-surface)]">
                   {filteredSchemaItems.length === 0 ? (
-                    <div className="py-10 text-center text-[var(--text-muted)]">
-                      <CheckCircle2 className="w-6 h-6 mx-auto mb-1 text-[var(--accent-success)]" />
-                      当前筛选条件下无结构差异
-                    </div>
+                    <div className="py-10 text-center text-[var(--text-muted)]">当前筛选下无对象</div>
                   ) : (
                     filteredSchemaItems.map((item) => {
                       const active = item.id === activeSchemaId;
                       const checked = Boolean(selectedSchemaIds[item.id]);
-                      const canSelect = item.action !== 'identical' && item.statements.length > 0;
+                      const canSelect = item.statements.length > 0;
                       return (
                         <div
                           key={item.id}
@@ -1200,7 +1415,6 @@ export function CompareWorkspace({ tab }: Props) {
                 </div>
               </div>
 
-              {/* 结构同步底部执行栏 */}
               <div className="shrink-0 flex items-center justify-between px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
                   <span>
@@ -1243,325 +1457,88 @@ export function CompareWorkspace({ tab }: Props) {
         </div>
       )}
 
-      {/* ================== 模式二：数据流式归并比对主体 ================== */}
+      {/* ================== 模式二：三源统一数据比对与可视化裁决主体 ================== */}
       {mode === 'data' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {lastRowApplyResult && lastRowApplyResult.undo_statements.length > 0 && (
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-emerald-500/12 border-b border-emerald-500/30 text-[11px]">
+              <span className="text-emerald-300">
+                上次精确执行已完成（+{lastRowApplyResult.applied_insert} / ~{lastRowApplyResult.applied_update} / -
+                {lastRowApplyResult.applied_delete}），已生成 {lastRowApplyResult.undo_statements.length} 条逆向回滚脚本。
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const script =
+                      `-- 自动生成的逆向回滚脚本 (Undo SQL)\n\n` +
+                      lastRowApplyResult.undo_statements.map((s) => `${s};`).join('\n');
+                    openScriptInTargetEditor('精确同步逆向回滚.sql', script);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <FileCode2 className="w-3 h-3" /> 在编辑器打开回滚 SQL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastRowApplyResult(null)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          )}
+
           {!dataReport ? (
             <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6">
               <Database className="w-10 h-10 opacity-40" />
-              <div className="text-sm font-medium text-[var(--text-secondary)]">选择源库与目标库后，点击「开始数据比对」</div>
-              <div className="text-xs max-w-md text-center">
-                采用主键有序流式二路归并引擎（O(1) 窗口内存），支持单元格级差异红绿高亮、外键拓扑序 DML 预览与 Job Center 后台流式同步。
+              <div className="text-sm font-medium text-[var(--text-secondary)]">
+                支持「异构数据库 / CSV·XLSX·JSON 文件 / .dbbak 备份包」统一可视化比对
+              </div>
+              <div className="text-xs max-w-lg text-center leading-relaxed">
+                先配置条件筛选并点击「开始数据比对」，即可在差异网格中逐行勾选 INSERT / UPDATE / DELETE、点击任意单元格进行字段级三向裁决或手工改值，最后所见即所得精准落库（并自动生成逆向回滚脚本）。
               </div>
             </div>
           ) : (
-            <>
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-[11px]">
-                <div className="flex items-center gap-3">
-                  <span className="font-medium">
-                    {dataReport.source_dialect} → {dataReport.target_dialect}
-                  </span>
-                  <span className="text-emerald-400 font-mono-code">+{dataReport.total_insert} 新增</span>
-                  <span className="text-amber-400 font-mono-code">~{dataReport.total_update} 变更</span>
-                  <span className="text-sky-400 font-mono-code">
-                    {dataReport.total_delete} 目标独有({syncDelete ? '将删除' : '默认保留'})
-                  </span>
-                  <span className="text-[var(--text-muted)]">· {dataReport.duration_ms}ms</span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  {(
-                    [
-                      ['all', '全部差异'],
-                      ['insert', '仅新增'],
-                      ['update', '仅变更'],
-                      ['delete', '仅目标独有(默认保留)'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setRowFilter(id)}
-                      className={`px-2 py-0.5 rounded cursor-pointer ${
-                        rowFilter === id
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-0 flex overflow-hidden">
-                {/* 左侧表汇总勾选栏 */}
-                <div className="w-[310px] shrink-0 border-r border-[var(--border-subtle)] overflow-y-auto p-1.5 space-y-1 bg-[var(--bg-surface)]">
-                  {dataReport.tables.length === 0 ? (
-                    <div className="py-10 text-center text-[var(--text-muted)]">未发现双端同名公共表</div>
-                  ) : (
-                    dataReport.tables.map((tb) => {
-                      const active = tb.table === activeDataTable;
-                      const skipped = Boolean(tb.skipped_reason);
-                      const hasDiff = tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0;
-                      return (
-                        <div
-                          key={tb.table}
-                          onClick={() => setActiveDataTable(tb.table)}
-                          className={`flex items-start gap-2 px-2 py-1.5 rounded-md cursor-pointer border ${
-                            active
-                              ? 'bg-[var(--bg-active)] border-[var(--accent-primary)]/60'
-                              : 'border-transparent hover:bg-[var(--bg-hover)]'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            className="mt-0.5"
-                            disabled={skipped || !hasDiff}
-                            checked={Boolean(selectedDataTables[tb.table])}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              setSelectedDataTables((prev) => ({ ...prev, [tb.table]: e.target.checked }))
-                            }
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono-code font-medium truncate">{tb.table}</span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {tb.sync_mode && (
-                                  <span className="px-1 rounded text-[9px] bg-[var(--bg-elevated)] text-[var(--accent-primary)] border border-[var(--border-subtle)]">
-                                    {tb.sync_mode}
-                                  </span>
-                                )}
-                                {!skipped && !hasDiff && (
-                                  <span className="text-[10px] text-[var(--accent-success)]">一致</span>
-                                )}
-                              </div>
-                            </div>
-                            {skipped ? (
-                              <div className="text-[10px] text-[var(--accent-warning)]">{tb.skipped_reason}</div>
-                            ) : (
-                              <div className="flex items-center gap-2 font-mono-code text-[10px]">
-                                <span className="text-emerald-400">+{tb.insert_count}</span>
-                                <span className="text-amber-400">~{tb.update_count}</span>
-                                <span className="text-sky-400" title="仅目标库存在的并行期新数据（默认保留不删除）">
-                                  保留{tb.delete_count}
-                                </span>
-                                <span className="text-[var(--text-muted)]">={tb.identical_rows}</span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* 右侧单元格级红绿差异网格 */}
-                <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-                  {!currentDataTable ? (
-                    <div className="flex-1 flex items-center justify-center text-[var(--text-muted)]">
-                      选择左侧表查看逐行与逐字段差异明细
-                    </div>
-                  ) : currentDataTable.skipped_reason ? (
-                    <div className="p-6 text-center text-[var(--accent-warning)] space-y-2">
-                      <AlertTriangle className="w-7 h-7 mx-auto" />
-                      <div className="font-medium">表 {currentDataTable.table} 已跳过数据比对</div>
-                      <div className="text-[11px]">{currentDataTable.skipped_reason}</div>
-                    </div>
-                  ) : filteredDataRows.length === 0 ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-1">
-                      <CheckCircle2 className="w-7 h-7 text-[var(--accent-success)]" />
-                      <div>表 {currentDataTable.table} 在当前筛选下无差异行（一致 {currentDataTable.identical_rows} 行）</div>
-                    </div>
-                  ) : (
-                    <div className="flex-1 overflow-auto">
-                      {currentDataTable.truncated && (
-                        <div className="px-3 py-1 bg-amber-500/12 border-b border-amber-500/30 text-[11px] text-[var(--accent-warning)]">
-                          差异行超过预览上限 {maxDiffRows} 行，仅展示前 {currentDataTable.diffs.length} 行；点击下方「启动后台流式同步」将全量完整同步无截断。
-                        </div>
-                      )}
-                      <table className="w-full border-collapse text-[11px] font-mono-code">
-                        <thead className="sticky top-0 z-10 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
-                          <tr>
-                            <th className="px-2 py-1.5 text-left w-16 border-r border-[var(--border-subtle)]">类型</th>
-                            {currentDataTable.common_columns.map((col) => {
-                              const isPK = currentDataTable.primary_key.some(
-                                (pk) => pk.toLowerCase() === col.toLowerCase(),
-                              );
-                              return (
-                                <th
-                                  key={col}
-                                  className="px-2 py-1.5 text-left border-r border-[var(--border-subtle)] whitespace-nowrap"
-                                >
-                                  {isPK ? `🔑 ${col}` : col}
-                                </th>
-                              );
-                            })}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredDataRows.map((row: DataRowDiff, rIdx: number) => {
-                            const changedSet = new Set(row.changed_columns);
-                            const rowBg =
-                              row.kind === 'insert'
-                                ? 'bg-emerald-500/8'
-                                : row.kind === 'delete'
-                                  ? 'bg-red-500/8'
-                                  : 'bg-amber-500/6';
-                            return (
-                              <tr
-                                key={rIdx}
-                                className={`border-b border-[var(--border-subtle)]/70 ${rowBg}`}
-                                title={row.preview_sql || ''}
-                              >
-                                <td className="px-2 py-1 border-r border-[var(--border-subtle)] font-sans">
-                                  <span
-                                    className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
-                                      row.kind === 'insert'
-                                        ? 'bg-emerald-500/20 text-emerald-400'
-                                        : row.kind === 'delete'
-                                          ? syncDelete
-                                            ? 'bg-red-500/20 text-red-400'
-                                            : 'bg-sky-500/20 text-sky-400'
-                                          : 'bg-amber-500/20 text-amber-400'
-                                    }`}
-                                  >
-                                    {row.kind === 'insert'
-                                      ? '+新增'
-                                      : row.kind === 'delete'
-                                        ? syncDelete
-                                          ? '-待删'
-                                          : '目标保留'
-                                        : '~变更'}
-                                  </span>
-                                </td>
-                                {currentDataTable.common_columns.map((col, cIdx) => {
-                                  const sVal = row.source_row ? formatCellText(row.source_row[cIdx]) : '';
-                                  const dVal = row.target_row ? formatCellText(row.target_row[cIdx]) : '';
-                                  if (row.kind === 'insert') {
-                                    return (
-                                      <td
-                                        key={col}
-                                        className="px-2 py-1 border-r border-[var(--border-subtle)] text-emerald-300 max-w-[260px] truncate"
-                                      >
-                                        {sVal}
-                                      </td>
-                                    );
-                                  }
-                                  if (row.kind === 'delete') {
-                                    return (
-                                      <td
-                                        key={col}
-                                        className="px-2 py-1 border-r border-[var(--border-subtle)] text-red-300 line-through max-w-[260px] truncate"
-                                      >
-                                        {dVal}
-                                      </td>
-                                    );
-                                  }
-                                  const isChanged = changedSet.has(col);
-                                  return (
-                                    <td
-                                      key={col}
-                                      className={`px-2 py-1 border-r border-[var(--border-subtle)] max-w-[300px] truncate ${
-                                        isChanged
-                                          ? 'bg-amber-500/22 text-[var(--text-primary)] font-semibold'
-                                          : 'text-[var(--text-muted)]'
-                                      }`}
-                                    >
-                                      {isChanged ? (
-                                        <span>
-                                          <span className="text-red-300 line-through mr-1">{dVal}</span>
-                                          <span className="text-[var(--text-muted)] mr-1">→</span>
-                                          <span className="text-emerald-300">{sVal}</span>
-                                        </span>
-                                      ) : (
-                                        sVal
-                                      )}
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 数据同步底部执行栏 */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                <div className="flex items-center gap-3 text-[11px]">
-                  <span className="text-[var(--text-secondary)]">
-                    已选 <strong>{checkedDataTableNames.length}</strong> 张表
-                  </span>
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-emerald-400">
-                    <input type="checkbox" checked={syncInsert} onChange={(e) => setSyncInsert(e.target.checked)} />
-                    同步新增 (INSERT)
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-amber-400">
-                    <input type="checkbox" checked={syncUpdate} onChange={(e) => setSyncUpdate(e.target.checked)} />
-                    同步变更 (UPDATE)
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-red-400" title="默认不勾选以保护目标库并行期新增数据">
-                    <input type="checkbox" checked={syncDelete} onChange={(e) => setSyncDelete(e.target.checked)} />
-                    删除目标独有行 (高危)
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={backupBeforeSync}
-                      onChange={(e) => setBackupBeforeSync(e.target.checked)}
-                    />
-                    <Archive className="w-3 h-3 text-[var(--accent-primary)]" />
-                    同步前自动备份 (.dbbak)
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={dataSyncBusy}
-                    onClick={() => void handleExportDiffReview('xlsx')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-                    title="导出全量差异与冲突明细 Excel 复核表供割接前人工审查"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" />
-                    导出差异复核 (XLSX)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={checkedDataTableNames.length === 0 || dataSyncBusy}
-                    onClick={() => void handlePreviewDataDML()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                    预览同步 DML
-                  </button>
-                  <button
-                    type="button"
-                    disabled={checkedDataTableNames.length === 0 || dataSyncBusy}
-                    onClick={() => void handleStartDataSyncJob()}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded text-white font-medium cursor-pointer disabled:opacity-40 ${
-                      syncDelete ? 'bg-[var(--accent-danger)] hover:opacity-90' : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)]'
-                    }`}
-                  >
-                    {dataSyncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                    启动后台流式同步
-                  </button>
-                </div>
-              </div>
-            </>
+            <DataDiffReviewGrid
+              report={dataReport}
+              maxDiffRows={maxDiffRows}
+              selectedDataTables={selectedDataTables}
+              onSelectedDataTablesChange={setSelectedDataTables}
+              activeDataTable={activeDataTable}
+              onActiveDataTableChange={setActiveDataTable}
+              rowFilter={rowFilter}
+              onRowFilterChange={setRowFilter}
+              syncInsert={syncInsert}
+              onSyncInsertChange={setSyncInsert}
+              syncUpdate={syncUpdate}
+              onSyncUpdateChange={setSyncUpdate}
+              syncDelete={syncDelete}
+              onSyncDeleteChange={setSyncDelete}
+              backupBeforeSync={backupBeforeSync}
+              onBackupBeforeSyncChange={setBackupBeforeSync}
+              busy={dataSyncBusy}
+              onConfigureTableRule={(tableName) => {
+                setConfigFocusTable(tableName);
+                setConfigOpen(true);
+              }}
+              onExportDiffReview={(fmt) => void handleExportDiffReview(fmt)}
+              onPreviewCheckedRows={(patches) => void handlePreviewCheckedRows(patches)}
+              onApplyCheckedRows={(patches) => void handleApplyCheckedRows(patches)}
+              onPreviewStreamSQL={(ov) => void handlePreviewStreamSQL(ov)}
+              onStartStreamSync={(ov) => void handleStartStreamSync(ov)}
+            />
           )}
         </div>
       )}
 
+      {/* 高级策略抽屉 */}
       <SyncConfigDrawer
         open={configOpen}
         onOpenChange={setConfigOpen}
-        availableTables={srcBrowse.tables.filter((t) => t.kind === 'table').map((t) => t.name)}
+        availableTables={availablePickerTables.map((t) => t.name)}
+        focusTable={configFocusTable}
         options={compareOpts}
         onOptionsChange={setCompareOpts}
         tableRules={tableRules}
@@ -1575,6 +1552,80 @@ export function CompareWorkspace({ tab }: Props) {
         postSQL={postSQL}
         onPostSQLChange={setPostSQL}
       />
+
+      {/* 多选表弹窗（替代逗号手敲） */}
+      <Modal
+        open={tablePickerOpen}
+        onOpenChange={setTablePickerOpen}
+        title="选择参与比对的数据表"
+        description="默认比对全部公共表；也可按关键词搜索并精确勾选指定表"
+        widthClass="max-w-2xl"
+      >
+        <div className="space-y-3">
+          <TableMultiPicker
+            tables={availablePickerTables}
+            selected={pickedTables}
+            onChange={setPickedTables}
+            allMode={allTablesMode}
+            onAllModeChange={setAllTablesMode}
+            loading={srcBrowse.isFetching}
+            onRefresh={srcEp.kind === 'database' ? () => void srcBrowse.refetch() : undefined}
+            allLabel="全量公共表"
+            partialLabel="仅勾选指定表"
+            maxHeightClass="max-h-72"
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setTablePickerOpen(false)}
+              className="px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-medium cursor-pointer"
+            >
+              确认表范围
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 保存/另存迁移方案弹窗（彻底移除 window.prompt） */}
+      <Modal
+        open={saveModalOpen}
+        onOpenChange={setSaveModalOpen}
+        title={saveAsNew ? '另存为新迁移方案' : activeProfileId ? '更新增量迁移方案' : '保存增量迁移方案'}
+        description="方案将加密持久化到本地 SQLite 配置库，支持在 WebUI、CLI `dbstudio sync` 及定期任务中一键复用"
+        widthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-[var(--text-secondary)]">方案名称</label>
+            <input
+              autoFocus
+              value={saveNameDraft}
+              onChange={(e) => setSaveNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleConfirmSaveProfile();
+              }}
+              placeholder="例如：生产每日增量同步方案"
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setSaveModalOpen(false)}
+              className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmSaveProfile()}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" /> 确认保存
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

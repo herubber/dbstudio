@@ -17,11 +17,33 @@ import (
 	"dbstudio/internal/session"
 )
 
-// EndpointRef 统一描述比对的源端或目标端连接/库/模式定位
+// EndpointRef 统一描述比对的源端或目标端定位（支持 database 数据库连接 / file 导入文件 / dbbak 逻辑备份归档）
 type EndpointRef struct {
-	ConnID   string `json:"conn_id"`
-	Database string `json:"database,omitempty"`
-	Schema   string `json:"schema,omitempty"`
+	Kind        string                     `json:"kind,omitempty" enum:"database,file,dbbak,"`
+	ConnID      string                     `json:"conn_id,omitempty"`
+	Database    string                     `json:"database,omitempty"`
+	Schema      string                     `json:"schema,omitempty"`
+	UploadID    string                     `json:"upload_id,omitempty"`
+	Format      string                     `json:"format,omitempty" enum:"csv,tsv,json,ndjson,xlsx,"`
+	Sheet       string                     `json:"sheet,omitempty"`
+	TargetTable string                     `json:"target_table,omitempty"`
+	Mappings    []pipeline.ColumnMapping   `json:"mappings,omitempty"`
+	StartRow    int64                      `json:"start_row,omitempty"`
+	MaxRows     int64                      `json:"max_rows,omitempty"`
+	FilterLogic string                     `json:"filter_logic,omitempty" enum:"and,or,"`
+	Filters     []pipeline.ImportRowFilter `json:"filters,omitempty"`
+}
+
+// NormalizedKind 归一化端点类型（留空默认 database，100% 向后兼容既有调用）
+func (e EndpointRef) NormalizedKind() string {
+	switch strings.ToLower(strings.TrimSpace(e.Kind)) {
+	case "file":
+		return "file"
+	case "dbbak":
+		return "dbbak"
+	default:
+		return "database"
+	}
 }
 
 // SchemaCompareRequest 第 1 步结构比对请求（零写副作用，只读双端目录自省）

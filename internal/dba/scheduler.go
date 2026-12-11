@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
 	"dbstudio/internal/job"
@@ -37,10 +38,16 @@ type Service struct {
 	sessions *session.Manager
 	jobs     *job.Manager
 	pipeline *pipeline.Service
+	compare  *compare.Service
 	dataDir  string
 
 	mu            sync.Mutex
 	lastTriggered map[string]int64 // taskID -> 上次触发的分钟戳 (Unix / 60)，避免同一分钟重复触发
+}
+
+// SetCompare 注入比对与同步服务，使定期任务支持直接调度执行增量迁移方案 (sync_profile)
+func (s *Service) SetCompare(cmp *compare.Service) {
+	s.compare = cmp
 }
 
 // NewService 构造 DBA 运维与定期任务服务
@@ -255,14 +262,17 @@ func (s *Service) SaveTask(ctx context.Context, task storage.ScheduledTask) (sto
 	if s.store == nil {
 		return storage.ScheduledTask{}, core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
 	}
-	if task.Kind != "backup" && task.Kind != "sql_script" {
-		return storage.ScheduledTask{}, core.NewError(core.CodeBadRequest, "任务类型必须为 backup 或 sql_script", nil)
+	if task.Kind != "backup" && task.Kind != "sql_script" && task.Kind != "sync_profile" {
+		return storage.ScheduledTask{}, core.NewError(core.CodeBadRequest, "任务类型必须为 backup、sql_script 或 sync_profile", nil)
 	}
 	if _, err := parseCron(task.CronExpr); err != nil {
 		return storage.ScheduledTask{}, core.NewError(core.CodeBadRequest, "Cron 表达式无效: "+err.Error(), err)
 	}
 	if task.Kind == "sql_script" && strings.TrimSpace(task.Payload.SQL) == "" {
 		return storage.ScheduledTask{}, core.NewError(core.CodeBadRequest, "SQL 定时任务必须填写执行的 SQL 脚本", nil)
+	}
+	if task.Kind == "sync_profile" && strings.TrimSpace(task.Payload.SyncProfileID) == "" {
+		return storage.ScheduledTask{}, core.NewError(core.CodeBadRequest, "定时增量同步任务必须选择已保存的增量迁移方案 (Sync Profile)", nil)
 	}
 	return s.store.SaveScheduledTask(ctx, task)
 }
@@ -365,6 +375,8 @@ func (s *Service) TriggerTask(ctx context.Context, taskID, triggerBy string) (st
 		artifactPath, msg, execErr = s.executeBackupTask(ctx, *task)
 	case "sql_script":
 		msg, execErr = s.executeSQLTask(ctx, *task)
+	case "sync_profile":
+		artifactPath, msg, execErr = s.executeSyncProfileTask(ctx, *task)
 	default:
 		execErr = core.NewError(core.CodeBadRequest, "不支持的任务类型: "+task.Kind, nil)
 	}
@@ -482,6 +494,51 @@ func (s *Service) executeSQLTask(ctx context.Context, task storage.ScheduledTask
 		return "", err
 	}
 	return fmt.Sprintf("成功执行 %d 条 SQL 语句（共影响 %d 行）", execCount, totalAffected), nil
+}
+
+func (s *Service) executeSyncProfileTask(ctx context.Context, task storage.ScheduledTask) (string, string, error) {
+	if s.compare == nil {
+		return "", "", core.NewError(core.CodeInternal, "数据同步引擎未注入定期任务服务", nil)
+	}
+	prof, err := s.store.GetSyncProfile(ctx, task.Payload.SyncProfileID)
+	if err != nil {
+		return "", "", err
+	}
+	syncReq, _, err := compare.ParseSyncProfileConfig(prof.ConfigJSON, task.Payload.Tables, task.Payload.SyncSinceExpr, time.Now())
+	if err != nil {
+		return "", "", err
+	}
+	if task.Payload.SyncDryRun {
+		rep, cErr := s.compare.CompareData(ctx, compare.DataCompareRequest{
+			Source:      syncReq.Source,
+			Target:      syncReq.Target,
+			Tables:      syncReq.Tables,
+			MaxDiffRows: 50,
+			Options:     syncReq.Options,
+			TableRules:  syncReq.TableRules,
+			Transforms:  syncReq.Transforms,
+		})
+		if cErr != nil {
+			return "", "", cErr
+		}
+		return "", fmt.Sprintf("试跑比对完成 [%s]：%d 张表，+%d 新增 / ~%d 变更 / %d 目标独有（Dry-Run 未写入）",
+			prof.Name, len(rep.Tables), rep.TotalInsert, rep.TotalUpdate, rep.TotalDelete), nil
+	}
+
+	jobRec, err := s.compare.RunDataSyncBlocking(ctx, syncReq)
+	if err != nil {
+		return "", "", err
+	}
+	artPath := ""
+	if p, _, ok := s.jobs.ArtifactInfo(jobRec.ID); ok {
+		artPath = p
+	}
+	if jobRec.AuditSummary != nil {
+		a := jobRec.AuditSummary
+		return artPath, fmt.Sprintf("增量同步完成 [%s]：+%d 新增 / ~%d 变更 / -%d 删除 / %d 保留 / %d 失败",
+			prof.Name, a.TotalInserted, a.TotalUpdated, a.TotalDeleted, a.TotalRetained, a.TotalFailed), nil
+	}
+	return artPath, fmt.Sprintf("增量同步完成 [%s]（任务 %s）", prof.Name, jobRec.ID), nil
 }
 
 func copyFile(src, dst string) error {
