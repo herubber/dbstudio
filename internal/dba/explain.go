@@ -97,6 +97,10 @@ func (s *Service) Explain(ctx context.Context, req ExplainRequest) (*ExplainRepo
 			report, rErr = explainSQLite(ctx, conn, meta.Dialect, cleanSQL, req.Analyze)
 		case core.FamilyTSQL:
 			report, rErr = explainMSSQL(ctx, conn, meta.Dialect, cleanSQL)
+		case core.FamilyClickHouse:
+			report, rErr = explainClickHouse(ctx, conn, meta.Dialect, cleanSQL)
+		case core.FamilyOracleLike:
+			report, rErr = explainOracleDM(ctx, conn, meta.Dialect, cleanSQL)
 		default:
 			report, rErr = explainGeneric(ctx, conn, meta.Dialect, cleanSQL)
 		}
@@ -504,6 +508,68 @@ func explainMSSQL(ctx context.Context, conn driver.Conn, d core.DialectId, sqlTe
 		Dialect:   string(d),
 		Analyze:   false,
 		Root:      root,
+		RawOutput: raw,
+	}, nil
+}
+
+func explainClickHouse(ctx context.Context, conn driver.Conn, d core.DialectId, sqlText string) (*ExplainReport, error) {
+	rows, _, err := queryAllRows(ctx, conn, "EXPLAIN PLAN actions = 1 "+sqlText, 200)
+	if err != nil {
+		rows, _, err = queryAllRows(ctx, conn, "EXPLAIN "+sqlText, 200)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var lines []string
+	for _, r := range rows {
+		if len(r) > 0 {
+			lines = append(lines, pipeline.FormatValuePlainText(r[0]))
+		}
+	}
+	raw := strings.Join(lines, "\n")
+	return &ExplainReport{
+		Dialect:   string(d),
+		Root:      parseIndentedTextTree(raw, "ClickHouse Explain Plan"),
+		RawOutput: raw,
+	}, nil
+}
+
+func explainOracleDM(ctx context.Context, conn driver.Conn, d core.DialectId, sqlText string) (*ExplainReport, error) {
+	if d == core.DialectDM {
+		rows, _, err := queryAllRows(ctx, conn, "EXPLAIN "+sqlText, 200)
+		if err != nil {
+			return nil, err
+		}
+		var lines []string
+		for _, r := range rows {
+			if len(r) > 0 {
+				lines = append(lines, pipeline.FormatValuePlainText(r[0]))
+			}
+		}
+		raw := strings.Join(lines, "\n")
+		return &ExplainReport{
+			Dialect:   string(d),
+			Root:      parseIndentedTextTree(raw, "DM8 Explain Plan"),
+			RawOutput: raw,
+		}, nil
+	}
+	if _, err := conn.ExecPlain(ctx, "EXPLAIN PLAN FOR "+sqlText); err != nil {
+		return nil, err
+	}
+	rows, _, err := queryAllRows(ctx, conn, "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())", 200)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, r := range rows {
+		if len(r) > 0 {
+			lines = append(lines, pipeline.FormatValuePlainText(r[0]))
+		}
+	}
+	raw := strings.Join(lines, "\n")
+	return &ExplainReport{
+		Dialect:   string(d),
+		Root:      parseIndentedTextTree(raw, "Oracle Execution Plan"),
 		RawOutput: raw,
 	}, nil
 }

@@ -16,16 +16,35 @@ type Registry struct {
 	byFamily  map[core.DialectFamily]Factory
 }
 
-// NewDefaultRegistry 构建内置四基准纯 Go 驱动注册表（MySQL族 / PG·Kingbase族 / MSSQL / SQLite）
+// NewDefaultRegistry 构建全量 47 方言纯 Go 驱动注册表（MySQL族 / PG·Kingbase·openGauss族 / Oracle·OB-Oracle / 达梦DM8 / MSSQL / SQLite / ClickHouse / 零CGO purego ODBC桥）
 func NewDefaultRegistry() *Registry {
 	r := &Registry{
 		byDialect: make(map[core.DialectId]Factory),
 		byFamily:  make(map[core.DialectFamily]Factory),
 	}
+	// 1. 主流与国产原生纯 Go 驱动族
 	r.RegisterFamily(core.FamilyMySQLLike, openMySQL)
 	r.RegisterFamily(core.FamilyPGLike, openPostgres)
+	r.RegisterFamily(core.FamilyClickHouse, openClickHouse)
+
+	// 2. Oracle 系与国产专有协议精确分流（按真实网络线协议，不按 SQL 语法误判）
+	r.RegisterDialect(core.DialectOracle, openOracle)
+	r.RegisterDialect(core.DialectOceanBaseOracle, openOracle)
+	r.RegisterDialect(core.DialectDM, openDM)
+	// 人大金仓 Oracle 模式与 PolarDB-O 底层均为 PG 线协议，直走 pgx 原生驱动
+	r.RegisterDialect(core.DialectKingbaseOracle, openPostgres)
+	r.RegisterDialect(core.DialectPolarDBO, openPostgres)
+
+	// 3. MSSQL / SQLite
 	r.RegisterDialect(core.DialectSQLServer, openMSSQL)
 	r.RegisterDialect(core.DialectSQLite, openSQLite)
+
+	// 4. 其余所有传统商业与专有库（神通/GBase8s/DB2/Sybase/HANA/Informix/Teradata/Hive/Snowflake/Trino/Generic-ODBC）
+	// 统一交由纯 Go purego 动态弱加载 ODBC 桥兜底（零 CGO，未装 unixODBC 时零启动开销）
+	r.RegisterDialect(core.DialectOscar, openODBC)
+	r.RegisterDialect(core.DialectSybase, openODBC)
+	r.RegisterFamily(core.FamilyInformixLike, openODBC)
+	r.RegisterFamily(core.FamilyANSI, openODBC)
 	return r
 }
 
@@ -57,7 +76,7 @@ func (r *Registry) Open(ctx context.Context, profile core.ConnectionProfile) (Co
 	if !ok {
 		return nil, core.NewError(
 			core.CodeUnsupported,
-			fmt.Sprintf("方言 %s 对应驱动尚未启用（Oracle/达梦/ClickHouse/ODBC 桥将在 Phase 9 接入）", profile.Driver),
+			fmt.Sprintf("方言 %s 未匹配到已注册驱动", profile.Driver),
 			nil,
 		)
 	}

@@ -145,8 +145,19 @@ type Provider interface {
 	GetObjectSource(ctx context.Context, conn driver.Conn, kind ObjectKind, schema, name string) (string, error)
 }
 
-// ProviderFor 按方言血缘返回对应系统目录 Provider
+// ProviderFor 按方言与真实线协议返回对应系统目录 Provider（全量 47 方言 100% 覆盖）
 func ProviderFor(id core.DialectId) (Provider, error) {
+	switch id {
+	case core.DialectKingbaseOracle, core.DialectPolarDBO:
+		// 金仓 Oracle 模式与 PolarDB-O 底层元数据均位于 pg_catalog
+		return postgresProvider{}, nil
+	case core.DialectDM:
+		return oracleDMProvider{isDM: true}, nil
+	case core.DialectOracle, core.DialectOceanBaseOracle:
+		return oracleDMProvider{isDM: false}, nil
+	case core.DialectOscar, core.DialectSybase:
+		return ansiODBCProvider{}, nil
+	}
 	switch id.Family() {
 	case core.FamilyMySQLLike:
 		return mysqlProvider{}, nil
@@ -156,7 +167,11 @@ func ProviderFor(id core.DialectId) (Provider, error) {
 		return mssqlProvider{}, nil
 	case core.FamilySQLite:
 		return sqliteProvider{}, nil
+	case core.FamilyClickHouse:
+		return clickhouseProvider{}, nil
+	case core.FamilyOracleLike:
+		return oracleDMProvider{isDM: false}, nil
 	default:
-		return nil, core.NewError(core.CodeUnsupported, "当前方言尚未接入系统目录自省 Provider: "+string(id), nil)
+		return ansiODBCProvider{}, nil
 	}
 }

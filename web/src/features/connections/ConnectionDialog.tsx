@@ -157,10 +157,14 @@ export function ConnectionDialog() {
     setDriver(spec.id);
     if (!editingConnId) {
       setPort(spec.default_port);
-      if (spec.id === 'postgres') setUsername('postgres');
-      else if (spec.id === 'kingbase') setUsername('system');
+      if (spec.id === 'postgres' || spec.id === 'polardb-pg' || spec.id === 'polardb-o') setUsername('postgres');
+      else if (spec.id === 'kingbase' || spec.id === 'kingbase-oracle') setUsername('system');
+      else if (spec.id === 'opengauss' || spec.id === 'gaussdb' || spec.id === 'mogdb' || spec.id === 'vastbase') setUsername('gaussdb');
+      else if (spec.id === 'dm') setUsername('SYSDBA');
+      else if (spec.id === 'oracle' || spec.id === 'oceanbase-oracle') setUsername('system');
+      else if (spec.id === 'clickhouse') setUsername('default');
       else if (spec.id === 'sqlserver') setUsername('sa');
-      else if (spec.id === 'mysql' || spec.id === 'mariadb') setUsername('root');
+      else if (spec.id === 'mysql' || spec.id === 'mariadb' || spec.id === 'tidb' || spec.id === 'doris' || spec.id === 'starrocks') setUsername('root');
       else if (spec.id === 'sqlite') setUsername('');
     }
   };
@@ -370,8 +374,17 @@ export function ConnectionDialog() {
                 ) : (
                   <>
                     <div className="grid grid-cols-[1fr_110px] gap-3">
-                      <Field label={selectedSpec?.form === 'dsn' ? '主机 / DSN 地址' : '主机地址 *'}>
-                        <input value={host} onChange={(e) => setHost(e.target.value)} className={inputCls} />
+                      <Field label={selectedSpec?.form === 'dsn' ? 'ODBC DSN 名 / 完整连接串 *' : '主机地址 *'}>
+                        <input
+                          value={host}
+                          onChange={(e) => setHost(e.target.value)}
+                          placeholder={
+                            selectedSpec?.form === 'dsn'
+                              ? '如 MY_DSN 或 DRIVER={GBase ODBC};SERVER=10.0.0.1;PORT=9088'
+                              : '127.0.0.1'
+                          }
+                          className={inputCls}
+                        />
                       </Field>
                       <Field label="端口 *">
                         <input
@@ -398,11 +411,21 @@ export function ConnectionDialog() {
                       </Field>
                     </div>
 
-                    <Field label={selectedSpec?.form === 'oracle' ? '服务名 / SID' : '默认数据库（可留空，先连维护库浏览）'}>
+                    <Field label={selectedSpec?.form === 'oracle' ? '服务名 / SID（前缀 SID: 表示按 SID 连接）' : '默认数据库 / 模式（可留空，先连维护库浏览）'}>
                       <input
                         value={database}
                         onChange={(e) => setDatabase(e.target.value)}
-                        placeholder={selectedSpec?.id === 'kingbase' ? '例如：kingbase / 业务库名' : '可选'}
+                        placeholder={
+                          selectedSpec?.form === 'oracle'
+                            ? '例如：ORCL / FREEPDB1 或 SID:XE'
+                            : selectedSpec?.id === 'dm'
+                              ? '例如：SYSDBA 或业务模式名'
+                              : selectedSpec?.id === 'clickhouse'
+                                ? '例如：default'
+                                : selectedSpec?.id === 'kingbase' || selectedSpec?.id === 'kingbase-oracle'
+                                  ? '例如：kingbase / 业务库名'
+                                  : '可选'
+                        }
                         className={inputCls}
                       />
                     </Field>

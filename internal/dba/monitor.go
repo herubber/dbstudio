@@ -103,6 +103,10 @@ func (s *Service) ListActivity(ctx context.Context, connID, database string) (*A
 			return collectMySQLActivity(ctx, conn, snap)
 		case core.FamilyTSQL:
 			return collectMSSQLActivity(ctx, conn, snap)
+		case core.FamilyClickHouse:
+			return collectClickHouseActivity(ctx, conn, snap)
+		case core.FamilyOracleLike:
+			return collectOracleDMActivity(ctx, conn, snap)
 		case core.FamilySQLite:
 			return collectSQLiteActivity(ctx, conn, snap)
 		default:
@@ -250,6 +254,29 @@ func (s *Service) ListUsers(ctx context.Context, connID, database string) (*User
 				Privileges: "OS File Read/Write",
 			})
 			return nil
+		case core.FamilyClickHouse:
+			if rows, _, qErr := queryAllRows(ctx, conn, "SELECT name, storage FROM system.users ORDER BY name", 300); qErr == nil {
+				for _, r := range rows {
+					res.Users = append(res.Users, UserRoleEntry{
+						Name:       pipeline.FormatValuePlainText(r[0]),
+						CanLogin:   true,
+						Privileges: pipeline.FormatValuePlainText(r[1]),
+					})
+				}
+			} else {
+				res.Note = "无权访问 system.users: " + qErr.Error()
+			}
+			return nil
+		case core.FamilyOracleLike:
+			if rows, _, qErr := queryAllRows(ctx, conn, "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME", 300); qErr == nil {
+				for _, r := range rows {
+					res.Users = append(res.Users, UserRoleEntry{
+						Name:     pipeline.FormatValuePlainText(r[0]),
+						CanLogin: true,
+					})
+				}
+			}
+			return nil
 		default:
 			res.Note = "当前方言暂不支持用户权限矩阵查询"
 			return nil
@@ -367,6 +394,36 @@ func (s *Service) ListVariables(ctx context.Context, connID, database, search st
 					Category:    "PRAGMA",
 					Description: p.desc,
 				})
+			}
+			return nil
+		case core.FamilyClickHouse:
+			if rows, _, qErr := queryAllRows(ctx, conn, "SELECT name, value, description FROM system.settings ORDER BY name", 1500); qErr == nil {
+				for _, r := range rows {
+					if len(r) < 3 {
+						continue
+					}
+					name := pipeline.FormatValuePlainText(r[0])
+					val := pipeline.FormatValuePlainText(r[1])
+					desc := pipeline.FormatValuePlainText(r[2])
+					if match(name, desc) {
+						res.Variables = append(res.Variables, ServerVariable{Name: name, Value: val, Category: "ClickHouse", Description: desc})
+					}
+				}
+			}
+			return nil
+		case core.FamilyOracleLike:
+			if rows, _, qErr := queryAllRows(ctx, conn, "SELECT NAME, VALUE, DESCRIPTION FROM V$PARAMETER ORDER BY NAME", 1000); qErr == nil {
+				for _, r := range rows {
+					if len(r) < 3 {
+						continue
+					}
+					name := pipeline.FormatValuePlainText(r[0])
+					val := pipeline.FormatValuePlainText(r[1])
+					desc := pipeline.FormatValuePlainText(r[2])
+					if match(name, desc) {
+						res.Variables = append(res.Variables, ServerVariable{Name: name, Value: val, Description: desc})
+					}
+				}
 			}
 			return nil
 		default:
@@ -529,6 +586,59 @@ func collectMSSQLActivity(ctx context.Context, conn driver.Conn, snap *ActivityS
 			BlockedBy:   blk,
 			DurationSec: max(0, dur),
 			Query:       pipeline.FormatValuePlainText(r[8]),
+		})
+	}
+	return nil
+}
+
+func collectClickHouseActivity(ctx context.Context, conn driver.Conn, snap *ActivitySnapshot) error {
+	rows, _, err := queryAllRows(ctx, conn, `
+		SELECT query_id, user, current_database, address, 'running', '', toInt64(elapsed), query
+		FROM system.processes
+		ORDER BY elapsed DESC`, 300)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if len(r) < 8 {
+			continue
+		}
+		dur, _ := strconv.ParseInt(pipeline.FormatValuePlainText(r[6]), 10, 64)
+		snap.Sessions = append(snap.Sessions, ActivitySession{
+			PID:         pipeline.FormatValuePlainText(r[0]),
+			User:        pipeline.FormatValuePlainText(r[1]),
+			Database:    pipeline.FormatValuePlainText(r[2]),
+			ClientAddr:  pipeline.FormatValuePlainText(r[3]),
+			State:       pipeline.FormatValuePlainText(r[4]),
+			DurationSec: max(0, dur),
+			Query:       pipeline.FormatValuePlainText(r[7]),
+		})
+	}
+	return nil
+}
+
+func collectOracleDMActivity(ctx context.Context, conn driver.Conn, snap *ActivitySnapshot) error {
+	sqlText := `SELECT CAST(SID AS VARCHAR(20)), COALESCE(USERNAME,''), '', COALESCE(MACHINE,''), COALESCE(STATUS,''), COALESCE(EVENT,''), 0, '' FROM V$SESSION WHERE TYPE = 'USER'`
+	if conn.Dialect() == core.DialectDM {
+		sqlText = `SELECT CAST(SESS_ID AS VARCHAR(32)), COALESCE(USER_NAME,''), COALESCE(CURR_SCH,''), COALESCE(CLNT_IP,''), COALESCE(STATE,''), '', 0, COALESCE(SQL_TEXT,'') FROM V$SESSIONS`
+	}
+	rows, _, err := queryAllRows(ctx, conn, sqlText, 300)
+	if err != nil {
+		snap.Note = "无权访问 V$SESSION/V$SESSIONS 视图: " + err.Error()
+		return nil
+	}
+	for _, r := range rows {
+		if len(r) < 8 {
+			continue
+		}
+		snap.Sessions = append(snap.Sessions, ActivitySession{
+			PID:        pipeline.FormatValuePlainText(r[0]),
+			User:       pipeline.FormatValuePlainText(r[1]),
+			Database:   pipeline.FormatValuePlainText(r[2]),
+			ClientAddr: pipeline.FormatValuePlainText(r[3]),
+			State:      pipeline.FormatValuePlainText(r[4]),
+			WaitEvent:  pipeline.FormatValuePlainText(r[5]),
+			Query:      pipeline.FormatValuePlainText(r[7]),
 		})
 	}
 	return nil

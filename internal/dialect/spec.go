@@ -279,7 +279,7 @@ func buildRegistry() map[core.DialectId]Spec {
 		// —— Tier 2 MySQL 协议族 ——
 		mysqlBase(core.DialectTiDB, "TiDB", "分布式/分析", 4000, false),
 		mysqlBase(core.DialectOceanBaseMySQL, "OceanBase (MySQL)", "国产信创", 2881, false),
-		oracleBase(core.DialectOceanBaseOracle, "OceanBase (Oracle)", "国产信创", FormDSN, 2881, false),
+		oracleBase(core.DialectOceanBaseOracle, "OceanBase (Oracle)", "国产信创", FormOracle, 2881, true),
 		mysqlBase(core.DialectPolarDBMySQL, "PolarDB (MySQL)", "国产信创", 3306, false),
 		mysqlBase(core.DialectTDSQLMySQL, "TDSQL (MySQL)", "国产信创", 3306, false),
 		mysqlBase(core.DialectGoldenDB, "中兴 GoldenDB", "国产信创", 3306, false),
@@ -294,7 +294,7 @@ func buildRegistry() map[core.DialectId]Spec {
 
 		// —— Tier 2 PG 协议族与国产信创 ——
 		pgBase(core.DialectKingbase, "人大金仓 KingbaseES", "国产信创", 54321, []string{"kingbase", "postgres", "template1"}),
-		oracleBase(core.DialectKingbaseOracle, "人大金仓 KingbaseES (Oracle模式)", "国产信创", FormDSN, 54321, false),
+		oracleBase(core.DialectKingbaseOracle, "人大金仓 KingbaseES (Oracle模式)", "国产信创", FormHost, 54321, true),
 		pgBase(core.DialectOpenGauss, "openGauss", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectGaussDB, "华为 GaussDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectMogDB, "云和恩墨 MogDB", "国产信创", 5432, []string{"postgres", "template1"}),
@@ -303,7 +303,7 @@ func buildRegistry() map[core.DialectId]Spec {
 		pgBase(core.DialectUXDB, "优炫 UXDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectAntDB, "亚信 AntDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectPolarDBPG, "PolarDB (PG)", "国产信创", 5432, []string{"postgres", "template1"}),
-		oracleBase(core.DialectPolarDBO, "PolarDB-O (Oracle兼容)", "国产信创", FormHost, 5432, false),
+		oracleBase(core.DialectPolarDBO, "PolarDB-O (Oracle兼容)", "国产信创", FormHost, 5432, true),
 		pgBase(core.DialectTDSQLPG, "TDSQL (PG)", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectGBase8c, "南大通用 GBase 8c", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectIvorySQL, "IvorySQL", "国产信创", 5432, []string{"postgres", "template1"}),

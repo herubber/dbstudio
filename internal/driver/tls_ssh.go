@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -200,6 +201,38 @@ func buildSSHAuthMethod(cfg *core.SSHConfig) (ssh.AuthMethod, error) {
 // DialContext 通过已建立的 SSH 通道直连目标内网数据库地址（实现 mssql.Dialer 与通用 DialContext 签名）
 func (t *SSHTunnel) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	return t.client.DialContext(ctx, network, addr)
+}
+
+// StartLocalForward 为不支持自定义 DialContext 的纯 Go 驱动（如 Oracle / DM8）在 127.0.0.1 开一个仅限进程内使用的临时转发端口
+func (t *SSHTunnel) StartLocalForward(remoteAddr string) (localHost string, localPort int, closeFn func(), err error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", 0, nil, core.NewError(core.CodeInternal, "启动本地 SSH 转发监听失败", err)
+	}
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+
+	go func() {
+		for {
+			localConn, lErr := ln.Accept()
+			if lErr != nil {
+				return
+			}
+			go func(lc net.Conn) {
+				defer func() { _ = lc.Close() }()
+				rc, dErr := t.client.Dial("tcp", remoteAddr)
+				if dErr != nil {
+					return
+				}
+				defer func() { _ = rc.Close() }()
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(rc, lc); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(lc, rc); done <- struct{}{} }()
+				<-done
+			}(localConn)
+		}
+	}()
+
+	return "127.0.0.1", tcpAddr.Port, func() { _ = ln.Close() }, nil
 }
 
 // Close 关闭底层 SSH 隧道连接
