@@ -171,7 +171,7 @@ func TestPipeline7In1FullFlow(t *testing.T) {
 		defer func() { _ = cur.Close() }()
 		rows, _, _ := cur.NextChunk(ctx, 1)
 		if len(rows) > 0 {
-			restoredHex = formatValuePlainText(rows[0][0])
+			restoredHex = FormatValuePlainText(rows[0][0])
 		}
 		return nil
 	})

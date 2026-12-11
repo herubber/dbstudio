@@ -3,7 +3,7 @@ import type { Capabilities, TxSnapshot } from '@/shared/api/types';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
-export type TabKind = 'query' | 'table-data' | 'text' | 'table-designer' | 'er-diagram';
+export type TabKind = 'query' | 'table-data' | 'text' | 'table-designer' | 'er-diagram' | 'compare';
 
 export interface WorkbenchTab {
   id: string;
@@ -17,6 +17,8 @@ export interface WorkbenchTab {
   tableName?: string;
   /** 设计表页签模式（create 新建表 / alter 编辑已有表） */
   designerMode?: 'create' | 'alter';
+  /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
+  compareMode?: 'schema' | 'data';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
@@ -52,6 +54,8 @@ interface PersistedTabSnapshot {
   tableName?: string;
   /** 设计表页签模式（create 新建表 / alter 编辑已有表） */
   designerMode?: 'create' | 'alter';
+  /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
+  compareMode?: 'schema' | 'data';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
@@ -108,6 +112,7 @@ function saveTabSnapshot(tabs: WorkbenchTab[], activeTabId: string | null): void
       schema: t.schema,
       tableName: t.tableName,
       designerMode: t.designerMode,
+      compareMode: t.compareMode,
       textFormat: t.textFormat,
       sql: t.sql,
       sessionId: t.sessionId,

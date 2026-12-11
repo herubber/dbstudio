@@ -39,6 +39,12 @@ export type JobRecord = components['schemas']['Record'];
 export type ImportPreviewResult = components['schemas']['ImportPreviewResult'];
 export type ColumnMapping = components['schemas']['ColumnMapping'];
 export type BackupInspectResult = components['schemas']['BackupInspectResult'];
+export type SQLGlotStatus = components['schemas']['SQLGlotStatus'];
+export type SchemaCompareReport = components['schemas']['SchemaCompareReport'];
+export type SchemaDiffItem = components['schemas']['SchemaDiffItem'];
+export type DataCompareReport = components['schemas']['DataCompareReport'];
+export type DataTableDiff = components['schemas']['DataTableDiff'];
+export type DataRowDiff = components['schemas']['DataRowDiff'];
 
 export interface WireBytes {
   $bytes: string;

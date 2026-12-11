@@ -12,8 +12,8 @@ import (
 	"dbstudio/internal/driver"
 )
 
-// formatValuePlainText 将 9 态 core.Value 转为 CSV / Excel / 文本展示串（零浮点科学计数精度破坏）
-func formatValuePlainText(v core.Value) string {
+// FormatValuePlainText 将 9 态 core.Value 转为 CSV / Excel / 文本展示串（零浮点科学计数精度破坏）
+func FormatValuePlainText(v core.Value) string {
 	switch v.Kind {
 	case core.KindNull:
 		return ""
@@ -45,8 +45,8 @@ func formatValuePlainText(v core.Value) string {
 	}
 }
 
-// formatValueSQLLiteral 将 9 态 core.Value 精确渲染为目标方言 SQL 字面量（供批量 INSERT、导出 SQL 与异构写入）
-func formatValueSQLLiteral(v core.Value, dstDialect core.DialectId) string {
+// FormatValueSQLLiteral 将 9 态 core.Value 精确渲染为目标方言 SQL 字面量（供批量 INSERT、导出 SQL 与异构写入）
+func FormatValueSQLLiteral(v core.Value, dstDialect core.DialectId) string {
 	fam := dstDialect.Family()
 	switch v.Kind {
 	case core.KindNull:
@@ -243,7 +243,7 @@ func (bw *batchTableWriter) execBatch(ctx context.Context, rows [][]core.Value) 
 			if cIdx > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(formatValueSQLLiteral(v, bw.dialectID))
+			b.WriteString(FormatValueSQLLiteral(v, bw.dialectID))
 		}
 		b.WriteByte(')')
 	}

@@ -139,7 +139,7 @@ func (x *StreamXLSXWriter) WriteRow(vals []core.Value) error {
 				return err
 			}
 		default:
-			if err := x.writeInlineString(ref, formatValuePlainText(v)); err != nil {
+			if err := x.writeInlineString(ref, FormatValuePlainText(v)); err != nil {
 				return err
 			}
 		}

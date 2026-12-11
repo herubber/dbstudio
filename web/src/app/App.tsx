@@ -8,6 +8,7 @@ import {
   Database,
   FileCode2,
   FilePlus2,
+  GitCompareArrows,
   Moon,
   Network,
   PanelLeft,
@@ -28,6 +29,7 @@ import { NavigationTree } from '@/features/connections/NavigationTree';
 import { SourceViewerDialog } from '@/features/connections/SourceViewerDialog';
 import {
   closeWorkbenchTab,
+  openCompareTab,
   openNewQueryTab,
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
@@ -39,6 +41,7 @@ import { HistoryDrawer } from '@/features/history/HistoryDrawer';
 import { JobCenterDrawer } from '@/features/jobs/JobCenterDrawer';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { DataTransferModal } from '@/features/pipeline/DataTransferModal';
+import { CompareWorkspace } from '@/features/compare/CompareWorkspace';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -206,6 +209,16 @@ export function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => openCompareTab({ mode: 'schema', connId: activeTab?.connId, database: activeTab?.database, schema: activeTab?.schema })}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开双向比对工作室（结构两步制比对 / 主键流式数据比对）"
+          >
+            <GitCompareArrows className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span className="hidden sm:inline">双向比对</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openTransferModal({ initialTab: 'export' })}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             title="打开 7 合 1 数据搬运工作室（导出 / 导入 / .dbbak 备份恢复 / 跨库传输）"
@@ -313,6 +326,8 @@ export function App() {
                       <TableProperties className="w-3.5 h-3.5 text-[var(--accent-warning)] shrink-0" />
                     ) : t.kind === 'er-diagram' ? (
                       <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : t.kind === 'compare' ? (
+                      <GitCompareArrows className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                     ) : (
                       <DialectBadge driver={t.driver} size="xs" />
                     )}
@@ -326,7 +341,7 @@ export function App() {
                         title="此页签有未提交事务"
                       />
                     )}
-                    {t.kind !== 'text' && t.sessionStatus === 'disconnected' && (
+                    {t.kind !== 'text' && t.kind !== 'compare' && t.sessionStatus === 'disconnected' && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
                         title="已断开"
@@ -358,6 +373,8 @@ export function App() {
                 <TableDesignerWorkspace key={activeTab.id} tab={activeTab} />
               ) : activeTab.kind === 'er-diagram' ? (
                 <ERDiagramWorkspace key={activeTab.id} tab={activeTab} />
+              ) : activeTab.kind === 'compare' ? (
+                <CompareWorkspace key={activeTab.id} tab={activeTab} />
               ) : (
                 <QueryWorkspace key={activeTab.id} tab={activeTab} />
               )

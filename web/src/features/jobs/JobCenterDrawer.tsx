@@ -28,6 +28,7 @@ const KIND_LABELS: Record<string, string> = {
   backup: '逻辑备份',
   restore: '备份恢复',
   transfer: '在线传输',
+  data_sync: '数据同步',
 };
 
 /** 统一后台任务中心抽屉（实时 WS 推流、进度条、吞吐速率、阶段日志、取消与产物下载） */

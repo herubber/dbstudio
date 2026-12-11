@@ -265,7 +265,7 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 				writeRow = func(row []core.Value) error {
 					for i := range colNames {
 						if i < len(row) {
-							recBuf[i] = formatValuePlainText(row[i])
+							recBuf[i] = FormatValuePlainText(row[i])
 						} else {
 							recBuf[i] = ""
 						}
@@ -345,7 +345,7 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 							sb.WriteString(", ")
 						}
 						if i < len(row) {
-							sb.WriteString(formatValueSQLLiteral(row[i], sess.Dialect))
+							sb.WriteString(FormatValueSQLLiteral(row[i], sess.Dialect))
 						} else {
 							sb.WriteString("NULL")
 						}

@@ -270,11 +270,48 @@ export function openTextOutputTab(
   return tabId;
 }
 
+/** 打开双向比对工作室页签（结构两步制比对 / 主键流式数据比对） */
+export function openCompareTab(opts?: {
+  mode?: 'schema' | 'data';
+  connId?: string;
+  connName?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+  tableName?: string;
+}): string {
+  const mode = opts?.mode ?? 'schema';
+  const tabId = newId('cmp');
+  const label = mode === 'data' ? '数据比对' : '结构比对';
+  const suffix = opts?.tableName || opts?.database || opts?.connName || '工作室';
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'compare',
+    compareMode: mode,
+    title: `${label} · ${suffix}`,
+    connId: opts?.connId ?? '',
+    connName: opts?.connName ?? '双向比对',
+    driver: opts?.driver ?? 'compare',
+    database: opts?.database ?? '',
+    schema: opts?.schema ?? '',
+    tableName: opts?.tableName,
+    sql: '',
+    sessionId: '',
+    sessionStatus: 'disconnected',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  return tabId;
+}
+
 /** 刷新或 WS 重连后，自动重新连接所有非主动断开的页签（宽限期内同 ID 零感收养） */
 export async function restoreTabsAfterReconnect(): Promise<void> {
   const tabs = useWorkbenchStore.getState().tabs;
   for (const t of tabs) {
-    if (t.kind === 'text') continue;
+    if (t.kind === 'text' || t.kind === 'compare') continue;
     if (t.sessionStatus !== 'disconnected' && t.sessionStatus !== 'open') {
       await ensureTabSession(t.id);
     }

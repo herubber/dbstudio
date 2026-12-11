@@ -372,8 +372,81 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string) 
   const xferDone = await waitJobDone(xferJob.id);
   assert(xferDone.status === 'completed' && xferDone.rows_done === 4, `跨库在线直传失败: ${JSON.stringify(xferDone)}`);
 
+  // 7. Phase 6：双向结构两步制比对 + 主键流式数据比对与后台同步收敛
+  const cmpCaps = await (await fetch(`${baseUrl}/api/v1/compare/capabilities`)).json();
+  assert(typeof cmpCaps.available === 'boolean', 'compare capabilities 应返回 available 布尔状态');
+
+  // 7.1 向源库加一列并在目标库做差异化数据改动，测试结构两步制比对与应用
+  await execWS('ALTER TABLE departments ADD COLUMN location TEXT');
+  const schDiff = await (
+    await fetch(`${baseUrl}/api/v1/compare/schema`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { conn_id: connRes.conn_id },
+        target: { conn_id: xferConnRes.conn_id },
+        include_views: true,
+      }),
+    })
+  ).json();
+  const deptDiff = schDiff.items?.find((i: any) => i.name === 'departments');
+  assert(deptDiff && deptDiff.action === 'alter' && deptDiff.statements.length > 0, `结构比对未检出 departments 新增列: ${JSON.stringify(schDiff)}`);
+  const applySch = await (
+    await fetch(`${baseUrl}/api/v1/compare/schema/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ target: { conn_id: xferConnRes.conn_id }, statements: deptDiff.statements, stop_on_error: true }),
+    })
+  ).json();
+  assert(applySch.failed_count === 0 && applySch.executed_count >= 1, `结构同步应用失败: ${JSON.stringify(applySch)}`);
+
+  // 7.2 数据流式归并比对：源库 departments 只有 id=1，目标库 xferConn 有 id=1,2,3 → 应检出 2 行仅目标多余 (delete)
+  const dataDiff1 = await (
+    await fetch(`${baseUrl}/api/v1/compare/data`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { conn_id: connRes.conn_id },
+        target: { conn_id: xferConnRes.conn_id },
+        tables: ['departments'],
+      }),
+    })
+  ).json();
+  assert(dataDiff1.total_delete === 2, `数据比对期望检出 2 行目标多余，实际: ${JSON.stringify(dataDiff1)}`);
+
+  // 提交后台流式同步任务把目标库收敛成与源库完全一致
+  const syncJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { conn_id: connRes.conn_id },
+        target: { conn_id: xferConnRes.conn_id },
+        tables: ['departments'],
+        include_insert: true,
+        include_update: true,
+        include_delete: true,
+      }),
+    })
+  ).json();
+  const syncDone = await waitJobDone(syncJob.id);
+  assert(syncDone.status === 'completed' && syncDone.rows_done === 2, `后台数据同步任务失败: ${JSON.stringify(syncDone)}`);
+
+  const dataDiff2 = await (
+    await fetch(`${baseUrl}/api/v1/compare/data`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { conn_id: connRes.conn_id },
+        target: { conn_id: xferConnRes.conn_id },
+        tables: ['departments'],
+      }),
+    })
+  ).json();
+  assert(dataDiff2.total_insert === 0 && dataDiff2.total_update === 0 && dataDiff2.total_delete === 0, `数据同步后未完全收敛: ${JSON.stringify(dataDiff2)}`);
+
   ws.close();
-  console.log('PASS [Tier 1]: Phase 1~5 全链路（建表/流式查询/补全/ER/字典/历史/XLSX导出/.dbbak备份拓扑恢复/CSV导入/跨库直传）全通！');
+  console.log('PASS [Tier 1]: Phase 1~6 全链路（建表/流式查询/补全/ER/字典/历史/XLSX/.dbbak/导入/直传/结构&数据双向比对同步）全通！');
 }
 
 async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
@@ -413,7 +486,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.getByText('欢迎使用 DBStudio').waitFor({ timeout: 10_000 });
     await page.getByText('WS 已连接').waitFor({ timeout: 10_000 });
-    console.log('  [1/8] 首页加载与 WS 握手就绪');
+    console.log('  [1/9] 首页加载与 WS 握手就绪');
 
     // 2. 通过 UI 新建一个 SQLite 连接（测试连通 + 保存）
     currentStep = 'create-connection';
@@ -428,7 +501,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await dialog.getByText('SQLite', { exact: false }).nth(1).waitFor({ timeout: 10_000 });
     await dialog.getByRole('button', { name: '保存连接' }).click();
     await page.locator('aside').getByText('UI-SQLite').waitFor({ timeout: 10_000 });
-    console.log('  [2/8] UI 新建、测试并加密保存 SQLite 连接成功');
+    console.log('  [2/9] UI 新建、测试并加密保存 SQLite 连接成功');
 
     // 3. 展开左侧树 → 点击「建表」打开可视化设计表 → 新增列 → 预览 DDL → 保存应用
     currentStep = 'table-designer';
@@ -443,7 +516,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '保存并应用' }).click();
     await page.getByText('建表「e2e_products」成功').waitFor({ timeout: 10_000 });
     await page.locator('aside').getByText('e2e_products').waitFor({ timeout: 10_000 });
-    console.log('  [3/8] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
+    console.log('  [3/9] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
 
     // 4. 打开新建查询 → 输入 SQL → 一键格式化 → 按 Ctrl+R 运行并验证左侧树未刷新/未折叠！
     currentStep = 'query-ctrl-r';
@@ -468,7 +541,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
       await page.locator('aside').getByText('e2e_products').isVisible(),
       '按 Ctrl+R 运行 SQL 后左侧对象树不得刷新或折叠',
     );
-    console.log('  [4/8] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
+    console.log('  [4/9] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
 
     // 5. 测试三视图切换（网格 → 表单 → JSON）与「导出 → 编辑器」打开独立文本页签
     currentStep = 'grid-form-json-export';
@@ -482,7 +555,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 在 JSON 行点击「编辑器」按钮发送到独立文本页签
     await page.getByTitle('将 JSON 打开到新编辑器页签（剪贴板受限时可用）').click();
     await page.getByRole('button', { name: '复制全文' }).waitFor({ timeout: 5_000 });
-    console.log('  [5/8] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
+    console.log('  [5/9] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
 
     // 6. 点击左侧树「ER图」打开离线 React Flow ER 关系图，断言实体节点渲染
     currentStep = 'er-diagram';
@@ -490,14 +563,14 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.locator('.react-flow__node').first().waitFor({ timeout: 10_000 });
     const nodeText = await page.locator('.react-flow__node').first().innerText();
     assert(nodeText.includes('e2e_products'), `ER 节点应包含 e2e_products，实际: ${nodeText}`);
-    console.log('  [6/8] 离线 React Flow ER 关系图渲染与实体节点验证通过');
+    console.log('  [6/9] 离线 React Flow ER 关系图渲染与实体节点验证通过');
 
     // 7. 打开顶栏「历史 / 收藏」抽屉，断言执行历史自动留痕后关闭
     currentStep = 'history-drawer';
     await page.getByRole('button', { name: '历史 / 收藏' }).click();
     await page.getByText('SELECT id, name', { exact: false }).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '关闭历史抽屉' }).click();
-    console.log('  [7/8] SQL 执行历史与收藏夹抽屉验证通过');
+    console.log('  [7/9] SQL 执行历史与收藏夹抽屉验证通过');
 
     // 8. Phase 5：打开「数据搬运」导出 e2e_products 为原生 Excel (.xlsx)，在 Job Center 经 WS 实时看到完成与产物下载按钮
     currentStep = 'pipeline-job-center';
@@ -515,7 +588,17 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(dlRes.ok, `产物下载请求失败: ${dlRes.status}`);
     const dlBuf = new Uint8Array(await dlRes.arrayBuffer());
     assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'UI 导出的 XLSX 产物应为有效 ZIP/OOXML');
-    console.log('  [8/8] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
+    await page.getByRole('button', { name: '关闭任务中心' }).click();
+    console.log('  [8/9] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
+
+    // 9. Phase 6：打开顶栏「双向比对」工作室，在 UI-SQLite 与 T1-SQLite 间执行真实结构比对并验证差异 DDL 预览
+    currentStep = 'compare-studio';
+    await page.locator('header').getByRole('button', { name: '双向比对' }).click();
+    await page.getByRole('button', { name: '开始结构比对' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: '开始结构比对' }).click();
+    await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
+    await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
+    console.log('  [9/9] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
 
     // 强制硬红线审计：真浏览器零外网 CDN 请求、零运行时 JS 错误
     assert(
@@ -525,7 +608,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(pageErrors.length === 0, `检测到页面未捕获 JS 异常: ${pageErrors.join(' | ')}`);
     assert(consoleErrors.length === 0, `检测到控制台报错: ${consoleErrors.join(' | ')}`);
 
-    console.log('PASS [Tier 2]: 真浏览器 8 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
+    console.log('PASS [Tier 2]: 真浏览器 9 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
   } catch (err) {
     fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const shotPath = path.join(ARTIFACTS_DIR, `fail-${currentStep}.png`);

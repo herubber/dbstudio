@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   Command,
   FilePlus2,
+  GitCompareArrows,
   Moon,
   PanelLeft,
   Plus,
@@ -17,7 +18,7 @@ import { apiClient } from '@/shared/api/client';
 import { extractApiError } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { closeWorkbenchTab, openNewQueryTab } from '@/features/connections/sessionActions';
+import { closeWorkbenchTab, openCompareTab, openNewQueryTab } from '@/features/connections/sessionActions';
 
 interface PaletteAction {
   id: string;
@@ -25,7 +26,7 @@ interface PaletteAction {
   label: string;
   subtitle?: string;
   driver?: string;
-  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs';
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare';
   run: () => void;
 }
 
@@ -72,6 +73,22 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-schema-compare',
+        group: '双向比对',
+        label: '打开结构比对工作室 (Schema Diff & Sync)',
+        subtitle: '同/异构数据库结构两步制对比、风险分级与同步 DDL 应用',
+        icon: 'compare',
+        run: () => openCompareTab({ mode: 'schema' }),
+      },
+      {
+        id: 'open-data-compare',
+        group: '双向比对',
+        label: '打开数据比对工作室 (Data Diff & Sync)',
+        subtitle: '主键流式归并比对、单元格级高亮差异与后台异步流式同步',
+        icon: 'compare',
+        run: () => openCompareTab({ mode: 'data' }),
       },
       {
         id: 'open-transfer',
@@ -255,6 +272,8 @@ export function CommandPalette() {
                     <PanelLeft className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                   ) : item.icon === 'close' ? (
                     <X className="w-4 h-4 text-[var(--accent-danger)] shrink-0" />
+                  ) : item.icon === 'compare' ? (
+                    <GitCompareArrows className="w-4 h-4 text-purple-400 shrink-0" />
                   ) : item.icon === 'transfer' ? (
                     <ArrowLeftRight className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
                   ) : item.icon === 'jobs' ? (

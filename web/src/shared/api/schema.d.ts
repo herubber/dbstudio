@@ -4,6 +4,108 @@
  */
 
 export interface paths {
+    "/api/v1/compare/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询双向比对可选插件（sqlglot-worker）探测状态 */
+        get: operations["compare-capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 第 1 步：主键流式有序归并数据比对（单表 / 多表） */
+        post: operations["compare-data"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/data/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 第 2 步：提交后台流式数据同步任务至 Job Center */
+        post: operations["compare-data-apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/data/preview-sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预览勾选数据差异的目标方言同步 DML 脚本 */
+        post: operations["compare-data-preview-sql"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 第 1 步：只读双向结构比对（含异构映射、风险分级与目标 DDL 预览） */
+        post: operations["compare-schema"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/schema/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 第 2 步：应用用户审核勾选的结构同步 DDL 至目标库 */
+        post: operations["compare-schema-apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections": {
         parameters: {
             query?: never;
@@ -1117,6 +1219,73 @@ export interface components {
             statements: string[];
             warnings: string[];
         };
+        DataCompareReport: {
+            /** Format: int64 */
+            duration_ms: number;
+            source_dialect: string;
+            tables: components["schemas"]["DataTableDiff"][];
+            target_dialect: string;
+            /** Format: int64 */
+            total_delete: number;
+            /** Format: int64 */
+            total_insert: number;
+            /** Format: int64 */
+            total_update: number;
+        };
+        DataCompareRequest: {
+            /** Format: int64 */
+            max_diff_rows?: number;
+            source: components["schemas"]["EndpointRef"];
+            tables?: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+        };
+        DataRowDiff: {
+            changed_columns: string[];
+            key_values: unknown[];
+            /** @enum {string} */
+            kind: "insert" | "update" | "delete";
+            preview_sql?: string;
+            source_row?: unknown[] | null;
+            target_row?: unknown[] | null;
+        };
+        DataSyncPreviewResult: {
+            statements: string[];
+            /** Format: int64 */
+            total_count: number;
+            truncated: boolean;
+            warnings: string[];
+        };
+        DataSyncRequest: {
+            include_delete: boolean;
+            include_insert: boolean;
+            include_update: boolean;
+            /** Format: int64 */
+            max_preview_sql?: number;
+            skip_errors?: boolean;
+            source: components["schemas"]["EndpointRef"];
+            tables: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+        };
+        DataTableDiff: {
+            common_columns: string[];
+            /** Format: int64 */
+            delete_count: number;
+            diffs: components["schemas"]["DataRowDiff"][];
+            /** Format: int64 */
+            identical_rows: number;
+            /** Format: int64 */
+            insert_count: number;
+            primary_key: string[];
+            skipped_reason?: string;
+            /** Format: int64 */
+            source_rows: number;
+            table: string;
+            /** Format: int64 */
+            target_rows: number;
+            truncated: boolean;
+            /** Format: int64 */
+            update_count: number;
+        };
         DatabaseInfo: {
             charset?: string;
             collation?: string;
@@ -1232,6 +1401,11 @@ export interface components {
         };
         EditPreviewResult: {
             statements: string[];
+        };
+        EndpointRef: {
+            conn_id: string;
+            database?: string;
+            schema?: string;
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -1464,7 +1638,7 @@ export interface components {
             finished_at_ms?: number;
             id: string;
             /** @enum {string} */
-            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer";
+            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync";
             logs: string[];
             /** Format: int64 */
             progress_pct: number;
@@ -1518,6 +1692,12 @@ export interface components {
             };
             /** @enum {string} */
             op: "insert" | "update" | "delete";
+        };
+        SQLGlotStatus: {
+            available: boolean;
+            command?: string;
+            reason?: string;
+            version?: string;
         };
         SQLHistoryEntry: {
             conn_id?: string;
@@ -1584,10 +1764,73 @@ export interface components {
             /** @description 保存点名称（留空则自动生成 sp_N） */
             name?: string;
         };
+        SchemaCompareReport: {
+            /** Format: int64 */
+            duration_ms: number;
+            heterogeneous: boolean;
+            items: components["schemas"]["SchemaDiffItem"][];
+            source_dialect: string;
+            sqlglot: components["schemas"]["SQLGlotStatus"];
+            summary: components["schemas"]["SchemaCompareSummary"];
+            target_dialect: string;
+        };
+        SchemaCompareRequest: {
+            include_drops?: boolean;
+            include_routines?: boolean;
+            include_views?: boolean;
+            source: components["schemas"]["EndpointRef"];
+            tables?: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+            use_sqlglot?: boolean;
+        };
+        SchemaCompareSummary: {
+            /** Format: int64 */
+            alter: number;
+            /** Format: int64 */
+            create: number;
+            /** Format: int64 */
+            drop: number;
+            /** Format: int64 */
+            identical: number;
+            /** Format: int64 */
+            total: number;
+        };
+        SchemaDiffItem: {
+            /** @enum {string} */
+            action: "create" | "alter" | "drop" | "identical";
+            changes: string[];
+            default_selected: boolean;
+            id: string;
+            name: string;
+            /** @enum {string} */
+            object_kind: "table" | "view" | "mview" | "function" | "procedure" | "trigger";
+            /** @enum {string} */
+            risk: "safe" | "rebuild" | "destructive";
+            source_sql?: string;
+            statements: string[];
+            summary: string;
+            target_sql?: string;
+            transpiled_by?: string;
+            warnings: string[];
+        };
         SchemaInfo: {
             comment?: string;
             name: string;
             owner?: string;
+        };
+        SchemaSyncApplyRequest: {
+            statements: string[] | null;
+            stop_on_error?: boolean;
+            target: components["schemas"]["EndpointRef"];
+        };
+        SchemaSyncApplyResult: {
+            /** Format: int64 */
+            duration_ms: number;
+            errors: string[];
+            /** Format: int64 */
+            executed_count: number;
+            /** Format: int64 */
+            failed_count: number;
         };
         SchemasResponseBody: {
             schemas: components["schemas"]["SchemaInfo"][];
@@ -1784,6 +2027,200 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "compare-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SQLGlotStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataCompareRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataCompareReport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-data-apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-data-preview-sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataSyncPreviewResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchemaCompareRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchemaCompareReport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-schema-apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchemaSyncApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchemaSyncApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listConnections: {
         parameters: {
             query?: never;

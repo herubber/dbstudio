@@ -24,6 +24,7 @@ const (
 	KindBackup   Kind = "backup"
 	KindRestore  Kind = "restore"
 	KindTransfer Kind = "transfer"
+	KindDataSync Kind = "data_sync"
 )
 
 // Status 任务生命周期状态
@@ -40,7 +41,7 @@ const (
 // Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
 type Record struct {
 	ID           string   `json:"id"`
-	Kind         Kind     `json:"kind" enum:"export,import,copy,backup,restore,transfer"`
+	Kind         Kind     `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync"`
 	Title        string   `json:"title"`
 	Status       Status   `json:"status" enum:"pending,running,completed,failed,cancelled"`
 	ProgressPct  int      `json:"progress_pct"`

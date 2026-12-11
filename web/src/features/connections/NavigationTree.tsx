@@ -45,6 +45,7 @@ import { ObjectOpsModal, type ObjectOpTarget } from './ObjectOpsModal';
 import {
   closeConnectionScope,
   closeDatabaseScope,
+  openCompareTab,
   openERDiagramTab,
   openNewQueryTab,
   openTableDataTab,
@@ -578,6 +579,19 @@ export function NavigationTree() {
                         }),
                     },
                     {
+                      label: '单表结构 / 数据比对...',
+                      onClick: () =>
+                        openCompareTab({
+                          mode: 'data',
+                          connId: conn.conn_id!,
+                          connName: conn.name,
+                          driver: conn.driver,
+                          database: dbName,
+                          schema: schemaName,
+                          tableName: tbl.name,
+                        }),
+                    },
+                    {
                       label: '重命名表...',
                       divider: true,
                       onClick: () =>
@@ -918,6 +932,17 @@ export function NavigationTree() {
                             label: '跨库在线传输...',
                             onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: 'main' }),
                           },
+                          {
+                            label: '双向结构 / 数据比对...',
+                            onClick: () =>
+                              openCompareTab({
+                                mode: 'schema',
+                                connId,
+                                connName: conn.name,
+                                driver: conn.driver,
+                                database: 'main',
+                              }),
+                          },
                         );
                       } else if (connMaintSessions[connId]) {
                         items.push({
@@ -1090,6 +1115,18 @@ export function NavigationTree() {
                                     label: '跨库在线传输...',
                                     onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: db.name, schema: defSchema }),
                                   },
+                                  {
+                                    label: '双向结构 / 数据比对...',
+                                    onClick: () =>
+                                      openCompareTab({
+                                        mode: 'schema',
+                                        connId,
+                                        connName: conn.name,
+                                        driver: conn.driver,
+                                        database: db.name,
+                                        schema: defSchema,
+                                      }),
+                                  },
                                 ];
                                 if (opened && dialectSupportsSchema.get(conn.driver)) {
                                   items.push({
@@ -1233,6 +1270,18 @@ export function NavigationTree() {
                                                 {
                                                   label: '跨库在线传输...',
                                                   onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: db.name, schema: sch.name }),
+                                                },
+                                                {
+                                                  label: '双向结构 / 数据比对...',
+                                                  onClick: () =>
+                                                    openCompareTab({
+                                                      mode: 'schema',
+                                                      connId,
+                                                      connName: conn.name,
+                                                      driver: conn.driver,
+                                                      database: db.name,
+                                                      schema: sch.name,
+                                                    }),
                                                 },
                                                 {
                                                   label: `删除模式 ${sch.name}`,

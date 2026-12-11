@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"dbstudio/internal/catalog"
+	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
 	"dbstudio/internal/job"
@@ -36,6 +37,7 @@ type ServerConfig struct {
 	SchemaOps *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
 	Jobs      *job.Manager       // 可选：统一后台任务中心
 	Pipeline  *pipeline.Service  // 可选：7 合 1 数据搬运引擎
+	Compare   *compare.Service   // 可选：双向结构与数据比对引擎
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -51,6 +53,7 @@ type Server struct {
 	schemaOps *schemaops.Service
 	jobs      *job.Manager
 	pipeline  *pipeline.Service
+	compare   *compare.Service
 	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
@@ -90,6 +93,7 @@ func NewServer(cfg ServerConfig) *Server {
 	opsSvc := cfg.SchemaOps
 	jobMgr := cfg.Jobs
 	pipeSvc := cfg.Pipeline
+	cmpSvc := cfg.Compare
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
@@ -116,6 +120,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if pipeSvc == nil && jobMgr != nil {
 			pipeSvc = pipeline.NewService(cfg.Sessions, catSvc, jobMgr, dataDir)
 		}
+		if cmpSvc == nil {
+			cmpSvc = compare.NewService(cfg.Sessions, catSvc, jobMgr)
+		}
 	}
 
 	wsHub := newWSBroadcastHub()
@@ -137,6 +144,7 @@ func NewServer(cfg ServerConfig) *Server {
 		schemaOps: opsSvc,
 		jobs:      jobMgr,
 		pipeline:  pipeSvc,
+		compare:   cmpSvc,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
@@ -150,6 +158,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerSchemaOpsRoutes()
 	s.registerHistoryRoutes()
 	s.registerPipelineRoutes()
+	s.registerCompareRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 
