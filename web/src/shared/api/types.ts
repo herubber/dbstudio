@@ -1,0 +1,55 @@
+import type { components } from './schema';
+
+export type DialectSpec = components['schemas']['Spec'];
+export type ConnectionProfile = components['schemas']['ConnectionProfile'];
+export type SSLConfig = components['schemas']['SSLConfig'];
+export type SSHConfig = components['schemas']['SSHConfig'];
+export type ConnTestResult = components['schemas']['ConnTestResult'];
+export type Capabilities = components['schemas']['Capabilities'];
+export type OpenSessionResult = components['schemas']['OpenResult'];
+export type SessionSummary = components['schemas']['SessionSummary'];
+export type TxSnapshot = components['schemas']['TxSnapshot'];
+export type DatabaseInfo = components['schemas']['DatabaseInfo'];
+export type SchemaInfo = components['schemas']['SchemaInfo'];
+export type TableSummary = components['schemas']['TableSummary'];
+export type TableSchema = components['schemas']['TableSchema'];
+export type ColumnDef = components['schemas']['ColumnDef'];
+export type RoutineInfo = components['schemas']['RoutineInfo'];
+export type ColumnMeta = components['schemas']['ColumnMeta'];
+export type CompletionItem = components['schemas']['CompletionItem'];
+export type CompletionResponse = components['schemas']['CompletionResponse'];
+export type PageResponse = components['schemas']['PageResponse'];
+export type SplitStatementItem = components['schemas']['SplitStatementItem'];
+export type EditPlanResult = components['schemas']['EditPlanResult'];
+export type EditCandidate = components['schemas']['EditCandidate'];
+export type RowChange = components['schemas']['RowChange'];
+export type EditPreviewResult = components['schemas']['EditPreviewResult'];
+export type EditApplyResult = components['schemas']['EditApplyResult'];
+
+export interface WireBytes {
+  $bytes: string;
+  len: number;
+}
+
+export function isWireBytes(val: unknown): val is WireBytes {
+  return (
+    typeof val === 'object' &&
+    val !== null &&
+    '$bytes' in val &&
+    typeof (val as WireBytes).$bytes === 'string'
+  );
+}
+
+/** 从 Huma RFC 9457 ErrorModel 或常规异常中提取可读中文错误文案 */
+export function extractApiError(error: unknown, fallback = '请求失败'): string {
+  if (!error) return fallback;
+  if (typeof error === 'string') return error;
+  if (error instanceof Error) return error.message || fallback;
+  if (typeof error === 'object') {
+    const obj = error as Record<string, unknown>;
+    if (typeof obj.detail === 'string' && obj.detail) return obj.detail;
+    if (typeof obj.message === 'string' && obj.message) return obj.message;
+    if (typeof obj.title === 'string' && obj.title) return obj.title;
+  }
+  return fallback;
+}

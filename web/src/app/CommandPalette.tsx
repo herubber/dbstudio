@@ -1,0 +1,256 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  Command,
+  FilePlus2,
+  Moon,
+  PanelLeft,
+  Plus,
+  Search,
+  Sun,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { apiClient } from '@/shared/api/client';
+import { extractApiError } from '@/shared/api/types';
+import { DialectBadge } from '@/shared/ui/DialectBadge';
+import { useWorkbenchStore } from '@/entities/workbench/store';
+import { closeWorkbenchTab, openNewQueryTab } from '@/features/connections/sessionActions';
+
+interface PaletteAction {
+  id: string;
+  group: string;
+  label: string;
+  subtitle?: string;
+  driver?: string;
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close';
+  run: () => void;
+}
+
+/** 全局 Ctrl+K 命令面板（零外部依赖，全键盘导航） */
+export function CommandPalette() {
+  const open = useWorkbenchStore((s) => s.commandPaletteOpen);
+  const setOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
+  const theme = useWorkbenchStore((s) => s.theme);
+  const toggleTheme = useWorkbenchStore((s) => s.toggleTheme);
+  const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+  const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
+  const tabs = useWorkbenchStore((s) => s.tabs);
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+
+  const [query, setQuery] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const connsQuery = useQuery({
+    queryKey: ['connections'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/connections');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.connections;
+    },
+    enabled: open,
+  });
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setSelectedIdx(0);
+    }
+  }, [open]);
+
+  const actions = useMemo<PaletteAction[]>(() => {
+    const list: PaletteAction[] = [
+      {
+        id: 'new-conn',
+        group: '工作台',
+        label: '新建数据库连接',
+        subtitle: '打开 47 方言分类连接配置向导',
+        icon: 'plus',
+        run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'toggle-theme',
+        group: '工作台',
+        label: theme === 'dark' ? '切换为浅色主题 (Light)' : '切换为暗色主题 (Dark)',
+        subtitle: '立即生效并持久化到本地',
+        icon: 'theme',
+        run: () => toggleTheme(),
+      },
+      {
+        id: 'toggle-sidebar',
+        group: '工作台',
+        label: '展开 / 折叠左侧数据库导航树',
+        icon: 'sidebar',
+        run: () => toggleSidebar(),
+      },
+    ];
+
+    if (tabs.length > 0) {
+      list.push({
+        id: 'close-all-tabs',
+        group: '工作台',
+        label: '关闭全部查询页签并释放会话',
+        subtitle: `当前共 ${tabs.length} 个页签`,
+        icon: 'close',
+        run: () => {
+          for (const t of tabs) {
+            void closeWorkbenchTab(t.id);
+          }
+        },
+      });
+    }
+
+    for (const c of connsQuery.data ?? []) {
+      list.push({
+        id: `query-conn-${c.conn_id}`,
+        group: '快速新建查询',
+        label: `在「${c.name}」新建查询页签`,
+        subtitle: `${c.driver}${c.database ? ` · ${c.database}` : ''}`,
+        driver: c.driver,
+        icon: 'query',
+        run: () => openNewQueryTab(c, c.database ?? ''),
+      });
+    }
+
+    for (const t of tabs) {
+      list.push({
+        id: `switch-tab-${t.id}`,
+        group: '切换页签',
+        label: t.title,
+        subtitle: `${t.connName}${t.database ? ` / ${t.database}` : ''}`,
+        driver: t.driver,
+        icon: 'tab',
+        run: () => setActiveTab(t.id),
+      });
+    }
+
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        (a.subtitle ?? '').toLowerCase().includes(q) ||
+        a.group.toLowerCase().includes(q),
+    );
+  }, [
+    openConnectionDialog,
+    theme,
+    toggleTheme,
+    toggleSidebar,
+    tabs,
+    connsQuery.data,
+    setActiveTab,
+    query,
+  ]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query]);
+
+  if (!open) return null;
+
+  const execute = (action?: PaletteAction) => {
+    if (!action) return;
+    setOpen(false);
+    action.run();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-[1px] flex items-start justify-center pt-[14vh] px-4"
+      onClick={() => setOpen(false)}
+    >
+      <div
+        className="w-full max-w-xl rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-[var(--border-subtle)]">
+          <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setOpen(false);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelectedIdx((i) => Math.min(actions.length - 1, i + 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelectedIdx((i) => Math.max(0, i - 1));
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                execute(actions[selectedIdx]);
+              }
+            }}
+            placeholder="输入命令、连接名或页签标题...（↑↓ 选择，Enter 执行，Esc 关闭）"
+            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          />
+          <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-80 overflow-y-auto py-1.5">
+          {actions.length === 0 ? (
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">未匹配到任何命令</div>
+          ) : (
+            actions.map((item, idx) => {
+              const active = idx === selectedIdx;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onClick={() => execute(item)}
+                  className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs cursor-pointer ${
+                    active ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {item.driver ? (
+                    <DialectBadge driver={item.driver} size="xs" />
+                  ) : item.icon === 'plus' ? (
+                    <Plus className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+                  ) : item.icon === 'theme' ? (
+                    theme === 'dark' ? (
+                      <Sun className="w-4 h-4 text-[var(--accent-warning)] shrink-0" />
+                    ) : (
+                      <Moon className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+                    )
+                  ) : item.icon === 'sidebar' ? (
+                    <PanelLeft className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                  ) : item.icon === 'close' ? (
+                    <X className="w-4 h-4 text-[var(--accent-danger)] shrink-0" />
+                  ) : item.icon === 'query' ? (
+                    <FilePlus2 className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+                  ) : (
+                    <Terminal className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                  )}
+
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium truncate">{item.label}</div>
+                    {item.subtitle && (
+                      <div className="text-[11px] text-[var(--text-secondary)] truncate">{item.subtitle}</div>
+                    )}
+                  </div>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0">
+                    {item.group}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between px-3.5 py-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[10px] text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1">
+            <Command className="w-3 h-3" /> DBStudio 命令面板
+          </span>
+          <span>共 {actions.length} 项可用操作</span>
+        </div>
+      </div>
+    </div>
+  );
+}

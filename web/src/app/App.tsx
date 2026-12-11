@@ -1,142 +1,437 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Database, Moon, RefreshCw, Sun, Terminal } from 'lucide-react';
+import {
+  Command,
+  Database,
+  FilePlus2,
+  Moon,
+  PanelLeft,
+  Plus,
+  Sparkles,
+  Sun,
+  Table2,
+  X,
+} from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { resolveBasePath } from '@/shared/api/basePath';
-import { streamWS, type WSStatus } from '@/shared/api/wsClient';
+import { extractApiError } from '@/shared/api/types';
+import { DialectBadge } from '@/shared/ui/DialectBadge';
+import { FeedbackHost } from '@/shared/ui/Toast';
+import { useWorkbenchStore } from '@/entities/workbench/store';
+import { ConnectionDialog } from '@/features/connections/ConnectionDialog';
+import { NavigationTree } from '@/features/connections/NavigationTree';
+import { SourceViewerDialog } from '@/features/connections/SourceViewerDialog';
+import {
+  closeWorkbenchTab,
+  openNewQueryTab,
+} from '@/features/connections/sessionActions';
+import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
+import type { EditorSelectionSnapshot } from '@/features/query-workspace/SqlEditor';
+import { initWSQueryBridge } from '@/features/query-workspace/wsQueryBridge';
+import { CommandPalette } from './CommandPalette';
+import { StatusBar } from './StatusBar';
 
+interface TabContextMenu {
+  x: number;
+  y: number;
+  tabId: string;
+}
+
+/** DBStudio 主工作台壳层（全离线单二进制 IDE 布局） */
 export function App() {
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [wsStatus, setWsStatus] = useState<WSStatus>('closed');
-  const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
+  const theme = useWorkbenchStore((s) => s.theme);
+  const toggleTheme = useWorkbenchStore((s) => s.toggleTheme);
+  const sidebarOpen = useWorkbenchStore((s) => s.sidebarOpen);
+  const sidebarWidth = useWorkbenchStore((s) => s.sidebarWidth);
+  const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+  const setSidebarWidth = useWorkbenchStore((s) => s.setSidebarWidth);
+  const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
+  const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
 
+  const tabs = useWorkbenchStore((s) => s.tabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+
+  const [editorSelection, setEditorSelection] = useState<EditorSelectionSnapshot | null>(null);
+  const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
+
+  // 读取连接列表（用于欢迎页与顶部一键新建查询）
+  const connsQuery = useQuery({
+    queryKey: ['connections'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/connections');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.connections;
+    },
+  });
+
+  // 初始化主题 DOM 属性与全局 WS 实时流桥接
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   useEffect(() => {
-    const offStatus = streamWS.onStatus((next) => {
-      setWsStatus(next);
-      if (next === 'open') {
-        streamWS.send('system.ping', undefined, 'ping-init');
-      }
-    });
-    const offMsg = streamWS.onMessage((env) => {
-      if (env.type === 'system.pong') {
-        const payload = env.payload as { client_ts?: number } | undefined;
-        if (payload?.client_ts) {
-          setWsLatencyMs(Math.max(0, Date.now() - payload.client_ts));
-        }
-      }
-    });
-    streamWS.connect();
-    return () => {
-      offStatus();
-      offMsg();
-    };
+    return initWSQueryBridge();
   }, []);
 
-  const infoQuery = useQuery({
-    queryKey: ['system', 'info'],
-    queryFn: async () => {
-      const { data, error } = await apiClient.GET('/api/v1/system/info');
-      if (error || !data) {
-        throw new Error('获取系统信息失败');
+  // 注册全局快捷键 Ctrl+K / Cmd+K
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
       }
-      return data;
-    },
-  });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setCommandPaletteOpen]);
 
-  const build = infoQuery.data?.build;
+  useEffect(() => {
+    if (!tabCtxMenu) return;
+    const onClick = () => setTabCtxMenu(null);
+    window.addEventListener('click', onClick);
+    return () => window.removeEventListener('click', onClick);
+  }, [tabCtxMenu]);
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+
+  const handleStartSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      setSidebarWidth(startW + (ev.clientX - startX));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleQuickNewQuery = () => {
+    const conns = connsQuery.data ?? [];
+    if (conns.length === 0) {
+      openConnectionDialog(null);
+      return;
+    }
+    const target = (activeTab ? conns.find((c) => c.conn_id === activeTab.connId) : undefined) ?? conns[0]!;
+    openNewQueryTab(target, activeTab?.database || target.database || '');
+  };
+
+  const handleCloseOtherTabs = async (keepId: string) => {
+    const toClose = tabs.filter((t) => t.id !== keepId);
+    for (const t of toClose) {
+      await closeWorkbenchTab(t.id);
+    }
+  };
+
+  const handleCloseAllTabs = async () => {
+    const snapshot = [...tabs];
+    for (const t of snapshot) {
+      await closeWorkbenchTab(t.id);
+    }
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <header className="h-12 px-4 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="flex items-center gap-2.5">
-          <Database className="w-5 h-5 text-[var(--accent-primary)]" />
-          <span className="font-semibold tracking-tight">DBStudio</span>
-          <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-            {build ? `${build.version} · ${build.os}/${build.arch}` : 'Phase 0 基座'}
-          </span>
-        </div>
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* 顶部工作台标题与快捷工具栏 */}
+      <header className="h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="折叠 / 展开左侧对象树"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
 
-        <div className="flex items-center gap-3 text-xs">
-          <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span
-              className="w-2 h-2 rounded-full"
-              style={{
-                backgroundColor:
-                  wsStatus === 'open'
-                    ? 'var(--accent-success)'
-                    : wsStatus === 'connecting'
-                      ? 'var(--accent-warning)'
-                      : 'var(--accent-danger)',
-              }}
-            />
-            WS: {wsStatus}
-            {wsLatencyMs !== null && wsStatus === 'open' ? ` (${wsLatencyMs}ms)` : ''}
-          </span>
+          <div className="flex items-center gap-2 pr-2 border-r border-[var(--border-subtle)]">
+            <span className="w-6 h-6 rounded-md bg-[var(--accent-primary)] text-white inline-flex items-center justify-center font-bold text-xs shadow-sm">
+              DB
+            </span>
+            <span className="font-semibold text-sm tracking-tight">DBStudio</span>
+          </div>
 
           <button
             type="button"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            className="p-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-            title="切换明暗主题"
+            onClick={() => openConnectionDialog(null)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer"
           >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            <Plus className="w-3.5 h-3.5" />
+            新建连接
+          </button>
+
+          <button
+            type="button"
+            onClick={handleQuickNewQuery}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <FilePlus2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            新建查询
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] cursor-pointer"
+            title="打开命令面板 (Ctrl+K)"
+          >
+            <Command className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">命令面板</span>
+            <kbd className="px-1 py-0.2 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px]">
+              Ctrl+K
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="p-1.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title={theme === 'dark' ? '切换为浅色主题' : '切换为暗色主题'}
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4 text-[var(--accent-warning)]" /> : <Moon className="w-4 h-4 text-[var(--accent-primary)]" />}
           </button>
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-6">
-        <section className="w-full max-w-2xl rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 space-y-5 shadow-sm">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-semibold">DBStudio Next — Phase 0 契约与单二进制基座就绪</h1>
-              <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                OpenAPI 3.1 自动生成前端强类型 SDK + 单一 WebSocket 实时流 + 纯 Go 静态嵌入架构
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                void infoQuery.refetch();
-                streamWS.send('system.ping', undefined, `ping-${Date.now()}`);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+      {/* 主体分栏：左侧对象导航树 + 右侧多页签工作区 */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {sidebarOpen && (
+          <>
+            <aside
+              style={{ width: sidebarWidth }}
+              className="shrink-0 h-full border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              探测
-            </button>
-          </div>
+              <NavigationTree />
+            </aside>
+            <div
+              onMouseDown={handleStartSidebarResize}
+              className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/70 transition-colors"
+              title="拖拽调整导航栏宽度"
+            />
+          </>
+        )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-              <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                HTTP OpenAPI 控制面
-              </div>
-              <div className="mt-2 font-mono text-xs space-y-1">
-                <div>状态：{infoQuery.isLoading ? '加载中...' : infoQuery.isError ? '异常' : '已连接 (强类型 SDK)'}</div>
-                <div>Go 运行时：{build?.go_version ?? '-'}</div>
-                <div>反代前缀：{resolveBasePath() || '/'}</div>
-              </div>
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
+          {/* 多页签栏 */}
+          {tabs.length > 0 && (
+            <div className="h-9 shrink-0 flex items-center gap-0.5 px-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto select-none">
+              {tabs.map((t) => {
+                const isActive = t.id === activeTabId;
+                const inTx = t.tx.state !== 'idle';
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => setActiveTab(t.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setTabCtxMenu({ x: e.clientX, y: e.clientY, tabId: t.id });
+                    }}
+                    className={`group flex items-center gap-1.5 h-7 px-2.5 rounded-t-md border-t border-x text-xs cursor-pointer shrink-0 max-w-[220px] ${
+                      isActive
+                        ? 'bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium'
+                        : 'bg-transparent border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                    title={`${t.connName}${t.database ? ` / ${t.database}` : ''} (${t.driver})`}
+                  >
+                    <DialectBadge driver={t.driver} size="xs" />
+                    {t.kind === 'table-data' && (
+                      <Table2 className="w-3 h-3 text-[var(--accent-primary)] shrink-0" />
+                    )}
+                    <span className="truncate">{t.title}</span>
+                    {inTx && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warning)] animate-pulse shrink-0"
+                        title="此页签有未提交事务"
+                      />
+                    )}
+                    {t.sessionStatus === 'disconnected' && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
+                        title="已断开"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void closeWorkbenchTab(t.id);
+                      }}
+                      className="p-0.5 rounded hover:bg-[var(--bg-hover)] opacity-60 group-hover:opacity-100 cursor-pointer shrink-0"
+                      title="关闭页签并释放会话"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
+          )}
 
-            <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-              <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-[var(--accent-success)]" />
-                多形态与能力域
+          {/* 激活页签工作区 或 欢迎引导页 */}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {activeTab ? (
+              <QueryWorkspace
+                key={activeTab.id}
+                tab={activeTab}
+                onSelectionSnapshot={setEditorSelection}
+              />
+            ) : (
+              <div className="h-full flex items-center justify-center p-6 overflow-y-auto">
+                <div className="max-w-2xl w-full space-y-6">
+                  <div className="space-y-2">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] text-xs font-medium">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      全离线 · 跨平台 · 47 方言通用查询分析器
+                    </div>
+                    <h1 className="text-2xl font-bold tracking-tight">欢迎使用 DBStudio</h1>
+                    <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                      单二进制本地运行，零外网 CDN 依赖。支持 MySQL、PostgreSQL、KingbaseES、达梦、SQL Server、SQLite 等主流与国产信创数据库，提供两级独立对象树、流式查询真取消、方言智能补全与主键乐观锁结果直编。
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openConnectionDialog(null)}
+                      className="flex items-start gap-3 p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] text-left transition-colors cursor-pointer"
+                    >
+                      <span className="p-2 rounded-lg bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]">
+                        <Plus className="w-5 h-5" />
+                      </span>
+                      <div>
+                        <div className="text-sm font-semibold">新建数据库连接</div>
+                        <div className="text-xs text-[var(--text-secondary)] mt-1">
+                          配置直连、TLS 加密或进程内 SSH 隧道，AES-256-GCM 加密存储
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setCommandPaletteOpen(true)}
+                      className="flex items-start gap-3 p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] text-left transition-colors cursor-pointer"
+                    >
+                      <span className="p-2 rounded-lg bg-[var(--accent-success)]/15 text-[var(--accent-success)]">
+                        <Command className="w-5 h-5" />
+                      </span>
+                      <div>
+                        <div className="text-sm font-semibold">全局命令面板 (Ctrl+K)</div>
+                        <div className="text-xs text-[var(--text-secondary)] mt-1">
+                          快速切换连接、新建查询、切换暗浅主题与管理工作区
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* 已保存连接快速入口 */}
+                  {(connsQuery.data?.length ?? 0) > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+                        <Database className="w-3.5 h-3.5" />
+                        快速打开已保存连接
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(connsQuery.data ?? []).slice(0, 6).map((c) => (
+                          <button
+                            key={c.conn_id}
+                            type="button"
+                            onClick={() => openNewQueryTab(c, c.database ?? '')}
+                            className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                          >
+                            <DialectBadge driver={c.driver} />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-medium truncate">{c.name}</div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {c.driver === 'sqlite' ? c.file_path : `${c.host}:${c.port}`}
+                                {c.database ? ` / ${c.database}` : ''}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+                    <div>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] mr-1">
+                        Ctrl+Enter
+                      </kbd>
+                      运行 SQL
+                    </div>
+                    <div>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] mr-1">
+                        Ctrl+Shift+R
+                      </kbd>
+                      运行当前语句
+                    </div>
+                    <div>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] mr-1">
+                        Ctrl+Space
+                      </kbd>
+                      智能补全
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="mt-2 font-mono text-xs space-y-1">
-                <div>支持形态：{infoQuery.data?.modes?.join(' / ') ?? '-'}</div>
-                <div>流协议版本：v{infoQuery.data?.protocol_version ?? 1}</div>
-                <div>已启用特性：{infoQuery.data?.features?.length ?? 0} 项</div>
-              </div>
-            </div>
+            )}
           </div>
-        </section>
-      </main>
+        </main>
+      </div>
+
+      {/* 底部状态栏 */}
+      <StatusBar editorSelection={activeTab ? editorSelection : null} />
+
+      {/* 页签右键菜单 */}
+      {tabCtxMenu && (
+        <div
+          style={{ left: Math.min(tabCtxMenu.x, window.innerWidth - 170), top: tabCtxMenu.y }}
+          className="fixed z-50 w-40 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              void closeWorkbenchTab(tabCtxMenu.tabId);
+              setTabCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            关闭当前页签
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleCloseOtherTabs(tabCtxMenu.tabId);
+              setTabCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            关闭其他页签
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleCloseAllTabs();
+              setTabCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] text-[var(--accent-danger)] cursor-pointer"
+          >
+            关闭全部页签
+          </button>
+        </div>
+      )}
+
+      {/* 全局弹窗与反馈宿主 */}
+      <ConnectionDialog />
+      <SourceViewerDialog />
+      <CommandPalette />
+      <FeedbackHost />
     </div>
   );
 }

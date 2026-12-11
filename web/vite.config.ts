@@ -7,7 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  // 相对资源路径：同一份构建产物挂载在根路径或任意反代子路径下均免重编
+  // 相对资源路径：同一份构建产物挂载在根路径或任意反代子路径下均免重编，且 100% 离线无 CDN
   base: './',
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -19,6 +19,25 @@ export default defineConfig({
     // 信创与国产浏览器内核兼容红线（Chromium >= 90）
     target: 'chrome90',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom', 'zustand', '@tanstack/react-query'],
+          'vendor-codemirror': [
+            'codemirror',
+            '@codemirror/view',
+            '@codemirror/state',
+            '@codemirror/language',
+            '@codemirror/lang-sql',
+            '@codemirror/autocomplete',
+            '@codemirror/commands',
+            '@codemirror/search',
+            '@lezer/highlight',
+          ],
+          'vendor-ui': ['lucide-react', '@radix-ui/react-dialog', '@tanstack/react-virtual'],
+        },
+      },
+    },
   },
   server: {
     port: 5173,

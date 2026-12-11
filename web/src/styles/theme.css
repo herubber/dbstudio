@@ -1,31 +1,61 @@
 @import "tailwindcss";
 
-/* 语义化双主题 Design Tokens：严禁在业务组件内写死暗色/浅色十六进制色值 */
+/* 专业 IDE 级暗/浅双主题语义 Design Tokens（100% 本地系统字体，零外网 CDN） */
 :root,
 [data-theme="dark"] {
-  --bg-canvas: #0f1117;
+  --bg-canvas: #0d1117;
   --bg-surface: #161b22;
-  --bg-elevated: #1f2633;
-  --border-subtle: #2b3344;
+  --bg-elevated: #1e2530;
+  --bg-hover: #263041;
+  --bg-active: #1d3557;
+  --bg-input: #0b0f15;
+  --border-subtle: #2b3445;
+  --border-strong: #3d4a60;
   --text-primary: #e6edf3;
   --text-secondary: #8b949e;
+  --text-muted: #657080;
   --accent-primary: #3b82f6;
+  --accent-primary-hover: #2563eb;
   --accent-success: #22c55e;
   --accent-warning: #f59e0b;
   --accent-danger: #ef4444;
+  --grid-header-bg: #18202c;
+  --grid-row-alt: #121720;
+  --grid-dirty-bg: rgba(245, 158, 11, 0.16);
+  --grid-deleted-bg: rgba(239, 68, 68, 0.16);
+  --grid-inserted-bg: rgba(34, 197, 94, 0.15);
+  --null-badge-bg: rgba(139, 148, 158, 0.16);
+  --blob-badge-bg: rgba(168, 85, 247, 0.18);
+  --blob-badge-text: #c084fc;
+  --scrollbar-thumb: #334155;
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f6f8fa;
+  --bg-canvas: #f5f7fa;
   --bg-surface: #ffffff;
-  --bg-elevated: #eef2f6;
-  --border-subtle: #d0d7de;
-  --text-primary: #1f2328;
-  --text-secondary: #59636e;
+  --bg-elevated: #eef2f7;
+  --bg-hover: #e2e8f0;
+  --bg-active: #dbeafe;
+  --bg-input: #ffffff;
+  --border-subtle: #d4dce6;
+  --border-strong: #b4c0d0;
+  --text-primary: #1a2230;
+  --text-secondary: #526071;
+  --text-muted: #7a889b;
   --accent-primary: #2563eb;
+  --accent-primary-hover: #1d4ed8;
   --accent-success: #16a34a;
   --accent-warning: #d97706;
   --accent-danger: #dc2626;
+  --grid-header-bg: #f1f5f9;
+  --grid-row-alt: #f8fafc;
+  --grid-dirty-bg: rgba(245, 158, 11, 0.16);
+  --grid-deleted-bg: rgba(239, 68, 68, 0.12);
+  --grid-inserted-bg: rgba(34, 197, 94, 0.14);
+  --null-badge-bg: rgba(100, 116, 139, 0.12);
+  --blob-badge-bg: rgba(147, 51, 234, 0.12);
+  --blob-badge-text: #7e22ce;
+  --scrollbar-thumb: #cbd5e1;
 }
 
 html,
@@ -33,8 +63,42 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
   -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-code {
+  font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+}
+
+/* 细窄统一滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* CodeMirror 6 全高贴合容器 */
+.cm-editor {
+  height: 100%;
+  outline: none !important;
+  font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+}
+.cm-scroller {
+  overflow: auto;
 }

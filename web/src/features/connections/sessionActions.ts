@@ -1,0 +1,169 @@
+import { apiClient } from '@/shared/api/client';
+import { streamWS } from '@/shared/api/wsClient';
+import { extractApiError, type ConnectionProfile } from '@/shared/api/types';
+import { defaultTx, useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
+import { tabRuntime } from '@/entities/query/tabRuntimeStore';
+import { toast } from '@/shared/ui/Toast';
+
+function newId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 打开或收养一个页签对应的持久会话（刷新后自动凭原 session_id 收养未提交事务） */
+export async function ensureTabSession(tabId: string): Promise<string | null> {
+  const store = useWorkbenchStore.getState();
+  const tab = store.tabs.find((t) => t.id === tabId);
+  if (!tab) return null;
+  if (tab.sessionStatus === 'open' && tab.sessionId) {
+    return tab.sessionId;
+  }
+
+  store.updateTab(tabId, { sessionStatus: 'connecting', sessionError: undefined });
+  const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
+    body: {
+      session_id: tab.sessionId,
+      conn_id: tab.connId,
+      mode: 'persistent',
+      database: tab.database || undefined,
+      owner_client_id: streamWS.getClientID() ?? undefined,
+    },
+  });
+
+  if (error || !data) {
+    const msg = extractApiError(error, '建立数据库会话失败');
+    store.updateTab(tabId, { sessionStatus: 'failed', sessionError: msg });
+    toast.error('会话连接失败', msg);
+    return null;
+  }
+
+  store.updateTab(tabId, {
+    sessionId: data.session_id,
+    database: data.database || tab.database,
+    capabilities: data.capabilities,
+    tx: data.tx,
+    sessionStatus: 'open',
+    sessionError: undefined,
+    adoptedBanner: data.adopted && data.tx.state !== 'idle',
+  });
+  return data.session_id;
+}
+
+/** 新建空白查询页签并自动异步建连 */
+export function openNewQueryTab(conn: ConnectionProfile, database = '', schema = '', initialSQL = ''): string {
+  const tabId = newId('tab');
+  const sessionId = newId('sess');
+  const dbName = database || conn.database || '';
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'query',
+    title: dbName ? `${conn.name} · ${dbName}` : conn.name,
+    connId: conn.conn_id ?? '',
+    connName: conn.name,
+    driver: conn.driver,
+    database: dbName,
+    schema,
+    sql: initialSQL,
+    sessionId,
+    sessionStatus: 'connecting',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  void ensureTabSession(tabId);
+  return tabId;
+}
+
+/** 双击表节点打开表数据预览与可编辑页签 */
+export function openTableDataTab(
+  conn: ConnectionProfile,
+  database: string,
+  schema: string,
+  tableName: string,
+): string {
+  const qualified = formatQualifiedForSelect(conn.driver, schema, tableName);
+  const previewSQL =
+    conn.driver === 'sqlserver'
+      ? `SELECT TOP 200 * FROM ${qualified}`
+      : `SELECT * FROM ${qualified} LIMIT 200`;
+
+  const tabId = newId('tab');
+  const sessionId = newId('sess');
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'table-data',
+    title: schema ? `${schema}.${tableName}` : tableName,
+    connId: conn.conn_id ?? '',
+    connName: conn.name,
+    driver: conn.driver,
+    database: database || conn.database || '',
+    schema,
+    tableName,
+    sql: previewSQL,
+    sessionId,
+    sessionStatus: 'connecting',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  return tabId;
+}
+
+function formatQualifiedForSelect(driver: string, schema: string, table: string): string {
+  const quote = (ident: string) => {
+    if (driver === 'mysql' || driver === 'mariadb' || driver === 'tidb' || driver === 'clickhouse' || driver === 'doris') {
+      return `\`${ident.replace(/`/g, '``')}\``;
+    }
+    if (driver === 'sqlserver') {
+      return `[${ident.replace(/\]/g, ']]')}]`;
+    }
+    return `"${ident.replace(/"/g, '""')}"`;
+  };
+  return schema ? `${quote(schema)}.${quote(table)}` : quote(table);
+}
+
+/** 关闭单个页签并显式释放其服务端会话（不进宽限期） */
+export async function closeWorkbenchTab(tabId: string): Promise<void> {
+  const store = useWorkbenchStore.getState();
+  const tab = store.tabs.find((t) => t.id === tabId);
+  store.closeTab(tabId);
+  tabRuntime.remove(tabId);
+  if (tab?.sessionId && tab.sessionStatus === 'open') {
+    await apiClient.POST('/api/v1/sessions/{session_id}/close', {
+      params: { path: { session_id: tab.sessionId } },
+    });
+  }
+}
+
+/** 断开整个连接（方案 A：保留页签 SQL 草稿，服务端按作用域释放全部关联会话） */
+export async function closeConnectionScope(connId: string): Promise<void> {
+  const store = useWorkbenchStore.getState();
+  await apiClient.POST('/api/v1/sessions/close-scope', {
+    body: { conn_id: connId, only_disposable: false },
+  });
+  store.clearConnectionTreeState(connId);
+  store.disconnectTabsByScope(connId);
+}
+
+/** 仅关闭单个数据库（同连接其他已打开库和页签完全不受影响） */
+export async function closeDatabaseScope(connId: string, database: string): Promise<void> {
+  const store = useWorkbenchStore.getState();
+  await apiClient.POST('/api/v1/sessions/close-scope', {
+    body: { conn_id: connId, database, only_disposable: false },
+  });
+  store.removeOpenedDatabase(connId, database);
+  store.disconnectTabsByScope(connId, database);
+}
+
+/** 刷新或 WS 重连后，自动重新连接所有非主动断开的页签（宽限期内同 ID 零感收养） */
+export async function restoreTabsAfterReconnect(): Promise<void> {
+  const tabs = useWorkbenchStore.getState().tabs;
+  for (const t of tabs) {
+    if (t.sessionStatus !== 'disconnected' && t.sessionStatus !== 'open') {
+      await ensureTabSession(t.id);
+    }
+  }
+}
