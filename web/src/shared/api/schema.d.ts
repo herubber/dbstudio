@@ -124,6 +124,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询近期 SQL 执行历史记录 */
+        get: operations["listSQLHistory"];
+        put?: never;
+        post?: never;
+        /** 清空全部 SQL 执行历史 */
+        delete: operations["clearSQLHistory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/query/complete": {
         parameters: {
             query?: never;
@@ -220,6 +238,108 @@ export interface paths {
         put?: never;
         /** 按方言规则切分 SQL 脚本、语义分类并提取命名参数 */
         post: operations["splitSQL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/ddl/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行已预览确认的 DDL 语句列表并自动失效会话补全缓存 */
+        post: operations["applyDDL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/dictionary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 批量自省并导出 Markdown 或 100% 离线自包含 HTML 数据字典 */
+        post: operations["exportDictionary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 批量自省表结构与外键关系，生成离线 ER 图节点与关系边 */
+        post: operations["getERDiagram"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/object/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 生成库/模式/表/视图/例程运维操作（新建/重命名/清空/复制结构/删除）的预览 DDL */
+        post: operations["previewObjectOp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/table/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 根据权威 TableSchema 预览建表/改表（含 SQLite 整表重建）DDL 与风险提示 */
+        post: operations["previewTableDesign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/table/quick-sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于表结构一键生成 SELECT / INSERT / UPDATE / DELETE / CREATE DDL 模板 */
+        post: operations["quickTableSQL"];
         delete?: never;
         options?: never;
         head?: never;
@@ -515,6 +635,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/snippets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出已收藏的常用 SQL 片段 */
+        get: operations["listSnippets"];
+        put?: never;
+        /** 新建或更新 SQL 收藏片段 */
+        post: operations["saveSnippet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippets/{snippet_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定 SQL 收藏片段 */
+        delete: operations["deleteSnippet"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/info": {
         parameters: {
             query?: never;
@@ -536,6 +691,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ApplyDDLRequestBody: {
+            session_id: string;
+            statements: string[] | null;
+        };
+        ApplyDDLResult: {
+            /** Format: int64 */
+            executed_count: number;
+            statements: string[];
+            tx?: components["schemas"]["TxSnapshot"];
+        };
         AutocommitRequestBody: {
             /** @description 是否开启自动提交 */
             enabled: boolean;
@@ -579,6 +744,9 @@ export interface components {
         CheckDef: {
             expression: string;
             name: string;
+        };
+        ClearHistoryResponseBody: {
+            cleared: boolean;
         };
         CloneConnectionRequestBody: {
             /** @description 可选：克隆后的新名称（留空则自动追加副本后缀） */
@@ -717,6 +885,11 @@ export interface components {
             /** @description 已保存的连接列表（已脱敏） */
             connections: components["schemas"]["ConnectionProfile"][];
         };
+        DDLPlan: {
+            requires_rebuild: boolean;
+            statements: string[];
+            warnings: string[];
+        };
         DatabaseInfo: {
             charset?: string;
             collation?: string;
@@ -732,9 +905,63 @@ export interface components {
             closed_session_ids: string[];
             deleted: boolean;
         };
+        DeleteSnippetResponseBody: {
+            deleted: boolean;
+        };
         DialectsResponseBody: {
             /** @description 全部 47 个受支持数据库方言规格 */
             dialects: components["schemas"]["Spec"][];
+        };
+        DictionaryExportRequestBody: {
+            /** @enum {string} */
+            format: "markdown" | "html";
+            schema?: string;
+            session_id: string;
+            tables?: string[] | null;
+        };
+        DictionaryResult: {
+            content: string;
+            filename: string;
+            /** @enum {string} */
+            format: "markdown" | "html";
+            /** Format: int64 */
+            table_count: number;
+        };
+        ERColumn: {
+            comment?: string;
+            data_type: string;
+            is_foreign_key: boolean;
+            is_primary_key: boolean;
+            name: string;
+            nullable: boolean;
+        };
+        ERDiagram: {
+            database?: string;
+            edges: components["schemas"]["EREdge"][];
+            nodes: components["schemas"]["ERNode"][];
+            schema?: string;
+        };
+        ERDiagramRequestBody: {
+            schema?: string;
+            session_id: string;
+            tables?: string[] | null;
+        };
+        EREdge: {
+            id: string;
+            name: string;
+            on_delete?: string;
+            on_update?: string;
+            source_column: string;
+            source_node_id: string;
+            target_column: string;
+            target_node_id: string;
+        };
+        ERNode: {
+            columns: components["schemas"]["ERColumn"][];
+            comment?: string;
+            id: string;
+            schema?: string;
+            table: string;
         };
         EditApplyResult: {
             /** Format: int64 */
@@ -858,6 +1085,24 @@ export interface components {
             primary: boolean;
             unique: boolean;
         };
+        ListHistoryResponseBody: {
+            items: components["schemas"]["SQLHistoryEntry"][];
+        };
+        ListSnippetsResponseBody: {
+            items: components["schemas"]["SQLSnippet"][];
+        };
+        ObjectOpPreviewRequestBody: {
+            /** @enum {string} */
+            action: "create_database" | "drop_database" | "create_schema" | "drop_schema" | "rename_table" | "truncate_table" | "duplicate_table_structure" | "drop_object";
+            cascade?: boolean;
+            charset?: string;
+            collation?: string;
+            kind?: string;
+            name: string;
+            new_name?: string;
+            schema?: string;
+            session_id: string;
+        };
         ObjectSourceResponseBody: {
             kind: string;
             name: string;
@@ -916,6 +1161,16 @@ export interface components {
             query_ms: number;
             rows: (unknown[] | null)[];
         };
+        QuickSQLRequestBody: {
+            schema?: string;
+            session_id: string;
+            table: string;
+            /** @enum {string} */
+            template_kind: "select" | "insert" | "update" | "delete" | "create";
+        };
+        QuickSQLResponseBody: {
+            sql: string;
+        };
         RebindSessionRequestBody: {
             /** @description 要切换的目标数据库名 */
             database: string;
@@ -944,6 +1199,32 @@ export interface components {
             };
             /** @enum {string} */
             op: "insert" | "update" | "delete";
+        };
+        SQLHistoryEntry: {
+            conn_id?: string;
+            conn_name?: string;
+            database?: string;
+            dialect?: string;
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string;
+            /** Format: int64 */
+            executed_at_ms: number;
+            id: string;
+            /** Format: int64 */
+            rows_affected: number;
+            sql: string;
+            status: string;
+        };
+        SQLSnippet: {
+            category?: string;
+            description?: string;
+            dialect?: string;
+            id?: string;
+            sql: string;
+            title: string;
+            /** Format: int64 */
+            updated_at_ms?: number;
         };
         SSHConfig: {
             /**
@@ -1086,6 +1367,18 @@ export interface components {
              * @example 1
              */
             protocol_version: number;
+        };
+        TableDesignPreviewRequestBody: {
+            desired: components["schemas"]["TableSchema"];
+            /**
+             * @description create 新建表，alter 修改已有表
+             * @enum {string}
+             */
+            mode: "create" | "alter";
+            original_schema?: string;
+            original_table?: string;
+            quote_mode?: string;
+            session_id: string;
         };
         TableSchema: {
             charset?: string;
@@ -1401,6 +1694,68 @@ export interface operations {
             };
         };
     };
+    listSQLHistory: {
+        parameters: {
+            query?: {
+                /** @description 按 SQL 文本、连接名或库名过滤 */
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListHistoryResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    clearSQLHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearHistoryResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     completeSQL: {
         parameters: {
             query?: never;
@@ -1586,6 +1941,204 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SplitSQLResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    applyDDL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyDDLRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyDDLResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    exportDictionary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictionaryExportRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ERDiagramRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERDiagram"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    previewObjectOp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObjectOpPreviewRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DDLPlan"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    previewTableDesign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TableDesignPreviewRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DDLPlan"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    quickTableSQL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuickSQLRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuickSQLResponseBody"];
                 };
             };
             /** @description Error */
@@ -2159,6 +2712,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TxSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listSnippets: {
+        parameters: {
+            query?: {
+                /** @description 按标题、分组或 SQL 内容过滤 */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSnippetsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    saveSnippet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SQLSnippet"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SQLSnippet"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteSnippet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteSnippetResponseBody"];
                 };
             };
             /** @description Error */

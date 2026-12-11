@@ -62,6 +62,7 @@ interface SqlEditorProps {
   onSelectionChange?: (snap: EditorSelectionSnapshot) => void;
   onRunAll: () => void;
   onRunCurrent: () => void;
+  onFormat?: () => void;
 }
 
 const LOCAL_FALLBACK_KEYWORDS = [
@@ -111,6 +112,7 @@ export function SqlEditor({
   onSelectionChange,
   onRunAll,
   onRunCurrent,
+  onFormat,
 }: SqlEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -127,6 +129,7 @@ export function SqlEditor({
     onSelectionChange,
     onRunAll,
     onRunCurrent,
+    onFormat,
   });
   propsRef.current = {
     sessionId,
@@ -136,6 +139,7 @@ export function SqlEditor({
     onSelectionChange,
     onRunAll,
     onRunCurrent,
+    onFormat,
   };
 
   useEffect(() => {
@@ -263,6 +267,16 @@ export function SqlEditor({
           run: () => {
             propsRef.current.onRunCurrent();
             return true;
+          },
+        },
+        {
+          key: 'Shift-Alt-f',
+          run: () => {
+            if (propsRef.current.onFormat) {
+              propsRef.current.onFormat();
+              return true;
+            }
+            return false;
           },
         },
         {

@@ -9,8 +9,16 @@ function newId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/** 飞行中会话建连 Promise 去重表：彻底消灭 React StrictMode 或并发 ensureTabSession 引发的 409 Conflict */
+const inFlightSessionOpens = new Map<string, Promise<string | null>>();
+
 /** 打开或收养一个页签对应的持久会话（刷新后自动凭原 session_id 收养未提交事务） */
 export async function ensureTabSession(tabId: string): Promise<string | null> {
+  const existingPromise = inFlightSessionOpens.get(tabId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   const store = useWorkbenchStore.getState();
   const tab = store.tabs.find((t) => t.id === tabId);
   if (!tab) return null;
@@ -18,34 +26,43 @@ export async function ensureTabSession(tabId: string): Promise<string | null> {
     return tab.sessionId;
   }
 
-  store.updateTab(tabId, { sessionStatus: 'connecting', sessionError: undefined });
-  const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
-    body: {
-      session_id: tab.sessionId,
-      conn_id: tab.connId,
-      mode: 'persistent',
-      database: tab.database || undefined,
-      owner_client_id: streamWS.getClientID() ?? undefined,
-    },
-  });
+  const task = (async (): Promise<string | null> => {
+    store.updateTab(tabId, { sessionStatus: 'connecting', sessionError: undefined });
+    const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
+      body: {
+        session_id: tab.sessionId,
+        conn_id: tab.connId,
+        mode: 'persistent',
+        database: tab.database || undefined,
+        owner_client_id: streamWS.getClientID() ?? undefined,
+      },
+    });
 
-  if (error || !data) {
-    const msg = extractApiError(error, '建立数据库会话失败');
-    store.updateTab(tabId, { sessionStatus: 'failed', sessionError: msg });
-    toast.error('会话连接失败', msg);
-    return null;
+    if (error || !data) {
+      const msg = extractApiError(error, '建立数据库会话失败');
+      store.updateTab(tabId, { sessionStatus: 'failed', sessionError: msg });
+      toast.error('会话连接失败', msg);
+      return null;
+    }
+
+    store.updateTab(tabId, {
+      sessionId: data.session_id,
+      database: data.database || tab.database,
+      capabilities: data.capabilities,
+      tx: data.tx,
+      sessionStatus: 'open',
+      sessionError: undefined,
+      adoptedBanner: data.adopted && data.tx.state !== 'idle',
+    });
+    return data.session_id;
+  })();
+
+  inFlightSessionOpens.set(tabId, task);
+  try {
+    return await task;
+  } finally {
+    inFlightSessionOpens.delete(tabId);
   }
-
-  store.updateTab(tabId, {
-    sessionId: data.session_id,
-    database: data.database || tab.database,
-    capabilities: data.capabilities,
-    tx: data.tx,
-    sessionStatus: 'open',
-    sessionError: undefined,
-    adoptedBanner: data.adopted && data.tx.state !== 'idle',
-  });
-  return data.session_id;
 }
 
 /** 新建空白查询页签并自动异步建连 */
@@ -156,6 +173,72 @@ export async function closeDatabaseScope(connId: string, database: string): Prom
   });
   store.removeOpenedDatabase(connId, database);
   store.disconnectTabsByScope(connId, database);
+}
+
+/** 打开可视化设计表页签（新建表或编辑已有表） */
+export function openTableDesignerTab(
+  conn: ConnectionProfile,
+  database: string,
+  schema: string,
+  tableName = '',
+  mode: 'create' | 'alter' = tableName ? 'alter' : 'create',
+): string {
+  const tabId = newId('des');
+  const sessionId = newId('sess');
+  const dbName = database || conn.database || '';
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'table-designer',
+    designerMode: mode,
+    title: mode === 'create' ? `新建表 · ${dbName || conn.name}` : `设计 ${schema ? `${schema}.` : ''}${tableName}`,
+    connId: conn.conn_id ?? '',
+    connName: conn.name,
+    driver: conn.driver,
+    database: dbName,
+    schema,
+    tableName,
+    sql: '',
+    sessionId,
+    sessionStatus: 'connecting',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  void ensureTabSession(tabId);
+  return tabId;
+}
+
+/** 打开离线 ER 关系图页签 */
+export function openERDiagramTab(
+  conn: ConnectionProfile,
+  database: string,
+  schema = '',
+): string {
+  const tabId = newId('er');
+  const sessionId = newId('sess');
+  const dbName = database || conn.database || '';
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'er-diagram',
+    title: `ER 图 · ${schema || dbName || conn.name}`,
+    connId: conn.conn_id ?? '',
+    connName: conn.name,
+    driver: conn.driver,
+    database: dbName,
+    schema,
+    sql: '',
+    sessionId,
+    sessionStatus: 'connecting',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  void ensureTabSession(tabId);
+  return tabId;
 }
 
 /** 打开一个不占数据库连接的纯文本/JSON/CSV/SQL 输出编辑器页签（方便剪贴板受限时自由全选复制或二次编辑） */

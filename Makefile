@@ -1,4 +1,4 @@
-.PHONY: help gen-api dev-backend dev-web build-web build build-all test lint clean upgrade-go
+.PHONY: help gen-api dev-backend dev-web build-web build build-all test e2e lint clean upgrade-go
 
 GO := /mnt/sdb/sdk/go/bin/go
 ifeq ($(wildcard $(GO)),)
@@ -21,6 +21,7 @@ help:
 	@echo "  make dev-backend  启动后端开发服务（127.0.0.1:8520）"
 	@echo "  make dev-web      启动前端 Vite 开发服务"
 	@echo "  make test         运行 Go 单元测试 + 前端类型检查"
+	@echo "  make e2e          启动单二进制运行双层自动化 E2E（API+WS 与真浏览器 Playwright）"
 	@echo "  make build        编译前端并生成内嵌前端的静态单二进制 bin/dbstudio"
 	@echo "  make build-all    静态交叉编译 Linux(amd64/arm64/loong64) + Windows + macOS"
 	@echo "  make upgrade-go   升级本机 Go 工具链至官方最新稳定版"
@@ -60,6 +61,9 @@ test:
 	$(GO) test -race ./...
 	$(GO) vet ./...
 	$(WEB_RUN) typecheck
+
+e2e: build
+	bun run e2e/run.ts
 
 lint:
 	$(GO) vet ./...

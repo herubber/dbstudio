@@ -25,6 +25,16 @@ export type EditCandidate = components['schemas']['EditCandidate'];
 export type RowChange = components['schemas']['RowChange'];
 export type EditPreviewResult = components['schemas']['EditPreviewResult'];
 export type EditApplyResult = components['schemas']['EditApplyResult'];
+export type DDLPlan = components['schemas']['DDLPlan'];
+export type IndexDef = components['schemas']['IndexDef'];
+export type ForeignKeyDef = components['schemas']['ForeignKeyDef'];
+export type CheckDef = components['schemas']['CheckDef'];
+export type ERDiagram = components['schemas']['ERDiagram'];
+export type ERNode = components['schemas']['ERNode'];
+export type EREdge = components['schemas']['EREdge'];
+export type DictionaryResult = components['schemas']['DictionaryResult'];
+export type SQLHistoryEntry = components['schemas']['SQLHistoryEntry'];
+export type SQLSnippet = components['schemas']['SQLSnippet'];
 
 export interface WireBytes {
   $bytes: string;

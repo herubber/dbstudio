@@ -1,6 +1,51 @@
 {
   "components": {
     "schemas": {
+      "ApplyDDLRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "statements"
+        ],
+        "type": "object"
+      },
+      "ApplyDDLResult": {
+        "additionalProperties": false,
+        "properties": {
+          "executed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tx": {
+            "$ref": "#/components/schemas/TxSnapshot"
+          }
+        },
+        "required": [
+          "executed_count",
+          "statements"
+        ],
+        "type": "object"
+      },
       "AutocommitRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -123,6 +168,18 @@
         "required": [
           "name",
           "expression"
+        ],
+        "type": "object"
+      },
+      "ClearHistoryResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared"
         ],
         "type": "object"
       },
@@ -489,6 +546,32 @@
         ],
         "type": "object"
       },
+      "DDLPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "requires_rebuild": {
+            "type": "boolean"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "statements",
+          "warnings",
+          "requires_rebuild"
+        ],
+        "type": "object"
+      },
       "DatabaseInfo": {
         "additionalProperties": false,
         "properties": {
@@ -548,6 +631,18 @@
         ],
         "type": "object"
       },
+      "DeleteSnippetResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
       "DialectsResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -561,6 +656,217 @@
         },
         "required": [
           "dialects"
+        ],
+        "type": "object"
+      },
+      "DictionaryExportRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "markdown",
+              "html"
+            ],
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "format"
+        ],
+        "type": "object"
+      },
+      "DictionaryResult": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "markdown",
+              "html"
+            ],
+            "type": "string"
+          },
+          "table_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "format",
+          "filename",
+          "table_count",
+          "content"
+        ],
+        "type": "object"
+      },
+      "ERColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": "string"
+          },
+          "is_foreign_key": {
+            "type": "boolean"
+          },
+          "is_primary_key": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "data_type",
+          "nullable",
+          "is_primary_key",
+          "is_foreign_key"
+        ],
+        "type": "object"
+      },
+      "ERDiagram": {
+        "additionalProperties": false,
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/EREdge"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ERNode"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "ERDiagramRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "EREdge": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on_delete": {
+            "type": "string"
+          },
+          "on_update": {
+            "type": "string"
+          },
+          "source_column": {
+            "type": "string"
+          },
+          "source_node_id": {
+            "type": "string"
+          },
+          "target_column": {
+            "type": "string"
+          },
+          "target_node_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source_node_id",
+          "source_column",
+          "target_node_id",
+          "target_column"
+        ],
+        "type": "object"
+      },
+      "ERNode": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumn"
+            },
+            "type": "array"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "table",
+          "columns"
         ],
         "type": "object"
       },
@@ -945,6 +1251,84 @@
         ],
         "type": "object"
       },
+      "ListHistoryResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SQLHistoryEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListSnippetsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SQLSnippet"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ObjectOpPreviewRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create_database",
+              "drop_database",
+              "create_schema",
+              "drop_schema",
+              "rename_table",
+              "truncate_table",
+              "duplicate_table_structure",
+              "drop_object"
+            ],
+            "type": "string"
+          },
+          "cascade": {
+            "type": "boolean"
+          },
+          "charset": {
+            "type": "string"
+          },
+          "collation": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "new_name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "action",
+          "name"
+        ],
+        "type": "object"
+      },
       "ObjectSourceResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -1128,6 +1512,48 @@
         ],
         "type": "object"
       },
+      "QuickSQLRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "template_kind": {
+            "enum": [
+              "select",
+              "insert",
+              "update",
+              "delete",
+              "create"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "table",
+          "template_kind"
+        ],
+        "type": "object"
+      },
+      "QuickSQLResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "type": "object"
+      },
       "RebindSessionRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -1209,6 +1635,88 @@
         },
         "required": [
           "op"
+        ],
+        "type": "object"
+      },
+      "SQLHistoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "conn_name": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "executed_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "rows_affected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "sql",
+          "status",
+          "duration_ms",
+          "rows_affected",
+          "executed_at_ms"
+        ],
+        "type": "object"
+      },
+      "SQLSnippet": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "title",
+          "sql"
         ],
         "type": "object"
       },
@@ -1645,6 +2153,40 @@
           "base_path",
           "modes",
           "features"
+        ],
+        "type": "object"
+      },
+      "TableDesignPreviewRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "desired": {
+            "$ref": "#/components/schemas/TableSchema"
+          },
+          "mode": {
+            "description": "create 新建表，alter 修改已有表",
+            "enum": [
+              "create",
+              "alter"
+            ],
+            "type": "string"
+          },
+          "original_schema": {
+            "type": "string"
+          },
+          "original_table": {
+            "type": "string"
+          },
+          "quote_mode": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "mode",
+          "desired"
         ],
         "type": "object"
       },
@@ -2153,6 +2695,88 @@
         ]
       }
     },
+    "/api/v1/history": {
+      "delete": {
+        "operationId": "clearSQLHistory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearHistoryResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "清空全部 SQL 执行历史",
+        "tags": [
+          "History"
+        ]
+      },
+      "get": {
+        "operationId": "listSQLHistory",
+        "parameters": [
+          {
+            "description": "按 SQL 文本、连接名或库名过滤",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "按 SQL 文本、连接名或库名过滤",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListHistoryResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询近期 SQL 执行历史记录",
+        "tags": [
+          "History"
+        ]
+      }
+    },
     "/api/v1/query/complete": {
       "post": {
         "operationId": "completeSQL",
@@ -2396,6 +3020,252 @@
         "summary": "按方言规则切分 SQL 脚本、语义分类并提取命名参数",
         "tags": [
           "Query"
+        ]
+      }
+    },
+    "/api/v1/schema/ddl/apply": {
+      "post": {
+        "operationId": "applyDDL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyDDLRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyDDLResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "执行已预览确认的 DDL 语句列表并自动失效会话补全缓存",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/dictionary": {
+      "post": {
+        "operationId": "exportDictionary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictionaryExportRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "批量自省并导出 Markdown 或 100% 离线自包含 HTML 数据字典",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er": {
+      "post": {
+        "operationId": "getERDiagram",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ERDiagramRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERDiagram"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "批量自省表结构与外键关系，生成离线 ER 图节点与关系边",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/object/preview": {
+      "post": {
+        "operationId": "previewObjectOp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectOpPreviewRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DDLPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "生成库/模式/表/视图/例程运维操作（新建/重命名/清空/复制结构/删除）的预览 DDL",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/table/preview": {
+      "post": {
+        "operationId": "previewTableDesign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableDesignPreviewRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DDLPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "根据权威 TableSchema 预览建表/改表（含 SQLite 整表重建）DDL 与风险提示",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/table/quick-sql": {
+      "post": {
+        "operationId": "quickTableSQL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuickSQLRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuickSQLResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "基于表结构一键生成 SELECT / INSERT / UPDATE / DELETE / CREATE DDL 模板",
+        "tags": [
+          "SchemaOps"
         ]
       }
     },
@@ -3223,6 +4093,129 @@
         "summary": "创建事务保存点",
         "tags": [
           "Transactions"
+        ]
+      }
+    },
+    "/api/v1/snippets": {
+      "get": {
+        "operationId": "listSnippets",
+        "parameters": [
+          {
+            "description": "按标题、分组或 SQL 内容过滤",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "按标题、分组或 SQL 内容过滤",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSnippetsResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出已收藏的常用 SQL 片段",
+        "tags": [
+          "Snippets"
+        ]
+      },
+      "post": {
+        "operationId": "saveSnippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SQLSnippet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SQLSnippet"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建或更新 SQL 收藏片段",
+        "tags": [
+          "Snippets"
+        ]
+      }
+    },
+    "/api/v1/snippets/{snippet_id}": {
+      "delete": {
+        "operationId": "deleteSnippet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snippet_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteSnippetResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定 SQL 收藏片段",
+        "tags": [
+          "Snippets"
         ]
       }
     },

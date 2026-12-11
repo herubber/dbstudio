@@ -34,6 +34,7 @@ export default defineConfig({
             '@codemirror/search',
             '@lezer/highlight',
           ],
+          'vendor-flow': ['@xyflow/react'],
           'vendor-ui': ['lucide-react', '@radix-ui/react-dialog', '@tanstack/react-virtual'],
         },
       },

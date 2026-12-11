@@ -119,6 +119,29 @@ func (s *Store) migrate() error {
 			updated_at  INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_connections_group ON connections(group_name, name)`,
+		`CREATE TABLE IF NOT EXISTS sql_history (
+			id            TEXT PRIMARY KEY,
+			conn_id       TEXT NOT NULL DEFAULT '',
+			conn_name     TEXT NOT NULL DEFAULT '',
+			dialect       TEXT NOT NULL DEFAULT '',
+			database_name TEXT NOT NULL DEFAULT '',
+			sql_text      TEXT NOT NULL,
+			status        TEXT NOT NULL DEFAULT 'ok',
+			duration_ms   INTEGER NOT NULL DEFAULT 0,
+			rows_affected INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			executed_at   INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sql_history_time ON sql_history(executed_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS sql_snippets (
+			id          TEXT PRIMARY KEY,
+			title       TEXT NOT NULL,
+			category    TEXT NOT NULL DEFAULT '',
+			dialect     TEXT NOT NULL DEFAULT '',
+			sql_text    TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			updated_at  INTEGER NOT NULL
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

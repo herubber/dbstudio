@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Clock,
   Command,
   Database,
   FileCode2,
   FilePlus2,
   Moon,
+  Network,
   PanelLeft,
   Plus,
   Sparkles,
   Sun,
   Table2,
+  TableProperties,
   X,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
@@ -28,6 +31,9 @@ import {
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
 import { initWSQueryBridge } from '@/features/query-workspace/wsQueryBridge';
 import { TextOutputWorkspace } from '@/features/result-grid/TextOutputWorkspace';
+import { TableDesignerWorkspace } from '@/features/table-designer/TableDesignerWorkspace';
+import { ERDiagramWorkspace } from '@/features/er-diagram/ERDiagramWorkspace';
+import { HistoryDrawer } from '@/features/history/HistoryDrawer';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -47,6 +53,7 @@ export function App() {
   const setSidebarWidth = useWorkbenchStore((s) => s.setSidebarWidth);
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
+  const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
 
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
@@ -189,6 +196,16 @@ export function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setHistoryDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开 SQL 执行历史与常用片段收藏夹"
+          >
+            <Clock className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span className="hidden sm:inline">历史 / 收藏</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setCommandPaletteOpen(true)}
             className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] cursor-pointer"
             title="打开命令面板 (Ctrl+K)"
@@ -253,6 +270,10 @@ export function App() {
                   >
                     {t.kind === 'text' ? (
                       <FileCode2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                    ) : t.kind === 'table-designer' ? (
+                      <TableProperties className="w-3.5 h-3.5 text-[var(--accent-warning)] shrink-0" />
+                    ) : t.kind === 'er-diagram' ? (
+                      <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     ) : (
                       <DialectBadge driver={t.driver} size="xs" />
                     )}
@@ -294,6 +315,10 @@ export function App() {
             {activeTab ? (
               activeTab.kind === 'text' ? (
                 <TextOutputWorkspace key={activeTab.id} tab={activeTab} />
+              ) : activeTab.kind === 'table-designer' ? (
+                <TableDesignerWorkspace key={activeTab.id} tab={activeTab} />
+              ) : activeTab.kind === 'er-diagram' ? (
+                <ERDiagramWorkspace key={activeTab.id} tab={activeTab} />
               ) : (
                 <QueryWorkspace key={activeTab.id} tab={activeTab} />
               )
@@ -447,6 +472,7 @@ export function App() {
       {/* 全局弹窗与反馈宿主 */}
       <ConnectionDialog />
       <SourceViewerDialog />
+      <HistoryDrawer />
       <CommandPalette />
       <FeedbackHost />
     </div>

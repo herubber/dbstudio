@@ -1,0 +1,898 @@
+package schemaops
+
+import (
+	"fmt"
+	"strings"
+
+	"dbstudio/internal/catalog"
+	"dbstudio/internal/core"
+	"dbstudio/internal/dialect"
+)
+
+// DDLPlan DDL 生成与风险评估结果（预览与执行共享同一权威数据源）
+type DDLPlan struct {
+	Statements      []string `json:"statements" nullable:"false"`
+	Warnings        []string `json:"warnings" nullable:"false"`
+	RequiresRebuild bool     `json:"requires_rebuild"`
+}
+
+// EmitOptions 控制 DDL 生成的方言版本与引号策略
+type EmitOptions struct {
+	Dialect          core.DialectId
+	QuoteMode        core.QuoteMode
+	ServerVersionNum int // PG/Kingbase 用于区分 PG 9.6 序列降级 vs PG 10+ IDENTITY（0 默认按高版本处理）
+}
+
+func qIdent(name string, opts EmitOptions) string {
+	mode := opts.QuoteMode
+	if mode == "" {
+		mode = core.QuoteAuto
+	}
+	return dialect.QuoteIdent(name, opts.Dialect, mode)
+}
+
+func qTable(schema, table string, opts EmitOptions) string {
+	mode := opts.QuoteMode
+	if mode == "" {
+		mode = core.QuoteAuto
+	}
+	// MySQL 与 SQLite 不带 PG 式 schema 前缀（MySQL schema 即库名，仅显式传时才拼）
+	if opts.Dialect.Family() == core.FamilySQLite {
+		return dialect.QuoteIdent(table, opts.Dialect, mode)
+	}
+	return dialect.QuoteQualified(schema, table, "", opts.Dialect, mode)
+}
+
+func qCols(cols []string, opts EmitOptions) string {
+	out := make([]string, 0, len(cols))
+	for _, c := range cols {
+		out = append(out, qIdent(c, opts))
+	}
+	return strings.Join(out, ", ")
+}
+
+func escapeSQLText(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+// EmitCreateTable 正向从权威 TableSchema 模型直出目标方言建表 DDL（含注释/索引/外键/检查约束）
+func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
+	plan := DDLPlan{
+		Statements: []string{},
+		Warnings:   []string{},
+	}
+	fam := opts.Dialect.Family()
+	tblRef := qTable(schema.Schema, schema.Name, opts)
+
+	// 收集主键列（优先使用 schema.PrimaryKey，其次兼容列上 IsPrimaryKey 标记）
+	pkCols := resolvePrimaryKey(schema)
+	singlePKCol := ""
+	if len(pkCols) == 1 {
+		singlePKCol = pkCols[0]
+	}
+
+	var colLines []string
+	var postStmts []string
+
+	for _, col := range schema.Columns {
+		isInlineSinglePK := singlePKCol != "" && strings.EqualFold(col.Name, singlePKCol) &&
+			(fam == core.FamilySQLite && col.AutoIncrement)
+		colDef := formatColumnDef(col, opts, isInlineSinglePK)
+		colLines = append(colLines, "  "+colDef)
+
+		// PG / Kingbase / MSSQL 列注释需独立语句
+		if strings.TrimSpace(col.Comment) != "" {
+			switch fam {
+			case core.FamilyPGLike, core.FamilyOracleLike:
+				postStmts = append(postStmts, fmt.Sprintf(
+					"COMMENT ON COLUMN %s.%s IS '%s'",
+					tblRef, qIdent(col.Name, opts), escapeSQLText(col.Comment),
+				))
+			case core.FamilyTSQL:
+				sch := schema.Schema
+				if sch == "" {
+					sch = "dbo"
+				}
+				postStmts = append(postStmts, fmt.Sprintf(
+					"EXEC sp_addextendedproperty N'MS_Description', N'%s', N'SCHEMA', N'%s', N'TABLE', N'%s', N'COLUMN', N'%s'",
+					escapeSQLText(col.Comment), escapeSQLText(sch), escapeSQLText(schema.Name), escapeSQLText(col.Name),
+				))
+			}
+		}
+	}
+
+	// 表级主键约束（SQLite 单列 AUTOINCREMENT 已内联到列定义）
+	sqliteAutoincrementPK := fam == core.FamilySQLite && len(pkCols) == 1 && hasAutoIncCol(schema.Columns, pkCols[0])
+	if len(pkCols) > 0 && !sqliteAutoincrementPK {
+		colLines = append(colLines, fmt.Sprintf("  PRIMARY KEY (%s)", qCols(pkCols, opts)))
+	}
+
+	// 检查约束
+	for _, chk := range schema.Checks {
+		expr := strings.TrimSpace(chk.Expression)
+		if expr == "" {
+			continue
+		}
+		if strings.TrimSpace(chk.Name) != "" {
+			colLines = append(colLines, fmt.Sprintf("  CONSTRAINT %s CHECK (%s)", qIdent(chk.Name, opts), expr))
+		} else {
+			colLines = append(colLines, fmt.Sprintf("  CHECK (%s)", expr))
+		}
+	}
+
+	// 外键约束
+	for _, fk := range schema.ForeignKeys {
+		if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
+			continue
+		}
+		colLines = append(colLines, "  "+formatForeignKeyConstraint(fk, opts))
+	}
+
+	// MySQL 表选项（引擎/字符集/排序规则/表注释）
+	var suffix string
+	if fam == core.FamilyMySQLLike {
+		var parts []string
+		if strings.TrimSpace(schema.Engine) != "" {
+			parts = append(parts, "ENGINE="+strings.TrimSpace(schema.Engine))
+		}
+		if strings.TrimSpace(schema.Charset) != "" {
+			parts = append(parts, "DEFAULT CHARSET="+strings.TrimSpace(schema.Charset))
+		}
+		if strings.TrimSpace(schema.Collation) != "" {
+			parts = append(parts, "COLLATE="+strings.TrimSpace(schema.Collation))
+		}
+		if strings.TrimSpace(schema.Comment) != "" {
+			parts = append(parts, fmt.Sprintf("COMMENT='%s'", escapeSQLText(schema.Comment)))
+		}
+		if len(parts) > 0 {
+			suffix = " " + strings.Join(parts, " ")
+		}
+	}
+
+	createSQL := fmt.Sprintf("CREATE TABLE %s (\n%s\n)%s", tblRef, strings.Join(colLines, ",\n"), suffix)
+	plan.Statements = append(plan.Statements, createSQL)
+
+	// 表注释（PG / Oracle / MSSQL）
+	if strings.TrimSpace(schema.Comment) != "" {
+		switch fam {
+		case core.FamilyPGLike, core.FamilyOracleLike:
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"COMMENT ON TABLE %s IS '%s'", tblRef, escapeSQLText(schema.Comment),
+			))
+		case core.FamilyTSQL:
+			sch := schema.Schema
+			if sch == "" {
+				sch = "dbo"
+			}
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"EXEC sp_addextendedproperty N'MS_Description', N'%s', N'SCHEMA', N'%s', N'TABLE', N'%s'",
+				escapeSQLText(schema.Comment), escapeSQLText(sch), escapeSQLText(schema.Name),
+			))
+		}
+	}
+	plan.Statements = append(plan.Statements, postStmts...)
+
+	// 非主键二级索引
+	for _, idx := range schema.Indexes {
+		if idx.Primary || len(idx.Columns) == 0 {
+			continue
+		}
+		plan.Statements = append(plan.Statements, formatCreateIndex(schema.Schema, schema.Name, idx, opts))
+	}
+
+	return plan
+}
+
+// EmitAlterTable 对比旧表模型 before 与新表模型 after，正向生成安全有序的改表 DDL（SQLite 不支持原地改表时自动生成安全整表重建方案）
+func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan {
+	plan := DDLPlan{
+		Statements: []string{},
+		Warnings:   []string{},
+	}
+	fam := opts.Dialect.Family()
+	if after.Schema == "" {
+		after.Schema = before.Schema
+	}
+	if after.Name == "" {
+		after.Name = before.Name
+	}
+
+	// 检测 SQLite 是否需要安全整表重建（改列类型/改可空/删列兼容/改主键/改外键/改检查约束）
+	if fam == core.FamilySQLite && sqliteNeedsRebuild(before, after) {
+		return emitSQLiteRebuild(before, after, opts)
+	}
+
+	curName := before.Name
+	curRef := qTable(before.Schema, curName, opts)
+
+	// 1. 若表改名，先重命名表
+	if !strings.EqualFold(before.Name, after.Name) && after.Name != "" {
+		plan.Statements = append(plan.Statements, EmitRenameTable(before.Schema, before.Name, after.Name, opts)...)
+		curName = after.Name
+		curRef = qTable(after.Schema, curName, opts)
+	}
+
+	// 2. 删除已移除或变更的旧外键、旧非主键索引、旧检查约束
+	beforeFKs := indexFKs(before.ForeignKeys)
+	afterFKs := indexFKs(after.ForeignKeys)
+	for k, fk := range beforeFKs {
+		if nfk, ok := afterFKs[k]; !ok || !fkEqual(fk, nfk) {
+			plan.Statements = append(plan.Statements, emitDropFK(curRef, fk.Name, opts))
+		}
+	}
+
+	beforeIdxs := indexIndexes(before.Indexes)
+	afterIdxs := indexIndexes(after.Indexes)
+	for k, idx := range beforeIdxs {
+		if idx.Primary {
+			continue
+		}
+		if nidx, ok := afterIdxs[k]; !ok || !idxEqual(idx, nidx) {
+			plan.Statements = append(plan.Statements, emitDropIndex(after.Schema, curName, idx.Name, opts))
+		}
+	}
+
+	beforeChks := indexChecks(before.Checks)
+	afterChks := indexChecks(after.Checks)
+	for k, chk := range beforeChks {
+		if nchk, ok := afterChks[k]; !ok || !strings.EqualFold(strings.TrimSpace(chk.Expression), strings.TrimSpace(nchk.Expression)) {
+			if chk.Name != "" {
+				plan.Statements = append(plan.Statements, emitDropCheck(curRef, chk.Name, opts))
+			}
+		}
+	}
+
+	// 3. 列变更：删除旧列 / 修改已有列 / 新增列
+	beforeCols := make(map[string]catalog.ColumnDef, len(before.Columns))
+	for _, c := range before.Columns {
+		beforeCols[strings.ToLower(c.Name)] = c
+	}
+	afterCols := make(map[string]catalog.ColumnDef, len(after.Columns))
+	for _, c := range after.Columns {
+		afterCols[strings.ToLower(c.Name)] = c
+	}
+
+	for _, oldCol := range before.Columns {
+		if _, exists := afterCols[strings.ToLower(oldCol.Name)]; !exists {
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"ALTER TABLE %s DROP COLUMN %s", curRef, qIdent(oldCol.Name, opts),
+			))
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("将永久删除列 %q 及其数据", oldCol.Name))
+		}
+	}
+
+	for _, newCol := range after.Columns {
+		oldCol, existed := beforeCols[strings.ToLower(newCol.Name)]
+		if !existed {
+			colDef := formatColumnDef(newCol, opts, false)
+			if fam == core.FamilyTSQL {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s ADD %s", curRef, colDef))
+			} else {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", curRef, colDef))
+			}
+			if strings.TrimSpace(newCol.Comment) != "" && (fam == core.FamilyPGLike || fam == core.FamilyOracleLike) {
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"COMMENT ON COLUMN %s.%s IS '%s'", curRef, qIdent(newCol.Name, opts), escapeSQLText(newCol.Comment),
+				))
+			}
+			continue
+		}
+
+		// 已存在列：检查是否有实质变更
+		if colStructChanged(oldCol, newCol) {
+			stmts, warns := emitAlterColumn(curRef, after.Schema, curName, oldCol, newCol, opts)
+			plan.Statements = append(plan.Statements, stmts...)
+			plan.Warnings = append(plan.Warnings, warns...)
+		} else if oldCol.Comment != newCol.Comment {
+			switch fam {
+			case core.FamilyMySQLLike:
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"ALTER TABLE %s MODIFY COLUMN %s", curRef, formatColumnDef(newCol, opts, false),
+				))
+			case core.FamilyPGLike, core.FamilyOracleLike:
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"COMMENT ON COLUMN %s.%s IS '%s'", curRef, qIdent(newCol.Name, opts), escapeSQLText(newCol.Comment),
+				))
+			}
+		}
+	}
+
+	// 4. 主键变更
+	oldPK := resolvePrimaryKey(before)
+	newPK := resolvePrimaryKey(after)
+	if !strSliceEqualFold(oldPK, newPK) {
+		if len(oldPK) > 0 {
+			switch fam {
+			case core.FamilyMySQLLike:
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s DROP PRIMARY KEY", curRef))
+			case core.FamilyPGLike:
+				pkName := findPrimaryIndexName(before)
+				if pkName == "" {
+					pkName = curName + "_pkey"
+				}
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", curRef, qIdent(pkName, opts)))
+			case core.FamilyTSQL:
+				pkName := findPrimaryIndexName(before)
+				if pkName != "" {
+					plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", curRef, qIdent(pkName, opts)))
+				} else {
+					plan.Warnings = append(plan.Warnings, "未识别到原 SQL Server 主键约束名，请核对旧主键约束后再重建")
+				}
+			}
+		}
+		if len(newPK) > 0 {
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"ALTER TABLE %s ADD PRIMARY KEY (%s)", curRef, qCols(newPK, opts),
+			))
+		}
+	}
+
+	// 5. 新增或变更后的检查约束、索引、外键
+	for k, chk := range afterChks {
+		if ochk, ok := beforeChks[k]; !ok || !strings.EqualFold(strings.TrimSpace(ochk.Expression), strings.TrimSpace(chk.Expression)) {
+			if strings.TrimSpace(chk.Expression) != "" {
+				if chk.Name != "" {
+					plan.Statements = append(plan.Statements, fmt.Sprintf(
+						"ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)", curRef, qIdent(chk.Name, opts), chk.Expression,
+					))
+				} else {
+					plan.Statements = append(plan.Statements, fmt.Sprintf(
+						"ALTER TABLE %s ADD CHECK (%s)", curRef, chk.Expression,
+					))
+				}
+			}
+		}
+	}
+
+	for k, idx := range afterIdxs {
+		if idx.Primary || len(idx.Columns) == 0 {
+			continue
+		}
+		if oidx, ok := beforeIdxs[k]; !ok || !idxEqual(oidx, idx) {
+			plan.Statements = append(plan.Statements, formatCreateIndex(after.Schema, curName, idx, opts))
+		}
+	}
+
+	for k, fk := range afterFKs {
+		if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
+			continue
+		}
+		if ofk, ok := beforeFKs[k]; !ok || !fkEqual(ofk, fk) {
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"ALTER TABLE %s ADD %s", curRef, formatForeignKeyConstraint(fk, opts),
+			))
+		}
+	}
+
+	// 6. 表注释 / 引擎变更
+	if before.Comment != after.Comment {
+		switch fam {
+		case core.FamilyMySQLLike:
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"ALTER TABLE %s COMMENT = '%s'", curRef, escapeSQLText(after.Comment),
+			))
+		case core.FamilyPGLike, core.FamilyOracleLike:
+			plan.Statements = append(plan.Statements, fmt.Sprintf(
+				"COMMENT ON TABLE %s IS '%s'", curRef, escapeSQLText(after.Comment),
+			))
+		}
+	}
+	if fam == core.FamilyMySQLLike && after.Engine != "" && !strings.EqualFold(before.Engine, after.Engine) {
+		plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s ENGINE = %s", curRef, after.Engine))
+	}
+
+	return plan
+}
+
+// EmitRenameTable 生成跨方言表重命名语句
+func EmitRenameTable(schema, oldName, newName string, opts EmitOptions) []string {
+	switch opts.Dialect.Family() {
+	case core.FamilyMySQLLike:
+		return []string{fmt.Sprintf("RENAME TABLE %s TO %s", qTable(schema, oldName, opts), qTable(schema, newName, opts))}
+	case core.FamilyTSQL:
+		src := oldName
+		if schema != "" {
+			src = schema + "." + oldName
+		}
+		return []string{fmt.Sprintf("EXEC sp_rename N'%s', N'%s'", escapeSQLText(src), escapeSQLText(newName))}
+	default:
+		// PG / Kingbase / SQLite / Oracle
+		return []string{fmt.Sprintf("ALTER TABLE %s RENAME TO %s", qTable(schema, oldName, opts), qIdent(newName, opts))}
+	}
+}
+
+// EmitTruncateTable 生成清空表数据语句（SQLite 自动使用 DELETE FROM）
+func EmitTruncateTable(schema, table string, opts EmitOptions) []string {
+	ref := qTable(schema, table, opts)
+	if opts.Dialect.Family() == core.FamilySQLite {
+		return []string{"DELETE FROM " + ref}
+	}
+	return []string{"TRUNCATE TABLE " + ref}
+}
+
+// EmitDropObject 生成删除表/视图/物化视图/函数/过程/触发器 DDL
+func EmitDropObject(kind catalog.ObjectKind, schema, name string, opts EmitOptions) []string {
+	ref := qTable(schema, name, opts)
+	switch kind {
+	case catalog.ObjectTable:
+		return []string{"DROP TABLE " + ref}
+	case catalog.ObjectView:
+		return []string{"DROP VIEW " + ref}
+	case catalog.ObjectMView:
+		return []string{"DROP MATERIALIZED VIEW " + ref}
+	case catalog.ObjectFunction:
+		return []string{"DROP FUNCTION " + ref}
+	case catalog.ObjectProcedure:
+		return []string{"DROP PROCEDURE " + ref}
+	case catalog.ObjectTrigger:
+		return []string{"DROP TRIGGER " + ref}
+	default:
+		return []string{"DROP TABLE " + ref}
+	}
+}
+
+// EmitCreateDatabase 生成跨方言建库语句
+func EmitCreateDatabase(name, charset, collation string, opts EmitOptions) []string {
+	qName := qIdent(name, opts)
+	switch opts.Dialect.Family() {
+	case core.FamilyMySQLLike:
+		sql := "CREATE DATABASE " + qName
+		if strings.TrimSpace(charset) != "" {
+			sql += " CHARACTER SET " + strings.TrimSpace(charset)
+		}
+		if strings.TrimSpace(collation) != "" {
+			sql += " COLLATE " + strings.TrimSpace(collation)
+		}
+		return []string{sql}
+	case core.FamilyPGLike:
+		sql := "CREATE DATABASE " + qName
+		if strings.TrimSpace(charset) != "" {
+			sql += fmt.Sprintf(" ENCODING '%s'", escapeSQLText(strings.TrimSpace(charset)))
+		}
+		return []string{sql}
+	default:
+		return []string{"CREATE DATABASE " + qName}
+	}
+}
+
+// EmitDropDatabase 生成删库语句
+func EmitDropDatabase(name string, opts EmitOptions) []string {
+	return []string{"DROP DATABASE " + qIdent(name, opts)}
+}
+
+// EmitCreateSchema / EmitDropSchema 生成模式运维语句
+func EmitCreateSchema(name string, opts EmitOptions) []string {
+	return []string{"CREATE SCHEMA " + qIdent(name, opts)}
+}
+
+func EmitDropSchema(name string, cascade bool, opts EmitOptions) []string {
+	sql := "DROP SCHEMA " + qIdent(name, opts)
+	if cascade && opts.Dialect.Family() == core.FamilyPGLike {
+		sql += " CASCADE"
+	}
+	return []string{sql}
+}
+
+// EmitTableQuickSQL 根据真实表模型一键生成高频 SQL 模板（SELECT / INSERT / UPDATE / DELETE / CREATE）
+func EmitTableQuickSQL(ts catalog.TableSchema, templateKind string, opts EmitOptions) string {
+	tbl := qTable(ts.Schema, ts.Name, opts)
+	cols := make([]string, 0, len(ts.Columns))
+	nonPKCols := make([]string, 0, len(ts.Columns))
+	pkSet := make(map[string]bool)
+	for _, k := range resolvePrimaryKey(ts) {
+		pkSet[strings.ToLower(k)] = true
+	}
+	for _, c := range ts.Columns {
+		q := qIdent(c.Name, opts)
+		cols = append(cols, q)
+		if !pkSet[strings.ToLower(c.Name)] {
+			nonPKCols = append(nonPKCols, q)
+		}
+	}
+	if len(cols) == 0 {
+		cols = []string{"*"}
+	}
+
+	buildWhere := func() string {
+		pks := resolvePrimaryKey(ts)
+		if len(pks) > 0 {
+			parts := make([]string, 0, len(pks))
+			for _, k := range pks {
+				parts = append(parts, fmt.Sprintf("%s = :%s", qIdent(k, opts), k))
+			}
+			return strings.Join(parts, " AND ")
+		}
+		if len(ts.Columns) > 0 {
+			c0 := ts.Columns[0].Name
+			return fmt.Sprintf("%s = :%s", qIdent(c0, opts), c0)
+		}
+		return "1 = 0"
+	}
+
+	switch strings.ToLower(templateKind) {
+	case "create", "ddl":
+		plan := EmitCreateTable(ts, opts)
+		return strings.Join(plan.Statements, ";\n\n") + ";"
+	case "insert":
+		vals := make([]string, 0, len(ts.Columns))
+		for _, c := range ts.Columns {
+			vals = append(vals, ":"+c.Name)
+		}
+		return fmt.Sprintf("INSERT INTO %s (\n  %s\n)\nVALUES (\n  %s\n);", tbl, strings.Join(cols, ",\n  "), strings.Join(vals, ",\n  "))
+	case "update":
+		targetCols := nonPKCols
+		if len(targetCols) == 0 {
+			targetCols = cols
+		}
+		sets := make([]string, 0, len(targetCols))
+		for _, c := range targetCols {
+			raw := strings.Trim(c, "\"`[]")
+			sets = append(sets, fmt.Sprintf("  %s = :%s", c, raw))
+		}
+		return fmt.Sprintf("UPDATE %s\nSET\n%s\nWHERE %s;", tbl, strings.Join(sets, ",\n"), buildWhere())
+	case "delete":
+		return fmt.Sprintf("DELETE FROM %s\nWHERE %s;", tbl, buildWhere())
+	default: // select
+		limit := "LIMIT 200"
+		prefix := "SELECT"
+		if opts.Dialect.Family() == core.FamilyTSQL {
+			prefix = "SELECT TOP 200"
+			limit = ""
+		}
+		if limit != "" {
+			return fmt.Sprintf("%s\n  %s\nFROM %s\n%s;", prefix, strings.Join(cols, ",\n  "), tbl, limit)
+		}
+		return fmt.Sprintf("%s\n  %s\nFROM %s;", prefix, strings.Join(cols, ",\n  "), tbl)
+	}
+}
+
+// ---- 内部辅助 ----
+
+func formatColumnDef(col catalog.ColumnDef, opts EmitOptions, sqliteInlinePK bool) string {
+	fam := opts.Dialect.Family()
+	name := qIdent(col.Name, opts)
+	dt := strings.TrimSpace(col.DataType)
+	if dt == "" {
+		dt = "VARCHAR(255)"
+	}
+
+	// PG/Kingbase 自增列处理：PG 9.6 降级 SERIAL/BIGSERIAL；PG 10+ 优先 GENERATED BY DEFAULT AS IDENTITY
+	if fam == core.FamilyPGLike && col.AutoIncrement {
+		low := strings.ToLower(dt)
+		if !strings.Contains(low, "serial") {
+			if opts.ServerVersionNum > 0 && opts.ServerVersionNum < 100000 {
+				if strings.Contains(low, "bigint") || low == "int8" {
+					dt = "BIGSERIAL"
+				} else if strings.Contains(low, "smallint") || low == "int2" {
+					dt = "SMALLSERIAL"
+				} else {
+					dt = "SERIAL"
+				}
+			} else {
+				dt = dt + " GENERATED BY DEFAULT AS IDENTITY"
+			}
+		}
+	}
+
+	// SQLite AUTOINCREMENT 必须是 INTEGER PRIMARY KEY AUTOINCREMENT
+	if fam == core.FamilySQLite && sqliteInlinePK {
+		return fmt.Sprintf("%s INTEGER PRIMARY KEY AUTOINCREMENT", name)
+	}
+
+	parts := []string{name, dt}
+
+	if fam == core.FamilyTSQL && col.AutoIncrement && !strings.Contains(strings.ToLower(dt), "identity") {
+		parts = append(parts, "IDENTITY(1,1)")
+	}
+
+	if !col.Nullable {
+		parts = append(parts, "NOT NULL")
+	}
+
+	if col.DefaultExpr != nil && strings.TrimSpace(*col.DefaultExpr) != "" && !col.AutoIncrement {
+		parts = append(parts, "DEFAULT "+strings.TrimSpace(*col.DefaultExpr))
+	}
+
+	if fam == core.FamilyMySQLLike {
+		if col.AutoIncrement {
+			parts = append(parts, "AUTO_INCREMENT")
+		}
+		if strings.TrimSpace(col.Comment) != "" {
+			parts = append(parts, fmt.Sprintf("COMMENT '%s'", escapeSQLText(col.Comment)))
+		}
+	}
+
+	return strings.Join(parts, " ")
+}
+
+func formatForeignKeyConstraint(fk catalog.ForeignKeyDef, opts EmitOptions) string {
+	var b strings.Builder
+	if strings.TrimSpace(fk.Name) != "" {
+		fmt.Fprintf(&b, "CONSTRAINT %s ", qIdent(fk.Name, opts))
+	}
+	refTbl := qTable(fk.RefSchema, fk.RefTable, opts)
+	fmt.Fprintf(&b, "FOREIGN KEY (%s) REFERENCES %s (%s)", qCols(fk.Columns, opts), refTbl, qCols(fk.RefColumns, opts))
+	if od := strings.TrimSpace(fk.OnDelete); od != "" && !strings.EqualFold(od, "NO ACTION") {
+		fmt.Fprintf(&b, " ON DELETE %s", strings.ToUpper(od))
+	}
+	if ou := strings.TrimSpace(fk.OnUpdate); ou != "" && !strings.EqualFold(ou, "NO ACTION") {
+		fmt.Fprintf(&b, " ON UPDATE %s", strings.ToUpper(ou))
+	}
+	return b.String()
+}
+
+func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOptions) string {
+	unique := ""
+	if idx.Unique {
+		unique = "UNIQUE "
+	}
+	idxName := qIdent(idx.Name, opts)
+	tblRef := qTable(schema, table, opts)
+	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", unique, idxName, tblRef, qCols(idx.Columns, opts))
+}
+
+func emitDropIndex(schema, table, idxName string, opts EmitOptions) string {
+	switch opts.Dialect.Family() {
+	case core.FamilyMySQLLike:
+		return fmt.Sprintf("DROP INDEX %s ON %s", qIdent(idxName, opts), qTable(schema, table, opts))
+	case core.FamilyTSQL:
+		return fmt.Sprintf("DROP INDEX %s ON %s", qIdent(idxName, opts), qTable(schema, table, opts))
+	default:
+		if schema != "" && opts.Dialect.Family() == core.FamilyPGLike {
+			return fmt.Sprintf("DROP INDEX %s", qTable(schema, idxName, opts))
+		}
+		return fmt.Sprintf("DROP INDEX %s", qIdent(idxName, opts))
+	}
+}
+
+func emitDropFK(tblRef, fkName string, opts EmitOptions) string {
+	if opts.Dialect.Family() == core.FamilyMySQLLike {
+		return fmt.Sprintf("ALTER TABLE %s DROP FOREIGN KEY %s", tblRef, qIdent(fkName, opts))
+	}
+	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", tblRef, qIdent(fkName, opts))
+}
+
+func emitDropCheck(tblRef, chkName string, opts EmitOptions) string {
+	if opts.Dialect.Family() == core.FamilyMySQLLike {
+		return fmt.Sprintf("ALTER TABLE %s DROP CHECK %s", tblRef, qIdent(chkName, opts))
+	}
+	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", tblRef, qIdent(chkName, opts))
+}
+
+func emitAlterColumn(tblRef, schema, table string, oldCol, newCol catalog.ColumnDef, opts EmitOptions) ([]string, []string) {
+	fam := opts.Dialect.Family()
+	var stmts []string
+	var warns []string
+	qCol := qIdent(newCol.Name, opts)
+
+	switch fam {
+	case core.FamilyMySQLLike:
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s", tblRef, formatColumnDef(newCol, opts, false)))
+
+	case core.FamilyPGLike:
+		if !strings.EqualFold(strings.TrimSpace(oldCol.DataType), strings.TrimSpace(newCol.DataType)) {
+			stmts = append(stmts, fmt.Sprintf(
+				"ALTER TABLE %s ALTER COLUMN %s TYPE %s USING %s::%s",
+				tblRef, qCol, newCol.DataType, qCol, newCol.DataType,
+			))
+		}
+		if oldCol.Nullable != newCol.Nullable {
+			if newCol.Nullable {
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", tblRef, qCol))
+			} else {
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET NOT NULL", tblRef, qCol))
+			}
+		}
+		if !ptrStrEqual(oldCol.DefaultExpr, newCol.DefaultExpr) {
+			if newCol.DefaultExpr == nil || strings.TrimSpace(*newCol.DefaultExpr) == "" {
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", tblRef, qCol))
+			} else {
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", tblRef, qCol, strings.TrimSpace(*newCol.DefaultExpr)))
+			}
+		}
+		if oldCol.Comment != newCol.Comment {
+			stmts = append(stmts, fmt.Sprintf("COMMENT ON COLUMN %s.%s IS '%s'", tblRef, qCol, escapeSQLText(newCol.Comment)))
+		}
+
+	case core.FamilyTSQL:
+		nullClause := "NULL"
+		if !newCol.Nullable {
+			nullClause = "NOT NULL"
+		}
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s %s", tblRef, qCol, newCol.DataType, nullClause))
+		if !ptrStrEqual(oldCol.DefaultExpr, newCol.DefaultExpr) {
+			warns = append(warns, fmt.Sprintf("SQL Server 修改列 %q 默认值需先删除原默认约束，请核对后执行", newCol.Name))
+		}
+		_ = schema
+		_ = table
+
+	default:
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s MODIFY %s", tblRef, formatColumnDef(newCol, opts, false)))
+	}
+
+	return stmts, warns
+}
+
+func sqliteNeedsRebuild(before, after catalog.TableSchema) bool {
+	if !strSliceEqualFold(resolvePrimaryKey(before), resolvePrimaryKey(after)) {
+		return true
+	}
+	if len(before.ForeignKeys) != len(after.ForeignKeys) || len(before.Checks) != len(after.Checks) {
+		return true
+	}
+	beforeCols := make(map[string]catalog.ColumnDef, len(before.Columns))
+	for _, c := range before.Columns {
+		beforeCols[strings.ToLower(c.Name)] = c
+	}
+	for _, nc := range after.Columns {
+		if oc, ok := beforeCols[strings.ToLower(nc.Name)]; ok {
+			if colStructChanged(oc, nc) {
+				return true
+			}
+		}
+	}
+	// SQLite 删除列在旧版或涉及索引约束时也统一走安全整表重建
+	afterCols := make(map[string]bool, len(after.Columns))
+	for _, c := range after.Columns {
+		afterCols[strings.ToLower(c.Name)] = true
+	}
+	for _, oc := range before.Columns {
+		if !afterCols[strings.ToLower(oc.Name)] {
+			return true
+		}
+	}
+	return false
+}
+
+func emitSQLiteRebuild(before, after catalog.TableSchema, opts EmitOptions) DDLPlan {
+	tmpName := "__dbstudio_rebuild_" + after.Name
+	tmpSchema := after
+	tmpSchema.Name = tmpName
+	tmpSchema.Indexes = nil // 索引在重命名后再建，防同名冲突
+
+	tmpPlan := EmitCreateTable(tmpSchema, opts)
+
+	// 计算公共列列表，安全搬迁既有数据
+	beforeSet := make(map[string]bool, len(before.Columns))
+	for _, c := range before.Columns {
+		beforeSet[strings.ToLower(c.Name)] = true
+	}
+	var commonCols []string
+	for _, c := range after.Columns {
+		if beforeSet[strings.ToLower(c.Name)] {
+			commonCols = append(commonCols, c.Name)
+		}
+	}
+
+	stmts := []string{"PRAGMA foreign_keys = OFF"}
+	stmts = append(stmts, tmpPlan.Statements...)
+	if len(commonCols) > 0 {
+		colList := qCols(commonCols, opts)
+		stmts = append(stmts, fmt.Sprintf(
+			"INSERT INTO %s (%s) SELECT %s FROM %s",
+			qIdent(tmpName, opts), colList, colList, qIdent(before.Name, opts),
+		))
+	}
+	stmts = append(stmts, "DROP TABLE "+qIdent(before.Name, opts))
+	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME TO %s", qIdent(tmpName, opts), qIdent(after.Name, opts)))
+	for _, idx := range after.Indexes {
+		if idx.Primary || len(idx.Columns) == 0 {
+			continue
+		}
+		stmts = append(stmts, formatCreateIndex("", after.Name, idx, opts))
+	}
+	stmts = append(stmts, "PRAGMA foreign_keys = ON")
+
+	return DDLPlan{
+		Statements:      stmts,
+		Warnings:        []string{"SQLite 不支持原地修改列/主键/外键，已自动生成事务安全的整表重建迁移脚本（保留全部公共列数据）"},
+		RequiresRebuild: true,
+	}
+}
+
+func resolvePrimaryKey(ts catalog.TableSchema) []string {
+	if len(ts.PrimaryKey) > 0 {
+		return ts.PrimaryKey
+	}
+	var out []string
+	for _, c := range ts.Columns {
+		if c.IsPrimaryKey {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+func hasAutoIncCol(cols []catalog.ColumnDef, name string) bool {
+	for _, c := range cols {
+		if strings.EqualFold(c.Name, name) && c.AutoIncrement {
+			return true
+		}
+	}
+	return false
+}
+
+func colStructChanged(a, b catalog.ColumnDef) bool {
+	return !strings.EqualFold(strings.TrimSpace(a.DataType), strings.TrimSpace(b.DataType)) ||
+		a.Nullable != b.Nullable ||
+		a.AutoIncrement != b.AutoIncrement ||
+		!ptrStrEqual(a.DefaultExpr, b.DefaultExpr)
+}
+
+func ptrStrEqual(a, b *string) bool {
+	sa, sb := "", ""
+	if a != nil {
+		sa = strings.TrimSpace(*a)
+	}
+	if b != nil {
+		sb = strings.TrimSpace(*b)
+	}
+	return sa == sb
+}
+
+func strSliceEqualFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func indexFKs(list []catalog.ForeignKeyDef) map[string]catalog.ForeignKeyDef {
+	m := make(map[string]catalog.ForeignKeyDef, len(list))
+	for _, item := range list {
+		key := strings.ToLower(item.Name)
+		if key == "" {
+			key = strings.ToLower(strings.Join(item.Columns, ",") + "->" + item.RefTable)
+		}
+		m[key] = item
+	}
+	return m
+}
+
+func fkEqual(a, b catalog.ForeignKeyDef) bool {
+	return strSliceEqualFold(a.Columns, b.Columns) &&
+		strings.EqualFold(a.RefTable, b.RefTable) &&
+		strSliceEqualFold(a.RefColumns, b.RefColumns) &&
+		strings.EqualFold(a.OnDelete, b.OnDelete) &&
+		strings.EqualFold(a.OnUpdate, b.OnUpdate)
+}
+
+func indexIndexes(list []catalog.IndexDef) map[string]catalog.IndexDef {
+	m := make(map[string]catalog.IndexDef, len(list))
+	for _, item := range list {
+		if item.Name != "" {
+			m[strings.ToLower(item.Name)] = item
+		}
+	}
+	return m
+}
+
+func idxEqual(a, b catalog.IndexDef) bool {
+	return a.Unique == b.Unique && strSliceEqualFold(a.Columns, b.Columns)
+}
+
+func indexChecks(list []catalog.CheckDef) map[string]catalog.CheckDef {
+	m := make(map[string]catalog.CheckDef, len(list))
+	for _, item := range list {
+		k := strings.ToLower(item.Name)
+		if k == "" {
+			k = strings.ToLower(strings.TrimSpace(item.Expression))
+		}
+		m[k] = item
+	}
+	return m
+}
+
+func findPrimaryIndexName(ts catalog.TableSchema) string {
+	for _, idx := range ts.Indexes {
+		if idx.Primary && idx.Name != "" {
+			return idx.Name
+		}
+	}
+	return ""
+}

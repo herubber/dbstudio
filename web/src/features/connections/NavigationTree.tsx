@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -13,12 +14,14 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Network,
   Pencil,
   PlugZap,
   Plus,
   RefreshCw,
   Search,
   Table2,
+  TableProperties,
   Trash2,
   Unplug,
   Zap,
@@ -37,11 +40,15 @@ import {
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
+import { downloadTextFile } from '@/features/result-grid/cellFormat';
+import { ObjectOpsModal, type ObjectOpTarget } from './ObjectOpsModal';
 import {
   closeConnectionScope,
   closeDatabaseScope,
+  openERDiagramTab,
   openNewQueryTab,
   openTableDataTab,
+  openTableDesignerTab,
 } from './sessionActions';
 
 interface DbObjectsCache {
@@ -63,14 +70,33 @@ export function NavigationTree() {
   const setOpenedDatabase = useWorkbenchStore((s) => s.setOpenedDatabase);
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const openSourceViewer = useWorkbenchStore((s) => s.openSourceViewer);
+  const catalogRefreshNonce = useWorkbenchStore((s) => s.catalogRefreshNonce);
 
   const [filter, setFilter] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingKeys, setLoadingKeys] = useState<Record<string, boolean>>({});
+  const [opTarget, setOpTarget] = useState<ObjectOpTarget | null>(null);
+  const [treeMenu, setTreeMenu] = useState<{
+    x: number;
+    y: number;
+    items: Array<{
+      label: string;
+      danger?: boolean;
+      divider?: boolean;
+      onClick: () => void;
+    }>;
+  } | null>(null);
 
   const [dbsByConn, setDbsByConn] = useState<Record<string, DatabaseInfo[]>>({});
   const [dbObjects, setDbObjects] = useState<Record<string, DbObjectsCache>>({});
   const [tableSchemas, setTableSchemas] = useState<Record<string, TableSchema>>({});
+
+  useEffect(() => {
+    if (!treeMenu) return;
+    const close = () => setTreeMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [treeMenu]);
 
   const connsQuery = useQuery({
     queryKey: ['connections'],
@@ -345,6 +371,94 @@ export function NavigationTree() {
     openSourceViewer(`${kind.toUpperCase()} · ${schemaName ? `${schemaName}.` : ''}${name}`, opened.driver, data.sql);
   };
 
+  /** 生成表高频 SQL 模板并发送到新查询页签 */
+  const handleQuickTableSQL = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    dbKey: string,
+    schemaName: string,
+    tableName: string,
+    templateKind: 'select' | 'insert' | 'update' | 'delete' | 'create',
+  ) => {
+    const opened = openedDatabases[dbKey];
+    if (!opened) return;
+    const { data, error } = await apiClient.POST('/api/v1/schema/table/quick-sql', {
+      body: {
+        session_id: opened.sessionId,
+        schema: schemaName || undefined,
+        table: tableName,
+        template_kind: templateKind,
+      },
+    });
+    if (error || !data) {
+      toast.error('生成 SQL 模板失败', extractApiError(error));
+      return;
+    }
+    openNewQueryTab(conn, dbName, schemaName, data.sql);
+  };
+
+  /** 一键导出数据字典（Markdown 或离线自包含 HTML） */
+  const handleExportDictionary = async (
+    dbKey: string,
+    schemaName: string,
+    format: 'markdown' | 'html',
+  ) => {
+    const opened = openedDatabases[dbKey];
+    if (!opened) {
+      toast.warning('请先点击展开打开该数据库');
+      return;
+    }
+    toast.info(`正在生成 ${format === 'html' ? '离线 HTML' : 'Markdown'} 数据字典...`);
+    const { data, error } = await apiClient.POST('/api/v1/schema/dictionary', {
+      body: {
+        session_id: opened.sessionId,
+        schema: schemaName || undefined,
+        format,
+      },
+    });
+    if (error || !data) {
+      toast.error('导出数据字典失败', extractApiError(error));
+      return;
+    }
+    const mime = format === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
+    downloadTextFile(data.filename, data.content, mime);
+    toast.success(`已导出数据字典：${data.filename}（共 ${data.table_count} 张表）`);
+  };
+
+  /** 刷新指定连接的数据库列表 */
+  const refreshConnectionDatabases = async (connId: string) => {
+    const maintSid = connMaintSessions[connId];
+    if (!maintSid) return;
+    const dbsRes = await apiClient.GET('/api/v1/sessions/{session_id}/databases', {
+      params: { path: { session_id: maintSid } },
+    });
+    if (dbsRes.data) {
+      setDbsByConn((prev) => ({ ...prev, [connId]: dbsRes.data!.databases }));
+    }
+  };
+
+  // 设计表建表/改表后自动静默刷新当前已打开的数据库对象树
+  useEffect(() => {
+    if (catalogRefreshNonce === 0) return;
+    const conns = connsQuery.data ?? [];
+    for (const opened of Object.values(openedDatabases)) {
+      const conn = conns.find((c) => c.conn_id === opened.connId);
+      if (conn) {
+        void openDatabaseNode(conn, opened.database, true);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogRefreshNonce]);
+
+  const showTreeMenu = (
+    e: React.MouseEvent,
+    items: Array<{ label: string; danger?: boolean; divider?: boolean; onClick: () => void }>,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setTreeMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   const handleDisconnectConnection = async (conn: ConnectionProfile) => {
     const connId = conn.conn_id!;
     await closeConnectionScope(connId);
@@ -417,8 +531,82 @@ export function NavigationTree() {
               <div
                 onClick={() => handleToggleTable(dbKey, schemaName, tbl.name)}
                 onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, tbl.name)}
+                onContextMenu={(e) => {
+                  const opened = openedDatabases[dbKey];
+                  if (!opened) return;
+                  showTreeMenu(e, [
+                    { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
+                    { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
+                    { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'select') },
+                    { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'insert') },
+                    { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'update') },
+                    { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'create') },
+                    { label: '查看原文源码', onClick: () => void handleViewSource(dbKey, 'table', schemaName, tbl.name) },
+                    {
+                      label: '重命名表...',
+                      divider: true,
+                      onClick: () =>
+                        setOpTarget({
+                          sessionId: opened.sessionId,
+                          driver: conn.driver,
+                          action: 'rename_table',
+                          kind: 'table',
+                          schema: schemaName,
+                          name: tbl.name,
+                          title: `重命名表 ${tbl.name}`,
+                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                        }),
+                    },
+                    {
+                      label: '复制表结构...',
+                      onClick: () =>
+                        setOpTarget({
+                          sessionId: opened.sessionId,
+                          driver: conn.driver,
+                          action: 'duplicate_table_structure',
+                          kind: 'table',
+                          schema: schemaName,
+                          name: tbl.name,
+                          title: `复制表结构 ${tbl.name}`,
+                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                        }),
+                    },
+                    {
+                      label: '清空表数据 (TRUNCATE)',
+                      danger: true,
+                      onClick: () =>
+                        setOpTarget({
+                          sessionId: opened.sessionId,
+                          driver: conn.driver,
+                          action: 'truncate_table',
+                          kind: 'table',
+                          schema: schemaName,
+                          name: tbl.name,
+                          title: `清空表 ${tbl.name}`,
+                          danger: true,
+                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                        }),
+                    },
+                    {
+                      label: '删除表 (DROP TABLE)',
+                      danger: true,
+                      onClick: () =>
+                        setOpTarget({
+                          sessionId: opened.sessionId,
+                          driver: conn.driver,
+                          action: 'drop_object',
+                          kind: 'table',
+                          schema: schemaName,
+                          name: tbl.name,
+                          title: `删除表 ${tbl.name}`,
+                          danger: true,
+                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                        }),
+                    },
+                  ]);
+                }}
                 className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                title={tbl.comment ? `${tbl.name} — ${tbl.comment}` : `${tbl.name}（双击查看数据）`}
+                title={tbl.comment ? `${tbl.name} — ${tbl.comment}（右键运维 / 双击看数据）` : `${tbl.name}（右键运维 / 双击查看数据）`}
               >
                 {loadingKeys[tNodeKey] ? (
                   <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
@@ -429,6 +617,17 @@ export function NavigationTree() {
                 )}
                 <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
                 <span className="truncate flex-1 text-xs">{tbl.name}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter');
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                  title="可视化设计表"
+                >
+                  <TableProperties className="w-3 h-3" />
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -487,36 +686,88 @@ export function NavigationTree() {
         })}
 
         {/* 视图与物化视图 */}
-        {views.map((v) => (
-          <div
-            key={`v-${v.name}`}
-            onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
-            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-          >
-            <span className="w-3 shrink-0" />
-            <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate flex-1 text-xs">{v.name}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleViewSource(dbKey, v.kind === 'mview' ? 'mview' : 'view', schemaName, v.name);
+        {views.map((v) => {
+          const objKind = v.kind === 'mview' ? 'mview' : 'view';
+          return (
+            <div
+              key={`v-${v.name}`}
+              onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
+              onContextMenu={(e) => {
+                const opened = openedDatabases[dbKey];
+                if (!opened) return;
+                showTreeMenu(e, [
+                  { label: '打开视图数据', onClick: () => openTableDataTab(conn, dbName, schemaName, v.name) },
+                  { label: '查看视图源码', onClick: () => void handleViewSource(dbKey, objKind, schemaName, v.name) },
+                  {
+                    label: '删除视图 (DROP)',
+                    danger: true,
+                    divider: true,
+                    onClick: () =>
+                      setOpTarget({
+                        sessionId: opened.sessionId,
+                        driver: conn.driver,
+                        action: 'drop_object',
+                        kind: objKind,
+                        schema: schemaName,
+                        name: v.name,
+                        title: `删除视图 ${v.name}`,
+                        danger: true,
+                        onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                      }),
+                  },
+                ]);
               }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-              title="查看视图源码"
+              className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
             >
-              <Code2 className="w-3 h-3" />
-            </button>
-          </div>
-        ))}
+              <span className="w-3 shrink-0" />
+              <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate flex-1 text-xs">{v.name}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleViewSource(dbKey, objKind, schemaName, v.name);
+                }}
+                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                title="查看视图源码"
+              >
+                <Code2 className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })}
 
         {/* 程序体（函数/过程/触发器） */}
         {routines.map((rt) => (
           <div
             key={`r-${rt.kind}-${rt.name}`}
             onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+            onContextMenu={(e) => {
+              const opened = openedDatabases[dbKey];
+              if (!opened) return;
+              showTreeMenu(e, [
+                { label: '查看精确源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                {
+                  label: `删除 ${rt.kind.toUpperCase()}`,
+                  danger: true,
+                  divider: true,
+                  onClick: () =>
+                    setOpTarget({
+                      sessionId: opened.sessionId,
+                      driver: conn.driver,
+                      action: 'drop_object',
+                      kind: rt.kind,
+                      schema: schemaName,
+                      name: rt.name,
+                      title: `删除 ${rt.kind} ${rt.name}`,
+                      danger: true,
+                      onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                    }),
+                },
+              ]);
+            }}
             className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-            title="双击查看数据库精确原文源码"
+            title="双击查看数据库精确原文源码，右键可删除"
           >
             <span className="w-3 shrink-0" />
             <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -602,6 +853,48 @@ export function NavigationTree() {
                 <div key={connId}>
                   <div
                     onClick={() => void handleToggleConnection(conn)}
+                    onContextMenu={(e) => {
+                      const items: Array<{ label: string; danger?: boolean; divider?: boolean; onClick: () => void }> = [
+                        {
+                          label: '新建查询',
+                          onClick: () => {
+                            const openedForConn = Object.values(openedDatabases).find((d) => d.connId === connId);
+                            openNewQueryTab(conn, openedForConn?.database || conn.database || '');
+                          },
+                        },
+                      ];
+                      if (conn.driver === 'sqlite') {
+                        const sqliteKey = `${connId}::main`;
+                        items.push(
+                          { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, 'main', '', '', 'create') },
+                          { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, 'main', '') },
+                          { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(sqliteKey, '', 'markdown') },
+                          { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(sqliteKey, '', 'html') },
+                        );
+                      } else if (connMaintSessions[connId]) {
+                        items.push({
+                          label: '新建数据库...',
+                          onClick: () =>
+                            setOpTarget({
+                              sessionId: connMaintSessions[connId]!,
+                              driver: conn.driver,
+                              action: 'create_database',
+                              name: '',
+                              title: `在「${conn.name}」新建数据库`,
+                              onSuccess: () => void refreshConnectionDatabases(connId),
+                            }),
+                        });
+                      }
+                      items.push(
+                        { label: '编辑连接配置', divider: true, onClick: () => openConnectionDialog(connId) },
+                        { label: '克隆连接', onClick: () => void handleCloneConn(conn) },
+                      );
+                      if (isConnected) {
+                        items.push({ label: '断开连接', onClick: () => void handleDisconnectConnection(conn) });
+                      }
+                      items.push({ label: '删除连接', danger: true, onClick: () => void handleDeleteConn(conn) });
+                      showTreeMenu(e, items);
+                    }}
                     className="group flex items-center gap-1.5 px-1.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     {loadingKeys[nodeKey] ? (
@@ -678,9 +971,38 @@ export function NavigationTree() {
                     </div>
                   </div>
 
-                  {/* 子级：SQLite 直接展示对象；网络库先展示数据库列表（独立两级开关） */}
+                  {/* 子级：SQLite 直接展示对象与快捷操作条；网络库先展示数据库列表（独立两级开关） */}
                   {isOpen && conn.driver === 'sqlite' && (
-                    <div className="pl-3 mt-0.5">
+                    <div className="pl-3 mt-0.5 space-y-1">
+                      <div className="flex items-center gap-1 px-1.5 py-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => openTableDesignerTab(conn, 'main', '', '', 'create')}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                          title="可视化新建表"
+                        >
+                          <Plus className="w-3 h-3 text-[var(--accent-primary)]" />
+                          建表
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openERDiagramTab(conn, 'main', '')}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                          title="查看离线 ER 关系图"
+                        >
+                          <Network className="w-3 h-3 text-[var(--accent-primary)]" />
+                          ER图
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleExportDictionary(`${connId}::main`, '', 'html')}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                          title="导出离线 HTML 数据字典"
+                        >
+                          <BookOpen className="w-3 h-3 text-[var(--accent-success)]" />
+                          字典
+                        </button>
+                      </div>
                       {renderSchemaContent(conn, 'main', `${connId}::main`, '')}
                     </div>
                   )}
@@ -698,6 +1020,59 @@ export function NavigationTree() {
                           <div key={db.name}>
                             <div
                               onClick={() => void openDatabaseNode(conn, db.name)}
+                              onContextMenu={(e) => {
+                                const defSchema = cache?.schemas[0]?.name ?? '';
+                                const opened = openedDatabases[dbKey];
+                                const items: Array<{ label: string; danger?: boolean; divider?: boolean; onClick: () => void }> = [
+                                  { label: `在 ${db.name} 新建查询`, onClick: () => openNewQueryTab(conn, db.name, defSchema) },
+                                  { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, db.name, defSchema, '', 'create') },
+                                  { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, db.name, defSchema) },
+                                  { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, defSchema, 'markdown') },
+                                  { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, defSchema, 'html') },
+                                ];
+                                if (opened && dialectSupportsSchema.get(conn.driver)) {
+                                  items.push({
+                                    label: '新建模式 (SCHEMA)...',
+                                    divider: true,
+                                    onClick: () =>
+                                      setOpTarget({
+                                        sessionId: opened.sessionId,
+                                        driver: conn.driver,
+                                        action: 'create_schema',
+                                        name: '',
+                                        title: `在 ${db.name} 新建模式`,
+                                        onSuccess: () => void openDatabaseNode(conn, db.name, true),
+                                      }),
+                                  });
+                                }
+                                if (isDbOpen) {
+                                  items.push(
+                                    { label: '刷新目录', divider: true, onClick: () => void openDatabaseNode(conn, db.name, true) },
+                                    { label: '关闭数据库', onClick: () => void handleCloseDb(connId, db.name) },
+                                  );
+                                }
+                                if (connMaintSessions[connId]) {
+                                  items.push({
+                                    label: `删除数据库 ${db.name}`,
+                                    danger: true,
+                                    divider: true,
+                                    onClick: () =>
+                                      setOpTarget({
+                                        sessionId: connMaintSessions[connId]!,
+                                        driver: conn.driver,
+                                        action: 'drop_database',
+                                        name: db.name,
+                                        title: `删除数据库 ${db.name}`,
+                                        danger: true,
+                                        onSuccess: async () => {
+                                          await handleCloseDb(connId, db.name);
+                                          await refreshConnectionDatabases(connId);
+                                        },
+                                      }),
+                                  });
+                                }
+                                showTreeMenu(e, items);
+                              }}
                               className={`group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
                                 isDbOpen ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                               }`}
@@ -726,6 +1101,22 @@ export function NavigationTree() {
                                   title={`在 ${db.name} 新建查询`}
                                 >
                                   <FilePlus2 className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openTableDesignerTab(conn, db.name, cache?.schemas[0]?.name ?? '', '', 'create')}
+                                  className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                                  title="新建表（设计表）"
+                                >
+                                  <TableProperties className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openERDiagramTab(conn, db.name, cache?.schemas[0]?.name ?? '')}
+                                  className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                                  title="查看 ER 关系图"
+                                >
+                                  <Network className="w-3 h-3" />
                                 </button>
                                 {isDbOpen && (
                                   <>
@@ -760,6 +1151,32 @@ export function NavigationTree() {
                                         <div key={sch.name}>
                                           <div
                                             onClick={() => void handleToggleSchema(dbKey, sch.name)}
+                                            onContextMenu={(e) => {
+                                              const opened = openedDatabases[dbKey];
+                                              if (!opened) return;
+                                              showTreeMenu(e, [
+                                                { label: `在 ${sch.name} 新建查询`, onClick: () => openNewQueryTab(conn, db.name, sch.name) },
+                                                { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, db.name, sch.name, '', 'create') },
+                                                { label: '查看本模式 ER 关系图', onClick: () => openERDiagramTab(conn, db.name, sch.name) },
+                                                { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, sch.name, 'markdown') },
+                                                { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, sch.name, 'html') },
+                                                {
+                                                  label: `删除模式 ${sch.name}`,
+                                                  danger: true,
+                                                  divider: true,
+                                                  onClick: () =>
+                                                    setOpTarget({
+                                                      sessionId: opened.sessionId,
+                                                      driver: conn.driver,
+                                                      action: 'drop_schema',
+                                                      name: sch.name,
+                                                      title: `删除模式 ${sch.name}`,
+                                                      danger: true,
+                                                      onSuccess: () => void openDatabaseNode(conn, db.name, true),
+                                                    }),
+                                                },
+                                              ]);
+                                            }}
                                             className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer text-xs text-[var(--text-secondary)]"
                                           >
                                             {loadingKeys[schNodeKey] ? (
@@ -790,6 +1207,39 @@ export function NavigationTree() {
           </div>
         ))}
       </div>
+
+      {/* 对象树统一右键上下文菜单 */}
+      {treeMenu && (
+        <div
+          style={{
+            left: Math.min(treeMenu.x, window.innerWidth - 220),
+            top: Math.min(treeMenu.y, window.innerHeight - Math.min(360, treeMenu.items.length * 32 + 16)),
+          }}
+          className="fixed z-50 w-52 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 text-xs"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {treeMenu.items.map((item, idx) => (
+            <div key={idx}>
+              {item.divider && idx > 0 && <div className="my-1 border-t border-[var(--border-subtle)]" />}
+              <button
+                type="button"
+                onClick={() => {
+                  setTreeMenu(null);
+                  item.onClick();
+                }}
+                className={`w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer ${
+                  item.danger ? 'text-[var(--accent-danger)]' : 'text-[var(--text-primary)]'
+                }`}
+              >
+                {item.label}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 对象运维安全 DDL 预览确认弹窗 */}
+      <ObjectOpsModal target={opTarget} onClose={() => setOpTarget(null)} />
     </aside>
   );
 }

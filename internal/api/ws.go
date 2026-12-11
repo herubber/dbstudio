@@ -13,6 +13,7 @@ import (
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
 	"dbstudio/internal/query"
+	"dbstudio/internal/storage"
 )
 
 // WSProtocolVersion WebSocket 流式协议版本
@@ -189,8 +190,46 @@ func (s *Server) dispatchWSMessage(ctx context.Context, clientID string, req WSE
 }
 
 type wsQuerySink struct {
+	server    *Server
 	sessionID string
 	send      func(msgType, id string, payload any)
+}
+
+func (w wsQuerySink) recordHistory(summary query.ExecSummary) {
+	if w.server == nil || w.server.store == nil || summary.SQL == "" {
+		return
+	}
+	var connID, connName, dialectStr, dbName string
+	if w.server.sessions != nil {
+		for _, snap := range w.server.sessions.ListSessions() {
+			if snap.SessionID == w.sessionID {
+				connID = snap.ConnID
+				dialectStr = string(snap.Dialect)
+				dbName = snap.Database
+				break
+			}
+		}
+	}
+	if connID != "" {
+		if profile, err := w.server.store.GetConnection(context.Background(), connID); err == nil {
+			connName = profile.Name
+		}
+	}
+	rowsCount := summary.RowsFetched
+	if !summary.HasResult {
+		rowsCount = summary.AffectedRows
+	}
+	_ = w.server.store.AppendSQLHistory(context.Background(), storage.SQLHistoryEntry{
+		ConnID:       connID,
+		ConnName:     connName,
+		Dialect:      dialectStr,
+		Database:     dbName,
+		SQL:          summary.SQL,
+		Status:       summary.Status,
+		DurationMs:   summary.TotalMs,
+		RowsAffected: rowsCount,
+		ErrorMessage: summary.ErrorMessage,
+	})
 }
 
 func (w wsQuerySink) OnMeta(queryID string, cols []driver.ColumnMeta, queryMs int64) {
@@ -217,6 +256,7 @@ func (w wsQuerySink) OnDone(summary query.ExecSummary) {
 			"tx":         summary.Tx,
 		})
 	}
+	go w.recordHistory(summary)
 }
 
 func (w wsQuerySink) OnError(queryID string, err *core.DbError) {
@@ -250,6 +290,7 @@ func (s *Server) handleWSQueryStart(ctx context.Context, req WSEnvelope, send fu
 	})
 
 	s.runner.ExecuteStream(ctx, payload, wsQuerySink{
+		server:    s,
 		sessionID: payload.SessionID,
 		send:      send,
 	})

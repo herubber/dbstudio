@@ -35,6 +35,7 @@ export function CommandPalette() {
   const toggleTheme = useWorkbenchStore((s) => s.toggleTheme);
   const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
+  const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
 
@@ -67,6 +68,14 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-history',
+        group: '工作台',
+        label: '打开 SQL 执行历史与常用收藏夹',
+        subtitle: '检索近期执行过的 SQL、管理常用 SQL 片段',
+        icon: 'query',
+        run: () => setHistoryDrawerOpen(true),
       },
       {
         id: 'toggle-theme',

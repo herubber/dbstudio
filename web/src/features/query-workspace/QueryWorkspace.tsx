@@ -7,6 +7,7 @@ import {
   Loader2,
   Play,
   PlugZap,
+  Sparkles,
   Square,
   StepForward,
   TerminalSquare,
@@ -22,6 +23,7 @@ import { ensureTabSession } from '@/features/connections/sessionActions';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
 import { ParamPromptDialog } from './ParamPromptDialog';
 import { SqlEditor, type EditorSelectionSnapshot } from './SqlEditor';
+import { formatSQLText } from './sqlFormatter';
 import { useEditorSelectionStore } from './editorSelectionStore';
 import { AdoptedTxBanner, TxToolbar } from './TxToolbar';
 import {
@@ -203,6 +205,13 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     }
   };
 
+  const handleFormatSQL = () => {
+    if (!tab.sql.trim()) return;
+    const formatted = formatSQLText(tab.sql);
+    updateTab(tab.id, { sql: formatted });
+    toast.success('已完成 SQL 格式化排版');
+  };
+
   return (
     <div className="h-full flex flex-col bg-[var(--bg-canvas)] min-w-0">
       {/* 页签主工具条 */}
@@ -230,6 +239,15 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
               >
                 <StepForward className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                 运行当前
+              </button>
+              <button
+                type="button"
+                onClick={handleFormatSQL}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="离线美化排版当前 SQL (Shift+Alt+F)"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+                格式化
               </button>
             </>
           ) : (
@@ -372,6 +390,7 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
             }}
             onRunAll={() => void triggerRun('all')}
             onRunCurrent={() => void triggerRun('current')}
+            onFormat={handleFormatSQL}
           />
         </div>
 

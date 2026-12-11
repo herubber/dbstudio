@@ -14,6 +14,7 @@ import (
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
 	"dbstudio/internal/query"
+	"dbstudio/internal/schemaops"
 	"dbstudio/internal/session"
 	"dbstudio/internal/storage"
 	"dbstudio/internal/webembed"
@@ -28,8 +29,9 @@ type ServerConfig struct {
 	Sessions  *session.Manager // 应用侧会话管理器
 	Catalog   *catalog.Service // 可选：为空且 Sessions 非空时自动构造
 	Completer *query.Completer // 可选：为空且 Sessions 非空时自动构造
-	Runner    *query.Runner    // 可选：为空且 Sessions 非空时自动构造
-	Editor    *query.Editor    // 可选：为空且 Sessions 非空时自动构造
+	Runner    *query.Runner      // 可选：为空且 Sessions 非空时自动构造
+	Editor    *query.Editor      // 可选：为空且 Sessions 非空时自动构造
+	SchemaOps *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -42,6 +44,7 @@ type Server struct {
 	completer *query.Completer
 	runner    *query.Runner
 	editor    *query.Editor
+	schemaOps *schemaops.Service
 	mux       *http.ServeMux
 	humaAPI   huma.API
 	handler   http.Handler
@@ -77,6 +80,7 @@ func NewServer(cfg ServerConfig) *Server {
 	compSvc := cfg.Completer
 	runSvc := cfg.Runner
 	editSvc := cfg.Editor
+	opsSvc := cfg.SchemaOps
 	if cfg.Sessions != nil {
 		if catSvc == nil {
 			catSvc = catalog.NewService(cfg.Sessions)
@@ -90,6 +94,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if editSvc == nil {
 			editSvc = query.NewEditor(cfg.Sessions, catSvc)
 		}
+		if opsSvc == nil {
+			opsSvc = schemaops.NewService(cfg.Sessions, catSvc, compSvc)
+		}
 	}
 
 	s := &Server{
@@ -101,6 +108,7 @@ func NewServer(cfg ServerConfig) *Server {
 		completer: compSvc,
 		runner:    runSvc,
 		editor:    editSvc,
+		schemaOps: opsSvc,
 		mux:       mux,
 		humaAPI:   humaAPI,
 	}
@@ -110,6 +118,8 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerSessionRoutes()
 	s.registerCatalogRoutes()
 	s.registerQueryRoutes()
+	s.registerSchemaOpsRoutes()
+	s.registerHistoryRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 
