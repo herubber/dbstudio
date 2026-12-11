@@ -1,0 +1,1428 @@
+package pipeline
+
+import (
+	"bufio"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"dbstudio/internal/catalog"
+	"dbstudio/internal/core"
+	"dbstudio/internal/dialect"
+	"dbstudio/internal/driver"
+	"dbstudio/internal/job"
+	"dbstudio/internal/schemaops"
+	"dbstudio/internal/session"
+)
+
+// ExportRequest 大表或自定义 SQL 流式导出请求（支持 csv / json / ndjson / sql / xlsx）
+type ExportRequest struct {
+	ConnID   string `json:"conn_id"`
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	Table    string `json:"table,omitempty"`
+	SQL      string `json:"sql,omitempty"`
+	Format   string `json:"format" enum:"csv,json,ndjson,sql,xlsx"`
+}
+
+// ColumnMapping 导入源列 → 目标表列映射关系
+type ColumnMapping struct {
+	SourceColumn string `json:"source_column"`
+	TargetColumn string `json:"target_column"`
+}
+
+// ImportPreviewResult 上传文件导入前的预检结果（列名探测、样本预览、自动列映射、风险提示）
+type ImportPreviewResult struct {
+	UploadID       string          `json:"upload_id"`
+	Filename       string          `json:"filename"`
+	Format         string          `json:"format"`
+	SourceColumns  []string        `json:"source_columns" nullable:"false"`
+	SampleRows     [][]string      `json:"sample_rows" nullable:"false"`
+	AutoMappings   []ColumnMapping `json:"auto_mappings" nullable:"false"`
+	Warnings       []string        `json:"warnings" nullable:"false"`
+	EstimatedRows  int64           `json:"estimated_rows"`
+}
+
+// ImportRequest 流式导入请求
+type ImportRequest struct {
+	UploadID      string          `json:"upload_id"`
+	Format        string          `json:"format" enum:"csv,tsv,json,ndjson"`
+	ConnID        string          `json:"conn_id"`
+	Database      string          `json:"database,omitempty"`
+	Schema        string          `json:"schema,omitempty"`
+	Table         string          `json:"table"`
+	Mappings      []ColumnMapping `json:"mappings"`
+	TruncateFirst bool            `json:"truncate_first,omitempty"`
+	SkipErrors    bool            `json:"skip_errors,omitempty"`
+}
+
+// TableCopyRequest 同库/跨库/异构表复制请求
+type TableCopyRequest struct {
+	SourceConnID   string `json:"source_conn_id"`
+	SourceDatabase string `json:"source_database,omitempty"`
+	SourceSchema   string `json:"source_schema,omitempty"`
+	SourceTable    string `json:"source_table"`
+	TargetConnID   string `json:"target_conn_id"`
+	TargetDatabase string `json:"target_database,omitempty"`
+	TargetSchema   string `json:"target_schema,omitempty"`
+	TargetTable    string `json:"target_table"`
+	IncludeData    bool   `json:"include_data"`
+	DropIfExists   bool   `json:"drop_if_exists,omitempty"`
+}
+
+// BackupRequest .dbbak 强语义一致性快照逻辑备份请求
+type BackupRequest struct {
+	ConnID             string   `json:"conn_id"`
+	Database           string   `json:"database,omitempty"`
+	Schema             string   `json:"schema,omitempty"`
+	Tables             []string `json:"tables,omitempty"`
+	IncludeViews       bool     `json:"include_views,omitempty"`
+	IncludeRoutines    bool     `json:"include_routines,omitempty"`
+	ConsistentSnapshot bool     `json:"consistent_snapshot,omitempty"`
+}
+
+// RestoreRequest .dbbak 异构/同构恢复请求
+type RestoreRequest struct {
+	UploadID       string   `json:"upload_id"`
+	TargetConnID   string   `json:"target_conn_id"`
+	TargetDatabase string   `json:"target_database,omitempty"`
+	TargetSchema   string   `json:"target_schema,omitempty"`
+	Tables         []string `json:"tables,omitempty"`
+	DropIfExists   bool     `json:"drop_if_exists,omitempty"`
+	SkipErrors     bool     `json:"skip_errors,omitempty"`
+}
+
+// TransferRequest 跨连接/跨方言多表在线流式直传请求
+type TransferRequest struct {
+	SourceConnID       string   `json:"source_conn_id"`
+	SourceDatabase     string   `json:"source_database,omitempty"`
+	SourceSchema       string   `json:"source_schema,omitempty"`
+	Tables             []string `json:"tables,omitempty"`
+	TargetConnID       string   `json:"target_conn_id"`
+	TargetDatabase     string   `json:"target_database,omitempty"`
+	TargetSchema       string   `json:"target_schema,omitempty"`
+	IncludeData        bool     `json:"include_data"`
+	DropIfExists       bool     `json:"drop_if_exists,omitempty"`
+	ConsistentSnapshot bool     `json:"consistent_snapshot,omitempty"`
+	SkipErrors         bool     `json:"skip_errors,omitempty"`
+}
+
+// Service 7 合 1 统一流式数据搬运引擎（全部任务异步运行于独立物理连接，绝不阻塞交互查询页签）
+type Service struct {
+	sessions  *session.Manager
+	catalog   *catalog.Service
+	jobs      *job.Manager
+	uploadDir string
+}
+
+func NewService(sessions *session.Manager, cat *catalog.Service, jobs *job.Manager, dataDir string) *Service {
+	upDir := filepath.Join(dataDir, "uploads")
+	if dataDir == "" {
+		upDir = filepath.Join(os.TempDir(), "dbstudio-uploads")
+	}
+	_ = os.MkdirAll(upDir, 0o700)
+	return &Service{
+		sessions:  sessions,
+		catalog:   cat,
+		jobs:      jobs,
+		uploadDir: upDir,
+	}
+}
+
+// SaveUpload 将前端上传的导入文件或 .dbbak 归档安全写入隔离暂存区，返回唯一 upload_id
+func (s *Service) SaveUpload(filename string, r io.Reader) (uploadID string, savedPath string, size int64, err error) {
+	uploadID = "up-" + uuid.NewString()[:12]
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = ".dat"
+	}
+	savedPath = filepath.Join(s.uploadDir, uploadID+ext)
+	f, err := os.Create(savedPath)
+	if err != nil {
+		return "", "", 0, core.NewError(core.CodeInternal, "保存上传文件失败", err)
+	}
+	defer func() { _ = f.Close() }()
+	n, err := io.Copy(f, r)
+	if err != nil {
+		_ = os.Remove(savedPath)
+		return "", "", 0, core.NewError(core.CodeInternal, "写入上传文件失败", err)
+	}
+	return uploadID, savedPath, n, nil
+}
+
+func (s *Service) resolveUploadPath(uploadID string) (string, error) {
+	if strings.Contains(uploadID, "/") || strings.Contains(uploadID, "\\") || strings.Contains(uploadID, "..") {
+		return "", core.NewError(core.CodeBadRequest, "非法的 upload_id", nil)
+	}
+	matches, err := filepath.Glob(filepath.Join(s.uploadDir, uploadID+".*"))
+	if err != nil || len(matches) == 0 {
+		return "", core.NewError(core.CodeNotFound, "上传文件不存在或已过期: "+uploadID, nil)
+	}
+	return matches[0], nil
+}
+
+// openDedicatedSession 为后台搬运任务借用独立 ephemeral 物理会话，避免干扰前端交互页签
+func (s *Service) openDedicatedSession(ctx context.Context, connID, database string) (session.OpenResult, func(), error) {
+	res, err := s.sessions.Open(ctx, session.OpenOptions{
+		ConnID:   connID,
+		Database: database,
+		Mode:     session.ModeEphemeral,
+	})
+	if err != nil {
+		return session.OpenResult{}, nil, err
+	}
+	cleanup := func() {
+		s.sessions.Close(context.Background(), res.SessionID)
+	}
+	return res, cleanup, nil
+}
+
+// ---- 1. 流式大表 / 查询导出 (CSV / JSON / NDJSON / SQL / Excel .xlsx) ----
+
+func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
+	if req.ConnID == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "导出必须提供 conn_id", nil)
+	}
+	if strings.TrimSpace(req.Table) == "" && strings.TrimSpace(req.SQL) == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "导出必须提供 table 或 sql", nil)
+	}
+	fmtLower := strings.ToLower(strings.TrimSpace(req.Format))
+	if fmtLower == "" {
+		fmtLower = "csv"
+	}
+	label := req.Table
+	if label == "" {
+		label = "query_result"
+	}
+	title := fmt.Sprintf("导出 %s (%s)", label, strings.ToUpper(fmtLower))
+
+	rec := s.jobs.Submit(job.KindExport, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("建立独立只读连接")
+		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
+		if err != nil {
+			return err
+		}
+		defer closeSess()
+
+		querySQL := strings.TrimSpace(req.SQL)
+		if querySQL == "" {
+			tblRef := dialect.QuoteQualified(req.Schema, req.Table, "", sess.Dialect, core.QuoteAuto)
+			if sess.Dialect.Family() == core.FamilySQLite {
+				tblRef = dialect.QuoteIdent(req.Table, sess.Dialect, core.QuoteAuto)
+			}
+			querySQL = "SELECT * FROM " + tblRef
+		}
+
+		artDir, err := s.jobs.ArtifactDir(rep.JobID())
+		if err != nil {
+			return err
+		}
+		fileName := fmt.Sprintf("%s_%s.%s", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"), fmtLower)
+		filePath := filepath.Join(artDir, fileName)
+
+		rep.SetStage("流式读取并写入 " + strings.ToUpper(fmtLower))
+		rep.Log("开始执行导出查询：%s", querySQL)
+
+		err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+			cur, qErr := conn.Query(ctx, querySQL)
+			if qErr != nil {
+				return qErr
+			}
+			defer func() { _ = cur.Close() }()
+
+			cols := cur.Columns()
+			colNames := make([]string, len(cols))
+			for i, c := range cols {
+				colNames[i] = c.Name
+			}
+
+			outFile, fErr := os.Create(filePath)
+			if fErr != nil {
+				return fErr
+			}
+			defer func() { _ = outFile.Close() }()
+
+			var writeRow func([]core.Value) error
+			var finish func() error
+
+			switch fmtLower {
+			case "csv":
+				_, _ = outFile.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM 兼容中文 Excel 直接双击
+				cw := csv.NewWriter(outFile)
+				if err := cw.Write(colNames); err != nil {
+					return err
+				}
+				recBuf := make([]string, len(colNames))
+				writeRow = func(row []core.Value) error {
+					for i := range colNames {
+						if i < len(row) {
+							recBuf[i] = formatValuePlainText(row[i])
+						} else {
+							recBuf[i] = ""
+						}
+					}
+					return cw.Write(recBuf)
+				}
+				finish = func() error { cw.Flush(); return cw.Error() }
+
+			case "json":
+				bw := bufio.NewWriterSize(outFile, 64*1024)
+				_, _ = bw.WriteString("[\n")
+				first := true
+				writeRow = func(row []core.Value) error {
+					obj := make(map[string]any, len(colNames))
+					for i, name := range colNames {
+						if i < len(row) {
+							obj[name] = row[i].ToWireJSON()
+						} else {
+							obj[name] = nil
+						}
+					}
+					b, mErr := json.Marshal(obj)
+					if mErr != nil {
+						return mErr
+					}
+					if !first {
+						_, _ = bw.WriteString(",\n")
+					}
+					first = false
+					_, _ = bw.WriteString("  ")
+					_, err := bw.Write(b)
+					return err
+				}
+				finish = func() error {
+					_, _ = bw.WriteString("\n]\n")
+					return bw.Flush()
+				}
+
+			case "ndjson":
+				bw := bufio.NewWriterSize(outFile, 64*1024)
+				writeRow = func(row []core.Value) error {
+					obj := make(map[string]any, len(colNames))
+					for i, name := range colNames {
+						if i < len(row) {
+							obj[name] = row[i].ToWireJSON()
+						} else {
+							obj[name] = nil
+						}
+					}
+					b, mErr := json.Marshal(obj)
+					if mErr != nil {
+						return mErr
+					}
+					if _, err := bw.Write(b); err != nil {
+						return err
+					}
+					return bw.WriteByte('\n')
+				}
+				finish = bw.Flush
+
+			case "sql":
+				bw := bufio.NewWriterSize(outFile, 64*1024)
+				tblRef := dialect.QuoteQualified(req.Schema, label, "", sess.Dialect, core.QuoteAuto)
+				if sess.Dialect.Family() == core.FamilySQLite {
+					tblRef = dialect.QuoteIdent(label, sess.Dialect, core.QuoteAuto)
+				}
+				qColNames := make([]string, len(colNames))
+				for i, n := range colNames {
+					qColNames[i] = dialect.QuoteIdent(n, sess.Dialect, core.QuoteAuto)
+				}
+				colHeader := strings.Join(qColNames, ", ")
+				writeRow = func(row []core.Value) error {
+					var sb strings.Builder
+					fmt.Fprintf(&sb, "INSERT INTO %s (%s) VALUES (", tblRef, colHeader)
+					for i := range colNames {
+						if i > 0 {
+							sb.WriteString(", ")
+						}
+						if i < len(row) {
+							sb.WriteString(formatValueSQLLiteral(row[i], sess.Dialect))
+						} else {
+							sb.WriteString("NULL")
+						}
+					}
+					sb.WriteString(");\n")
+					_, err := bw.WriteString(sb.String())
+					return err
+				}
+				finish = bw.Flush
+
+			case "xlsx":
+				xw, xErr := NewStreamXLSXWriter(outFile, label)
+				if xErr != nil {
+					return xErr
+				}
+				if err := xw.WriteHeader(colNames); err != nil {
+					return err
+				}
+				writeRow = xw.WriteRow
+				finish = xw.Close
+
+			default:
+				return core.NewError(core.CodeBadRequest, "不支持的导出格式: "+fmtLower, nil)
+			}
+
+			var total int64
+			for {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				rows, hasMore, cErr := cur.NextChunk(ctx, 500)
+				if cErr != nil {
+					return cErr
+				}
+				for _, r := range rows {
+					if err := writeRow(r); err != nil {
+						return err
+					}
+					total++
+				}
+				rep.SetRows(total, 0)
+				if !hasMore {
+					break
+				}
+			}
+			return finish()
+		})
+		if err != nil {
+			return err
+		}
+
+		rep.SetArtifact(filePath, fileName)
+		return nil
+	})
+	return rec, nil
+}
+
+// ---- 2. 导入预检 (PreviewImport) 与流式导入 (StartImport) ----
+
+func (s *Service) PreviewImport(
+	ctx context.Context,
+	uploadID, filename, format, connID, database, schema, table string,
+) (ImportPreviewResult, error) {
+	filePath, err := s.resolveUploadPath(uploadID)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+	fmtLower := strings.ToLower(strings.TrimSpace(format))
+	if fmtLower == "" {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
+		if ext == "" {
+			ext = strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
+		}
+		fmtLower = ext
+	}
+
+	srcCols, samples, estRows, err := readImportSample(filePath, fmtLower, 10)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	res := ImportPreviewResult{
+		UploadID:      uploadID,
+		Filename:      filename,
+		Format:        fmtLower,
+		SourceColumns: srcCols,
+		SampleRows:    samples,
+		AutoMappings:  []ColumnMapping{},
+		Warnings:      []string{},
+		EstimatedRows: estRows,
+	}
+
+	// 若指定了目标表，自动自省真实表结构并生成智能列映射 + 必填列缺失预警
+	if connID != "" && table != "" {
+		sess, closeSess, oErr := s.openDedicatedSession(ctx, connID, database)
+		if oErr == nil {
+			defer closeSess()
+			if ts, iErr := s.catalog.IntrospectTable(ctx, sess.SessionID, schema, table); iErr == nil && ts != nil {
+				targetByLower := make(map[string]catalog.ColumnDef, len(ts.Columns))
+				for _, c := range ts.Columns {
+					targetByLower[strings.ToLower(c.Name)] = c
+				}
+				mappedTargets := make(map[string]bool)
+				for _, sc := range srcCols {
+					if tc, ok := targetByLower[strings.ToLower(strings.TrimSpace(sc))]; ok {
+						res.AutoMappings = append(res.AutoMappings, ColumnMapping{
+							SourceColumn: sc,
+							TargetColumn: tc.Name,
+						})
+						mappedTargets[strings.ToLower(tc.Name)] = true
+					}
+				}
+				for _, tc := range ts.Columns {
+					if !tc.Nullable && !tc.AutoIncrement && tc.DefaultExpr == nil && !mappedTargets[strings.ToLower(tc.Name)] {
+						res.Warnings = append(res.Warnings, fmt.Sprintf("目标表必填列 %q 尚未映射来源列（导入时可能触发 NOT NULL 约束失败）", tc.Name))
+					}
+				}
+			}
+		}
+	}
+	if len(res.AutoMappings) == 0 {
+		for _, sc := range srcCols {
+			res.AutoMappings = append(res.AutoMappings, ColumnMapping{SourceColumn: sc, TargetColumn: sc})
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
+	filePath, err := s.resolveUploadPath(req.UploadID)
+	if err != nil {
+		return job.Record{}, err
+	}
+	if req.ConnID == "" || strings.TrimSpace(req.Table) == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "导入必须指定目标连接与目标表", nil)
+	}
+	if len(req.Mappings) == 0 {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "请至少映射一列", nil)
+	}
+
+	title := fmt.Sprintf("导入数据 → %s (%s)", req.Table, strings.ToUpper(req.Format))
+	rec := s.jobs.Submit(job.KindImport, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("连接目标库并加载表结构")
+		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
+		if err != nil {
+			return err
+		}
+		defer closeSess()
+
+		ts, err := s.catalog.IntrospectTable(ctx, sess.SessionID, req.Schema, req.Table)
+		if err != nil {
+			return err
+		}
+		colDefByLower := make(map[string]catalog.ColumnDef, len(ts.Columns))
+		for _, c := range ts.Columns {
+			colDefByLower[strings.ToLower(c.Name)] = c
+		}
+
+		targetCols := make([]string, len(req.Mappings))
+		targetDefs := make([]catalog.ColumnDef, len(req.Mappings))
+		for i, m := range req.Mappings {
+			targetCols[i] = m.TargetColumn
+			targetDefs[i] = colDefByLower[strings.ToLower(m.TargetColumn)]
+		}
+
+		return s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+			if req.TruncateFirst {
+				rep.SetStage("清空目标表既有数据")
+				for _, st := range schemaops.EmitTruncateTable(req.Schema, req.Table, schemaops.EmitOptions{Dialect: sess.Dialect}) {
+					if _, err := conn.ExecPlain(ctx, st); err != nil {
+						return err
+					}
+				}
+			}
+
+			rep.SetStage("流式解析并批量写入")
+			bw := newBatchTableWriter(conn, sess.Dialect, req.Schema, req.Table, targetCols, req.SkipErrors, rep.Warn)
+			var total int64
+
+			err := streamImportRecords(filePath, req.Format, req.Mappings, targetDefs, func(vals []core.Value) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := bw.AddRow(ctx, vals); err != nil {
+					return err
+				}
+				total++
+				if total%200 == 0 {
+					rep.SetRows(total, 0)
+				}
+				return nil
+			})
+			if err != nil {
+				bw.rollbackQuiet(ctx)
+				return err
+			}
+			if err := bw.Close(ctx); err != nil {
+				return err
+			}
+			rep.SetRows(bw.written, bw.written)
+			if bw.failed > 0 {
+				rep.Log("导入完成：成功写入 %d 行，跳过失败 %d 行", bw.written, bw.failed)
+			} else {
+				rep.Log("导入完成：共写入 %d 行", bw.written)
+			}
+			return nil
+		})
+	})
+	return rec, nil
+}
+
+// ---- 3. 同/异构表复制 (StartTableCopy) ----
+
+func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
+	if req.SourceConnID == "" || req.TargetConnID == "" || req.SourceTable == "" || req.TargetTable == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "表复制缺少必要的源/目标连接或表名", nil)
+	}
+	title := fmt.Sprintf("复制表 %s → %s", req.SourceTable, req.TargetTable)
+
+	rec := s.jobs.Submit(job.KindCopy, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("连接源库与目标库")
+		srcSess, closeSrc, err := s.openDedicatedSession(ctx, req.SourceConnID, req.SourceDatabase)
+		if err != nil {
+			return err
+		}
+		defer closeSrc()
+
+		dstSess, closeDst, err := s.openDedicatedSession(ctx, req.TargetConnID, req.TargetDatabase)
+		if err != nil {
+			return err
+		}
+		defer closeDst()
+
+		rep.SetStage("自省源表并翻译目标方言 DDL")
+		srcTS, err := s.catalog.IntrospectTable(ctx, srcSess.SessionID, req.SourceSchema, req.SourceTable)
+		if err != nil {
+			return err
+		}
+		dstTS, warns := TranslateTableSchema(*srcTS, srcSess.Dialect, dstSess.Dialect, req.TargetSchema, req.TargetTable)
+		for _, w := range warns {
+			rep.Warn(w)
+		}
+		// 避免复制出的新表与同库旧索引重名
+		for i := range dstTS.Indexes {
+			if !dstTS.Indexes[i].Primary {
+				dstTS.Indexes[i].Name = fmt.Sprintf("idx_%s_%d", sanitizeArchiveFileName(dstTS.Name), i+1)
+			}
+		}
+
+		// 目标库建表
+		err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect}
+			if req.DropIfExists {
+				tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+				if dstSess.Dialect.Family() == core.FamilySQLite {
+					tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
+				}
+				_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+			}
+			plan := schemaops.EmitCreateTable(dstTS, opts)
+			for _, st := range plan.Statements {
+				if _, execErr := dstConn.ExecPlain(ctx, st); execErr != nil {
+					return execErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		rep.Log("目标表 %s 结构已创建完成", dstTS.Name)
+
+		if !req.IncludeData {
+			return nil
+		}
+
+		rep.SetStage("流式搬运表数据")
+		var totalRows int64
+		return s.streamCopySingleTable(ctx, srcSess, dstSess, *srcTS, dstTS, false, rep, &totalRows)
+	})
+	return rec, nil
+}
+
+// ---- 4. .dbbak 强语义一致性快照备份 (StartBackup) ----
+
+func (s *Service) StartBackup(req BackupRequest) (job.Record, error) {
+	if req.ConnID == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "备份必须指定 conn_id", nil)
+	}
+	label := req.Database
+	if label == "" {
+		label = "database"
+	}
+	if req.Schema != "" {
+		label += "_" + req.Schema
+	}
+	title := fmt.Sprintf("逻辑备份 %s (.dbbak)", label)
+
+	rec := s.jobs.Submit(job.KindBackup, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("连接源库并自省表结构")
+		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
+		if err != nil {
+			return err
+		}
+		defer closeSess()
+
+		targetTables := req.Tables
+		allSummaries, err := s.catalog.ListTables(ctx, sess.SessionID, req.Schema)
+		if err != nil {
+			return err
+		}
+		if len(targetTables) == 0 {
+			for _, t := range allSummaries {
+				if t.Kind == catalog.KindTable {
+					targetTables = append(targetTables, t.Name)
+				}
+			}
+		}
+
+		schemas := make([]catalog.TableSchema, 0, len(targetTables))
+		for _, name := range targetTables {
+			ts, iErr := s.catalog.IntrospectTable(ctx, sess.SessionID, req.Schema, name)
+			if iErr != nil {
+				rep.Warn(fmt.Sprintf("跳过无法自省的表 %s：%v", name, iErr))
+				continue
+			}
+			schemas = append(schemas, *ts)
+		}
+
+		// 按外键依赖拓扑排序，使恢复时主表优先于子表
+		ordered, hasCycle := TopoSortTables(schemas)
+		if hasCycle {
+			rep.Warn("检测到循环外键引用，恢复时将自动采用「先建表导数，后补外键」策略")
+		}
+		rep.SetTables(0, len(ordered))
+
+		// 在进入一致性事务快照（WithConn）前先采集视图与程序体源码，避免同会话 opMu 重入死锁并缩短快照事务时长
+		var extraObjects []BackupObjectSource
+		if req.IncludeViews {
+			for _, t := range allSummaries {
+				if t.Kind == catalog.KindTable {
+					continue
+				}
+				kind := catalog.ObjectView
+				if t.Kind == catalog.KindMView {
+					kind = catalog.ObjectMView
+				}
+				if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, t.Name); sErr == nil && srcSQL != "" {
+					extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: t.Name, SQL: srcSQL})
+				}
+			}
+		}
+		if req.IncludeRoutines {
+			if rts, rErr := s.catalog.ListRoutines(ctx, sess.SessionID, req.Schema); rErr == nil {
+				for _, rt := range rts {
+					kind := catalog.ObjectFunction
+					switch rt.Kind {
+					case catalog.KindProcedure:
+						kind = catalog.ObjectProcedure
+					case catalog.KindTrigger:
+						kind = catalog.ObjectTrigger
+					}
+					if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, rt.Name); sErr == nil && srcSQL != "" {
+						extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: rt.Name, SQL: srcSQL})
+					}
+				}
+			}
+		}
+
+		artDir, err := s.jobs.ArtifactDir(rep.JobID())
+		if err != nil {
+			return err
+		}
+		fileName := fmt.Sprintf("%s_%s.dbbak", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"))
+		filePath := filepath.Join(artDir, fileName)
+
+		var totalRows int64
+		err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+			snapMode := "非快照直读"
+			releaseSnap := func() {}
+			if req.ConsistentSnapshot {
+				snapMode, releaseSnap = beginConsistentSnapshot(ctx, conn)
+				rep.Log("已开启一致性读快照：%s", snapMode)
+			}
+			defer releaseSnap()
+
+			bw, wErr := NewDBBakWriter(filePath, sess.Dialect, sess.ServerVersion, sess.Database, req.Schema, snapMode)
+			if wErr != nil {
+				return wErr
+			}
+
+			for idx, ts := range ordered {
+				if ctx.Err() != nil {
+					_ = bw.Close()
+					return ctx.Err()
+				}
+				rep.SetStage(fmt.Sprintf("正在备份表 (%d/%d): %s", idx+1, len(ordered), ts.Name))
+				tblRef := dialect.QuoteQualified(ts.Schema, ts.Name, "", sess.Dialect, core.QuoteAuto)
+				if sess.Dialect.Family() == core.FamilySQLite {
+					tblRef = dialect.QuoteIdent(ts.Name, sess.Dialect, core.QuoteAuto)
+				}
+				colList := make([]string, len(ts.Columns))
+				for ci, c := range ts.Columns {
+					colList[ci] = dialect.QuoteIdent(c.Name, sess.Dialect, core.QuoteAuto)
+				}
+				selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colList, ", "), tblRef)
+
+				tblCount, tErr := bw.WriteTableData(ts, func(emitRow func([]core.Value) error) error {
+					cur, qErr := conn.Query(ctx, selSQL)
+					if qErr != nil {
+						return qErr
+					}
+					defer func() { _ = cur.Close() }()
+					for {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						rows, hasMore, nErr := cur.NextChunk(ctx, 500)
+						if nErr != nil {
+							return nErr
+						}
+						for _, r := range rows {
+							if err := emitRow(r); err != nil {
+								return err
+							}
+							totalRows++
+						}
+						rep.SetRows(totalRows, 0)
+						if !hasMore {
+							break
+						}
+					}
+					return nil
+				})
+				if tErr != nil {
+					_ = bw.Close()
+					return tErr
+				}
+				rep.SetTables(idx+1, len(ordered))
+				rep.Log("已备份表 %s：%d 行", ts.Name, tblCount)
+			}
+
+			// 写入视图与函数/存储过程/触发器源码清单
+			for _, obj := range extraObjects {
+				bw.AddObjectSource(obj)
+			}
+
+			return bw.Close()
+		})
+		if err != nil {
+			return err
+		}
+
+		rep.SetArtifact(filePath, fileName)
+		return nil
+	})
+	return rec, nil
+}
+
+// ---- 5. .dbbak 预检 (InspectBackup) 与同/异构恢复 (StartRestore) ----
+
+func (s *Service) InspectBackup(uploadID string) (BackupInspectResult, error) {
+	filePath, err := s.resolveUploadPath(uploadID)
+	if err != nil {
+		return BackupInspectResult{}, err
+	}
+	m, err := ReadDBBakManifest(filePath)
+	if err != nil {
+		return BackupInspectResult{}, err
+	}
+	out := BackupInspectResult{
+		FormatVersion: m.FormatVersion,
+		CreatedAt:     m.CreatedAt,
+		SourceDialect: m.SourceDialect,
+		SourceVersion: m.SourceVersion,
+		Database:      m.Database,
+		Schema:        m.Schema,
+		SnapshotMode:  m.SnapshotMode,
+		Tables:        make([]BackupTableSummary, 0, len(m.Tables)),
+		ObjectCount:   len(m.Objects),
+	}
+	for _, t := range m.Tables {
+		out.TotalRows += t.RowCount
+		out.Tables = append(out.Tables, BackupTableSummary{
+			Schema:      t.Schema,
+			Name:        t.Name,
+			RowCount:    t.RowCount,
+			ColumnCount: len(t.SchemaDef.Columns),
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
+	filePath, err := s.resolveUploadPath(req.UploadID)
+	if err != nil {
+		return job.Record{}, err
+	}
+	if req.TargetConnID == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "恢复必须指定目标连接", nil)
+	}
+	manifest, err := ReadDBBakManifest(filePath)
+	if err != nil {
+		return job.Record{}, err
+	}
+
+	title := fmt.Sprintf("恢复备份 (%s → 目标库)", manifest.SourceDialect)
+	rec := s.jobs.Submit(job.KindRestore, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("连接目标库")
+		dstSess, closeDst, err := s.openDedicatedSession(ctx, req.TargetConnID, req.TargetDatabase)
+		if err != nil {
+			return err
+		}
+		defer closeDst()
+
+		filterSet := make(map[string]bool)
+		for _, n := range req.Tables {
+			filterSet[strings.ToLower(n)] = true
+		}
+		var selected []BackupTableEntry
+		var expectedRows int64
+		for _, t := range manifest.Tables {
+			if len(filterSet) > 0 && !filterSet[strings.ToLower(t.Name)] {
+				continue
+			}
+			selected = append(selected, t)
+			expectedRows += t.RowCount
+		}
+
+		// 按外键依赖拓扑重排，确保主表先建先灌
+		schemaList := make([]catalog.TableSchema, len(selected))
+		entryByName := make(map[string]BackupTableEntry, len(selected))
+		for i, e := range selected {
+			schemaList[i] = e.SchemaDef
+			entryByName[strings.ToLower(e.Name)] = e
+		}
+		orderedSchemas, _ := TopoSortTables(schemaList)
+		rep.SetTables(0, len(orderedSchemas))
+
+		var doneRows int64
+		return s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+			// 第一阶段：逐表建表（若遇循环外键则先剔除外键稍后补加）+ 回灌强语义 9 态数据
+			var deferredFKSQL []string
+			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect}
+
+			for idx, srcTS := range orderedSchemas {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				entry := entryByName[strings.ToLower(srcTS.Name)]
+				rep.SetStage(fmt.Sprintf("恢复表 (%d/%d): %s", idx+1, len(orderedSchemas), srcTS.Name))
+
+				dstTS, warns := TranslateTableSchema(srcTS, manifest.SourceDialect, dstSess.Dialect, req.TargetSchema, srcTS.Name)
+				for _, w := range warns {
+					rep.Warn(w)
+				}
+
+				if req.DropIfExists {
+					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					if dstSess.Dialect.Family() == core.FamilySQLite {
+						tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
+					}
+					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+				}
+
+				// 除 SQLite 外，把外键延后到所有表数据灌完后统一施加，彻底避开外键循环与导入性能损耗
+				if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
+					fks := dstTS.ForeignKeys
+					dstTS.ForeignKeys = nil
+					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					for _, fk := range fks {
+						if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
+							continue
+						}
+						refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
+						qSrcCols := make([]string, len(fk.Columns))
+						for i, c := range fk.Columns {
+							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+						}
+						qRefCols := make([]string, len(fk.RefColumns))
+						for i, c := range fk.RefColumns {
+							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+						}
+						deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
+							"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
+							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
+							strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
+						))
+					}
+				}
+
+				plan := schemaops.EmitCreateTable(dstTS, opts)
+				for _, st := range plan.Statements {
+					if _, execErr := dstConn.ExecPlain(ctx, st); execErr != nil {
+						if req.SkipErrors {
+							rep.Warn(fmt.Sprintf("建表 DDL 跳过错误 (%s): %v", dstTS.Name, execErr))
+						} else {
+							return execErr
+						}
+					}
+				}
+
+				// 流式读取 9 态强语义数据块并批量灌入
+				colNames := make([]string, len(dstTS.Columns))
+				for ci, c := range dstTS.Columns {
+					colNames[ci] = c.Name
+				}
+				bw := newBatchTableWriter(dstConn, dstSess.Dialect, dstTS.Schema, dstTS.Name, colNames, req.SkipErrors, rep.Warn)
+				err := StreamDBBakTable(filePath, entry, func(row []core.Value) error {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if err := bw.AddRow(ctx, row); err != nil {
+						return err
+					}
+					doneRows++
+					if doneRows%200 == 0 {
+						rep.SetRows(doneRows, expectedRows)
+					}
+					return nil
+				})
+				if err != nil {
+					bw.rollbackQuiet(ctx)
+					return err
+				}
+				if err := bw.Close(ctx); err != nil {
+					return err
+				}
+				rep.SetRows(doneRows, expectedRows)
+				rep.SetTables(idx+1, len(orderedSchemas))
+				rep.Log("已恢复表 %s：%d 行", dstTS.Name, bw.written)
+			}
+
+			// 补施外键约束
+			if len(deferredFKSQL) > 0 {
+				rep.SetStage("补建外键约束")
+				for _, st := range deferredFKSQL {
+					if _, fkErr := dstConn.ExecPlain(ctx, st); fkErr != nil {
+						rep.Warn(fmt.Sprintf("补建外键提示：%v", fkErr))
+					}
+				}
+			}
+			return nil
+		})
+	})
+	return rec, nil
+}
+
+// ---- 6. 跨库在线多表流式直传 (StartTransfer) ----
+
+func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
+	if req.SourceConnID == "" || req.TargetConnID == "" {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "在线传输必须指定源连接与目标连接", nil)
+	}
+	title := fmt.Sprintf("在线传输 (%d 表)", len(req.Tables))
+	if len(req.Tables) == 0 {
+		title = "在线整库/模式传输"
+	}
+
+	rec := s.jobs.Submit(job.KindTransfer, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("建立源库与目标库双通道连接")
+		srcSess, closeSrc, err := s.openDedicatedSession(ctx, req.SourceConnID, req.SourceDatabase)
+		if err != nil {
+			return err
+		}
+		defer closeSrc()
+
+		dstSess, closeDst, err := s.openDedicatedSession(ctx, req.TargetConnID, req.TargetDatabase)
+		if err != nil {
+			return err
+		}
+		defer closeDst()
+
+		targetTables := req.Tables
+		if len(targetTables) == 0 {
+			summaries, err := s.catalog.ListTables(ctx, srcSess.SessionID, req.SourceSchema)
+			if err != nil {
+				return err
+			}
+			for _, t := range summaries {
+				if t.Kind == catalog.KindTable {
+					targetTables = append(targetTables, t.Name)
+				}
+			}
+		}
+
+		schemas := make([]catalog.TableSchema, 0, len(targetTables))
+		for _, name := range targetTables {
+			ts, iErr := s.catalog.IntrospectTable(ctx, srcSess.SessionID, req.SourceSchema, name)
+			if iErr != nil {
+				rep.Warn(fmt.Sprintf("跳过表 %s：%v", name, iErr))
+				continue
+			}
+			schemas = append(schemas, *ts)
+		}
+
+		ordered, _ := TopoSortTables(schemas)
+		rep.SetTables(0, len(ordered))
+		var totalRows int64
+
+		for idx, srcTS := range ordered {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			rep.SetStage(fmt.Sprintf("传输表 (%d/%d): %s", idx+1, len(ordered), srcTS.Name))
+			dstTS, warns := TranslateTableSchema(srcTS, srcSess.Dialect, dstSess.Dialect, req.TargetSchema, srcTS.Name)
+			for _, w := range warns {
+				rep.Warn(w)
+			}
+
+			// 目标库建表
+			err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+				if req.DropIfExists {
+					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					if dstSess.Dialect.Family() == core.FamilySQLite {
+						tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
+					}
+					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+				}
+				plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect})
+				for _, st := range plan.Statements {
+					if _, eErr := dstConn.ExecPlain(ctx, st); eErr != nil {
+						if req.SkipErrors {
+							rep.Warn(fmt.Sprintf("目标建表 %s 跳过错误：%v", dstTS.Name, eErr))
+						} else {
+							return eErr
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+
+			if req.IncludeData {
+				if err := s.streamCopySingleTable(ctx, srcSess, dstSess, srcTS, dstTS, req.SkipErrors, rep, &totalRows); err != nil {
+					return err
+				}
+			}
+			rep.SetTables(idx+1, len(ordered))
+		}
+		return nil
+	})
+	return rec, nil
+}
+
+// streamCopySingleTable 源游标分块读 → 目标批量写入，零全量内存驻留
+func (s *Service) streamCopySingleTable(
+	ctx context.Context,
+	srcSess session.OpenResult,
+	dstSess session.OpenResult,
+	srcTS catalog.TableSchema,
+	dstTS catalog.TableSchema,
+	skipErrors bool,
+	rep *job.Reporter,
+	totalRows *int64,
+) error {
+	srcTblRef := dialect.QuoteQualified(srcTS.Schema, srcTS.Name, "", srcSess.Dialect, core.QuoteAuto)
+	if srcSess.Dialect.Family() == core.FamilySQLite {
+		srcTblRef = dialect.QuoteIdent(srcTS.Name, srcSess.Dialect, core.QuoteAuto)
+	}
+	srcCols := make([]string, len(srcTS.Columns))
+	dstColNames := make([]string, len(dstTS.Columns))
+	for i, c := range srcTS.Columns {
+		srcCols[i] = dialect.QuoteIdent(c.Name, srcSess.Dialect, core.QuoteAuto)
+		dstColNames[i] = dstTS.Columns[i].Name
+	}
+	selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(srcCols, ", "), srcTblRef)
+
+	return s.sessions.WithConn(ctx, srcSess.SessionID, func(srcConn driver.Conn, _ session.SessionSummary) error {
+		cur, err := srcConn.Query(ctx, selSQL)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cur.Close() }()
+
+		return s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+			bw := newBatchTableWriter(dstConn, dstSess.Dialect, dstTS.Schema, dstTS.Name, dstColNames, skipErrors, rep.Warn)
+			for {
+				if ctx.Err() != nil {
+					bw.rollbackQuiet(ctx)
+					return ctx.Err()
+				}
+				rows, hasMore, cErr := cur.NextChunk(ctx, 500)
+				if cErr != nil {
+					bw.rollbackQuiet(ctx)
+					return cErr
+				}
+				for _, r := range rows {
+					if err := bw.AddRow(ctx, r); err != nil {
+						bw.rollbackQuiet(ctx)
+						return err
+					}
+					*totalRows++
+				}
+				rep.SetRows(*totalRows, 0)
+				if !hasMore {
+					break
+				}
+			}
+			if err := bw.Close(ctx); err != nil {
+				return err
+			}
+			rep.Log("表 %s → %s 数据传输完成：%d 行", srcTS.Name, dstTS.Name, bw.written)
+			return nil
+		})
+	})
+}
+
+// ---- 导入文件采样与流式解析 ----
+
+func readImportSample(filePath, format string, maxSamples int) (cols []string, samples [][]string, estRows int64, err error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	br := bufio.NewReaderSize(f, 64*1024)
+	// 剥离 UTF-8 BOM
+	if bom, _ := br.Peek(3); len(bom) == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+		_, _ = br.Discard(3)
+	}
+
+	switch format {
+	case "csv", "tsv":
+		r := csv.NewReader(br)
+		r.FieldsPerRecord = -1
+		if format == "tsv" {
+			r.Comma = '\t'
+		}
+		header, hErr := r.Read()
+		if hErr != nil {
+			return nil, nil, 0, core.NewError(core.CodeBadRequest, "读取 CSV/TSV 表头失败", hErr)
+		}
+		cols = header
+		for {
+			rec, rErr := r.Read()
+			if rErr == io.EOF {
+				break
+			}
+			if rErr != nil {
+				continue
+			}
+			estRows++
+			if len(samples) < maxSamples {
+				samples = append(samples, rec)
+			}
+		}
+		return cols, samples, estRows, nil
+
+	case "json":
+		var list []map[string]any
+		if err := json.NewDecoder(br).Decode(&list); err != nil {
+			return nil, nil, 0, core.NewError(core.CodeBadRequest, "解析 JSON 数组失败（需为 [{...}, ...] 结构）", err)
+		}
+		colSeen := make(map[string]bool)
+		for _, obj := range list {
+			for k := range obj {
+				if !colSeen[k] {
+					colSeen[k] = true
+					cols = append(cols, k)
+				}
+			}
+		}
+		estRows = int64(len(list))
+		for i := 0; i < len(list) && i < maxSamples; i++ {
+			row := make([]string, len(cols))
+			for ci, c := range cols {
+				if v, ok := list[i][c]; ok && v != nil {
+					row[ci] = fmt.Sprint(v)
+				}
+			}
+			samples = append(samples, row)
+		}
+		return cols, samples, estRows, nil
+
+	case "ndjson":
+		colSeen := make(map[string]bool)
+		var sampleObjs []map[string]any
+		sc := bufio.NewScanner(br)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var obj map[string]any
+			if jErr := json.Unmarshal([]byte(line), &obj); jErr != nil {
+				continue
+			}
+			estRows++
+			if len(sampleObjs) < maxSamples {
+				sampleObjs = append(sampleObjs, obj)
+				for k := range obj {
+					if !colSeen[k] {
+						colSeen[k] = true
+						cols = append(cols, k)
+					}
+				}
+			}
+		}
+		for _, obj := range sampleObjs {
+			row := make([]string, len(cols))
+			for ci, c := range cols {
+				if v, ok := obj[c]; ok && v != nil {
+					row[ci] = fmt.Sprint(v)
+				}
+			}
+			samples = append(samples, row)
+		}
+		return cols, samples, estRows, nil
+
+	default:
+		return nil, nil, 0, core.NewError(core.CodeBadRequest, "不支持的导入文件格式: "+format, nil)
+	}
+}
+
+func streamImportRecords(
+	filePath string,
+	format string,
+	mappings []ColumnMapping,
+	targetDefs []catalog.ColumnDef,
+	onRow func([]core.Value) error,
+) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	br := bufio.NewReaderSize(f, 64*1024)
+	if bom, _ := br.Peek(3); len(bom) == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+		_, _ = br.Discard(3)
+	}
+
+	switch format {
+	case "csv", "tsv":
+		r := csv.NewReader(br)
+		r.FieldsPerRecord = -1
+		if format == "tsv" {
+			r.Comma = '\t'
+		}
+		header, err := r.Read()
+		if err != nil {
+			return err
+		}
+		idxByName := make(map[string]int, len(header))
+		for i, h := range header {
+			idxByName[strings.ToLower(strings.TrimSpace(h))] = i
+		}
+		srcIndices := make([]int, len(mappings))
+		for i, m := range mappings {
+			if pos, ok := idxByName[strings.ToLower(strings.TrimSpace(m.SourceColumn))]; ok {
+				srcIndices[i] = pos
+			} else {
+				srcIndices[i] = -1
+			}
+		}
+
+		for {
+			rec, rErr := r.Read()
+			if rErr == io.EOF {
+				break
+			}
+			if rErr != nil {
+				return rErr
+			}
+			vals := make([]core.Value, len(mappings))
+			for i, srcPos := range srcIndices {
+				if srcPos < 0 || srcPos >= len(rec) {
+					vals[i] = core.NullValue()
+				} else {
+					vals[i] = coerceTextToValue(rec[srcPos], targetDefs[i])
+				}
+			}
+			if err := onRow(vals); err != nil {
+				return err
+			}
+		}
+		return nil
+
+	case "json":
+		var list []map[string]any
+		if err := json.NewDecoder(br).Decode(&list); err != nil {
+			return err
+		}
+		for _, obj := range list {
+			vals := mapObjectToValues(obj, mappings, targetDefs)
+			if err := onRow(vals); err != nil {
+				return err
+			}
+		}
+		return nil
+
+	case "ndjson":
+		sc := bufio.NewScanner(br)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(line), &obj); err != nil {
+				return err
+			}
+			vals := mapObjectToValues(obj, mappings, targetDefs)
+			if err := onRow(vals); err != nil {
+				return err
+			}
+		}
+		return sc.Err()
+
+	default:
+		return core.NewError(core.CodeBadRequest, "不支持的导入格式: "+format, nil)
+	}
+}
+
+func mapObjectToValues(obj map[string]any, mappings []ColumnMapping, defs []catalog.ColumnDef) []core.Value {
+	vals := make([]core.Value, len(mappings))
+	for i, m := range mappings {
+		raw, ok := obj[m.SourceColumn]
+		if !ok || raw == nil {
+			vals[i] = core.NullValue()
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			vals[i] = core.BoolValue(v)
+		case float64:
+			if v == float64(int64(v)) && canonicalFromNormalized(defs[i].DataType) != "float" {
+				vals[i] = core.Int64Value(int64(v))
+			} else {
+				vals[i] = core.Float64Value(v)
+			}
+		case string:
+			vals[i] = coerceTextToValue(v, defs[i])
+		default:
+			b, _ := json.Marshal(v)
+			vals[i] = core.TextValue(string(b))
+		}
+	}
+	return vals
+}
+
+func coerceTextToValue(raw string, def catalog.ColumnDef) core.Value {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" && def.Nullable {
+		return core.NullValue()
+	}
+	if strings.EqualFold(trimmed, "NULL") && def.Nullable {
+		return core.NullValue()
+	}
+	norm := canonicalFromNormalized(def.DataType)
+	switch norm {
+	case "bool":
+		low := strings.ToLower(trimmed)
+		if low == "true" || low == "1" || low == "yes" {
+			return core.BoolValue(true)
+		}
+		if low == "false" || low == "0" || low == "no" {
+			return core.BoolValue(false)
+		}
+	case "int", "smallint", "bigint":
+		if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return core.Int64Value(n)
+		}
+	case "float":
+		if f, err := strconv.ParseFloat(trimmed, 64); err == nil {
+			return core.Float64Value(f)
+		}
+	case "decimal":
+		if trimmed != "" {
+			return core.DecimalValue(trimmed)
+		}
+	}
+	return core.TextValue(raw)
+}

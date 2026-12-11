@@ -35,6 +35,10 @@ export type EREdge = components['schemas']['EREdge'];
 export type DictionaryResult = components['schemas']['DictionaryResult'];
 export type SQLHistoryEntry = components['schemas']['SQLHistoryEntry'];
 export type SQLSnippet = components['schemas']['SQLSnippet'];
+export type JobRecord = components['schemas']['Record'];
+export type ImportPreviewResult = components['schemas']['ImportPreviewResult'];
+export type ColumnMapping = components['schemas']['ColumnMapping'];
+export type BackupInspectResult = components['schemas']['BackupInspectResult'];
 
 export interface WireBytes {
   $bytes: string;

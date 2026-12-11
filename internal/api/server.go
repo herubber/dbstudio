@@ -13,6 +13,8 @@ import (
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
 	"dbstudio/internal/driver"
+	"dbstudio/internal/job"
+	"dbstudio/internal/pipeline"
 	"dbstudio/internal/query"
 	"dbstudio/internal/schemaops"
 	"dbstudio/internal/session"
@@ -32,6 +34,8 @@ type ServerConfig struct {
 	Runner    *query.Runner      // 可选：为空且 Sessions 非空时自动构造
 	Editor    *query.Editor      // 可选：为空且 Sessions 非空时自动构造
 	SchemaOps *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
+	Jobs      *job.Manager       // 可选：统一后台任务中心
+	Pipeline  *pipeline.Service  // 可选：7 合 1 数据搬运引擎
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -45,6 +49,9 @@ type Server struct {
 	runner    *query.Runner
 	editor    *query.Editor
 	schemaOps *schemaops.Service
+	jobs      *job.Manager
+	pipeline  *pipeline.Service
+	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
 	handler   http.Handler
@@ -81,6 +88,15 @@ func NewServer(cfg ServerConfig) *Server {
 	runSvc := cfg.Runner
 	editSvc := cfg.Editor
 	opsSvc := cfg.SchemaOps
+	jobMgr := cfg.Jobs
+	pipeSvc := cfg.Pipeline
+	dataDir := ""
+	if cfg.Store != nil {
+		dataDir = cfg.Store.DataDir()
+	}
+	if jobMgr == nil && cfg.Sessions != nil {
+		jobMgr = job.NewManager(dataDir)
+	}
 	if cfg.Sessions != nil {
 		if catSvc == nil {
 			catSvc = catalog.NewService(cfg.Sessions)
@@ -97,6 +113,16 @@ func NewServer(cfg ServerConfig) *Server {
 		if opsSvc == nil {
 			opsSvc = schemaops.NewService(cfg.Sessions, catSvc, compSvc)
 		}
+		if pipeSvc == nil && jobMgr != nil {
+			pipeSvc = pipeline.NewService(cfg.Sessions, catSvc, jobMgr, dataDir)
+		}
+	}
+
+	wsHub := newWSBroadcastHub()
+	if jobMgr != nil {
+		jobMgr.Subscribe(func(rec job.Record) {
+			wsHub.broadcast("job.update", rec)
+		})
 	}
 
 	s := &Server{
@@ -109,6 +135,9 @@ func NewServer(cfg ServerConfig) *Server {
 		runner:    runSvc,
 		editor:    editSvc,
 		schemaOps: opsSvc,
+		jobs:      jobMgr,
+		pipeline:  pipeSvc,
+		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
 	}
@@ -120,6 +149,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerQueryRoutes()
 	s.registerSchemaOpsRoutes()
 	s.registerHistoryRoutes()
+	s.registerPipelineRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 

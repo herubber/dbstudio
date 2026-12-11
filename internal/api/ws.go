@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -44,6 +45,40 @@ type WSHelloAck struct {
 type WSPongPayload struct {
 	ClientTS int64 `json:"client_ts,omitempty"`
 	ServerTS int64 `json:"server_ts"`
+}
+
+// wsBroadcastHub 轻量 WS 全局事件广播中心（供 Job Center 实时推送进度与日志）
+type wsBroadcastHub struct {
+	mu      sync.RWMutex
+	clients map[string]func(msgType, id string, payload any)
+}
+
+func newWSBroadcastHub() *wsBroadcastHub {
+	return &wsBroadcastHub{clients: make(map[string]func(msgType, id string, payload any))}
+}
+
+func (h *wsBroadcastHub) register(clientID string, send func(msgType, id string, payload any)) {
+	h.mu.Lock()
+	h.clients[clientID] = send
+	h.mu.Unlock()
+}
+
+func (h *wsBroadcastHub) unregister(clientID string) {
+	h.mu.Lock()
+	delete(h.clients, clientID)
+	h.mu.Unlock()
+}
+
+func (h *wsBroadcastHub) broadcast(msgType string, payload any) {
+	h.mu.RLock()
+	fns := make([]func(msgType, id string, payload any), 0, len(h.clients))
+	for _, fn := range h.clients {
+		fns = append(fns, fn)
+	}
+	h.mu.RUnlock()
+	for _, fn := range fns {
+		fn(msgType, "", payload)
+	}
 }
 
 // handleWS 处理 /ws/v1 实时流连接，负责握手、心跳与后续流式订阅分发
@@ -123,6 +158,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case outCh <- env:
 		case <-ctx.Done():
 		}
+	}
+
+	if s.wsHub != nil {
+		s.wsHub.register(clientID, send)
+		defer s.wsHub.unregister(clientID)
 	}
 
 	for {

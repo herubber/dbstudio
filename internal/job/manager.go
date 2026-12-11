@@ -1,0 +1,423 @@
+package job
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"dbstudio/internal/core"
+)
+
+// Kind 后台搬运与运维任务类型
+type Kind string
+
+const (
+	KindExport   Kind = "export"
+	KindImport   Kind = "import"
+	KindCopy     Kind = "copy"
+	KindBackup   Kind = "backup"
+	KindRestore  Kind = "restore"
+	KindTransfer Kind = "transfer"
+)
+
+// Status 任务生命周期状态
+type Status string
+
+const (
+	StatusPending   Status = "pending"
+	StatusRunning   Status = "running"
+	StatusCompleted Status = "completed"
+	StatusFailed    Status = "failed"
+	StatusCancelled Status = "cancelled"
+)
+
+// Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
+type Record struct {
+	ID           string   `json:"id"`
+	Kind         Kind     `json:"kind" enum:"export,import,copy,backup,restore,transfer"`
+	Title        string   `json:"title"`
+	Status       Status   `json:"status" enum:"pending,running,completed,failed,cancelled"`
+	ProgressPct  int      `json:"progress_pct"`
+	RowsDone     int64    `json:"rows_done"`
+	RowsTotal    int64    `json:"rows_total"`
+	RowsPerSec   int64    `json:"rows_per_sec"`
+	TablesDone   int      `json:"tables_done"`
+	TablesTotal  int      `json:"tables_total"`
+	CurrentStage string   `json:"current_stage,omitempty"`
+	ArtifactName string   `json:"artifact_name,omitempty"`
+	ArtifactSize int64    `json:"artifact_size,omitempty"`
+	ErrorMessage string   `json:"error_message,omitempty"`
+	Warnings     []string `json:"warnings" nullable:"false"`
+	Logs         []string `json:"logs" nullable:"false"`
+	CreatedAtMs  int64    `json:"created_at_ms"`
+	StartedAtMs  int64    `json:"started_at_ms,omitempty"`
+	FinishedAtMs int64    `json:"finished_at_ms,omitempty"`
+}
+
+// Reporter 传递给业务执行函数的进度与日志上报句柄（内建 180ms 广播节流，防高频事件淹没 WS）
+type Reporter struct {
+	mgr       *Manager
+	jobID     string
+	startedAt time.Time
+	lastEmit  time.Time
+}
+
+func (r *Reporter) Log(format string, args ...any) {
+	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		if len(rec.Logs) >= 300 {
+			rec.Logs = rec.Logs[len(rec.Logs)-299:]
+		}
+		rec.Logs = append(rec.Logs, line)
+	})
+}
+
+func (r *Reporter) Warn(msg string) {
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		if len(rec.Warnings) < 200 {
+			rec.Warnings = append(rec.Warnings, msg)
+		}
+	})
+}
+
+func (r *Reporter) SetStage(stage string) {
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		rec.CurrentStage = stage
+	})
+}
+
+func (r *Reporter) SetTables(done, total int) {
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		rec.TablesDone = done
+		rec.TablesTotal = total
+		if total > 0 && rec.RowsTotal <= 0 {
+			pct := done * 100 / total
+			if pct > 99 {
+				pct = 99
+			}
+			rec.ProgressPct = pct
+		}
+	})
+}
+
+func (r *Reporter) SetRows(done, total int64) {
+	now := time.Now()
+	force := now.Sub(r.lastEmit) >= 180*time.Millisecond
+	if force {
+		r.lastEmit = now
+	}
+	elapsed := now.Sub(r.startedAt).Seconds()
+	var rps int64
+	if elapsed > 0.05 {
+		rps = int64(float64(done) / elapsed)
+	}
+	r.mgr.mutate(r.jobID, force, func(rec *Record) {
+		rec.RowsDone = done
+		if total > 0 {
+			rec.RowsTotal = total
+			pct := int(done * 100 / total)
+			if pct > 99 {
+				pct = 99
+			}
+			rec.ProgressPct = pct
+		}
+		rec.RowsPerSec = rps
+	})
+}
+
+func (r *Reporter) JobID() string {
+	return r.jobID
+}
+
+func (r *Reporter) SetArtifact(filePath, downloadName string) {
+	var size int64
+	if st, err := os.Stat(filePath); err == nil {
+		size = st.Size()
+	}
+	r.mgr.setArtifactPath(r.jobID, filePath, downloadName, size)
+}
+
+type jobEntry struct {
+	rec          Record
+	artifactPath string
+	cancel       context.CancelFunc
+}
+
+// EventListener 用于对接 WS 广播层实时推送任务快照
+type EventListener func(rec Record)
+
+// Manager 统一后台任务中心：支持多任务并发、实时进度推流、真取消、产物安全隔离与自动清理
+type Manager struct {
+	artifactRoot string
+	maxHistory   int
+
+	mu        sync.RWMutex
+	jobs      map[string]*jobEntry
+	listeners map[string]EventListener
+}
+
+func NewManager(dataDir string) *Manager {
+	root := filepath.Join(dataDir, "artifacts")
+	if dataDir == "" {
+		root = filepath.Join(os.TempDir(), "dbstudio-artifacts")
+	}
+	_ = os.MkdirAll(root, 0o700)
+	return &Manager{
+		artifactRoot: root,
+		maxHistory:   200,
+		jobs:         make(map[string]*jobEntry),
+		listeners:    make(map[string]EventListener),
+	}
+}
+
+func (m *Manager) ArtifactDir(jobID string) (string, error) {
+	dir := filepath.Join(m.artifactRoot, jobID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", core.NewError(core.CodeInternal, "创建任务产物目录失败", err)
+	}
+	return dir, nil
+}
+
+// Subscribe 注册任务更新广播回调，返回注销函数
+func (m *Manager) Subscribe(fn EventListener) func() {
+	id := uuid.NewString()
+	m.mu.Lock()
+	m.listeners[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.listeners, id)
+		m.mu.Unlock()
+	}
+}
+
+// Submit 提交并异步执行一个后台任务，立即返回初始任务快照
+func (m *Manager) Submit(kind Kind, title string, run func(ctx context.Context, rep *Reporter) error) Record {
+	id := "job-" + uuid.NewString()[:12]
+	now := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	rec := Record{
+		ID:          id,
+		Kind:        kind,
+		Title:       title,
+		Status:      StatusPending,
+		Warnings:    []string{},
+		Logs:        []string{fmt.Sprintf("[%s] 任务已创建：%s", now.Format("15:04:05"), title)},
+		CreatedAtMs: now.UnixMilli(),
+	}
+
+	m.mu.Lock()
+	m.jobs[id] = &jobEntry{rec: rec, cancel: cancel}
+	m.pruneOldLocked()
+	m.mu.Unlock()
+
+	m.broadcast(cloneRecord(rec))
+
+	go func() {
+		start := time.Now()
+		rep := &Reporter{mgr: m, jobID: id, startedAt: start}
+		m.mutate(id, true, func(r *Record) {
+			r.Status = StatusRunning
+			r.StartedAtMs = start.UnixMilli()
+			r.CurrentStage = "正在初始化"
+		})
+
+		err := run(ctx, rep)
+		finished := time.Now()
+
+		m.mutate(id, true, func(r *Record) {
+			r.FinishedAtMs = finished.UnixMilli()
+			elapsed := finished.Sub(start).Seconds()
+			if elapsed > 0.01 && r.RowsDone > 0 {
+				r.RowsPerSec = int64(float64(r.RowsDone) / elapsed)
+			}
+			switch {
+			case err == nil:
+				r.Status = StatusCompleted
+				r.ProgressPct = 100
+				r.CurrentStage = "已完成"
+				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务完成（共处理 %d 行，耗时 %s）", finished.Format("15:04:05"), r.RowsDone, finished.Sub(start).Round(time.Millisecond)))
+			case ctx.Err() != nil:
+				r.Status = StatusCancelled
+				r.CurrentStage = "已取消"
+				r.ErrorMessage = "用户已主动中止任务"
+				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务已被用户取消", finished.Format("15:04:05")))
+			default:
+				r.Status = StatusFailed
+				r.CurrentStage = "执行失败"
+				r.ErrorMessage = err.Error()
+				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务失败：%s", finished.Format("15:04:05"), err.Error()))
+			}
+		})
+	}()
+
+	return cloneRecord(rec)
+}
+
+// Cancel 中止运行中的任务
+func (m *Manager) Cancel(jobID string) bool {
+	m.mu.Lock()
+	ent, ok := m.jobs[jobID]
+	var cancel context.CancelFunc
+	if ok && (ent.rec.Status == StatusPending || ent.rec.Status == StatusRunning) {
+		cancel = ent.cancel
+	}
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+// Delete 删除已结束的任务记录并清理磁盘产物
+func (m *Manager) Delete(jobID string) bool {
+	m.mu.Lock()
+	ent, ok := m.jobs[jobID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	if ent.rec.Status == StatusPending || ent.rec.Status == StatusRunning {
+		ent.cancel()
+	}
+	delete(m.jobs, jobID)
+	m.mu.Unlock()
+
+	_ = os.RemoveAll(filepath.Join(m.artifactRoot, jobID))
+	return true
+}
+
+// List 按创建时间倒序返回所有任务
+func (m *Manager) List() []Record {
+	m.mu.RLock()
+	out := make([]Record, 0, len(m.jobs))
+	for _, ent := range m.jobs {
+		out = append(out, cloneRecord(ent.rec))
+	}
+	m.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAtMs > out[j].CreatedAtMs
+	})
+	return out
+}
+
+// Get 获取单个任务详情
+func (m *Manager) Get(jobID string) (Record, bool) {
+	m.mu.RLock()
+	ent, ok := m.jobs[jobID]
+	if !ok {
+		m.mu.RUnlock()
+		return Record{}, false
+	}
+	cp := cloneRecord(ent.rec)
+	m.mu.RUnlock()
+	return cp, true
+}
+
+// ArtifactInfo 返回某任务可下载产物的文件路径与下载文件名
+func (m *Manager) ArtifactInfo(jobID string) (filePath, downloadName string, ok bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ent, exists := m.jobs[jobID]
+	if !exists || ent.artifactPath == "" {
+		return "", "", false
+	}
+	return ent.artifactPath, ent.rec.ArtifactName, true
+}
+
+// Shutdown 服务优雅退出时取消所有运行中任务
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	cancels := make([]context.CancelFunc, 0)
+	for _, ent := range m.jobs {
+		if ent.rec.Status == StatusPending || ent.rec.Status == StatusRunning {
+			cancels = append(cancels, ent.cancel)
+		}
+	}
+	m.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (m *Manager) setArtifactPath(jobID, filePath, name string, size int64) {
+	m.mu.Lock()
+	ent, ok := m.jobs[jobID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	ent.artifactPath = filePath
+	ent.rec.ArtifactName = name
+	ent.rec.ArtifactSize = size
+	snap := cloneRecord(ent.rec)
+	m.mu.Unlock()
+	m.broadcast(snap)
+}
+
+func (m *Manager) mutate(jobID string, emit bool, fn func(*Record)) {
+	m.mu.Lock()
+	ent, ok := m.jobs[jobID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	fn(&ent.rec)
+	var snap Record
+	if emit {
+		snap = cloneRecord(ent.rec)
+	}
+	m.mu.Unlock()
+	if emit {
+		m.broadcast(snap)
+	}
+}
+
+func (m *Manager) broadcast(rec Record) {
+	m.mu.RLock()
+	fns := make([]EventListener, 0, len(m.listeners))
+	for _, fn := range m.listeners {
+		fns = append(fns, fn)
+	}
+	m.mu.RUnlock()
+	for _, fn := range fns {
+		fn(rec)
+	}
+}
+
+func (m *Manager) pruneOldLocked() {
+	if len(m.jobs) <= m.maxHistory {
+		return
+	}
+	var finished []*jobEntry
+	for _, ent := range m.jobs {
+		if ent.rec.Status != StatusPending && ent.rec.Status != StatusRunning {
+			finished = append(finished, ent)
+		}
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		return finished[i].rec.CreatedAtMs < finished[j].rec.CreatedAtMs
+	})
+	for len(m.jobs) > m.maxHistory && len(finished) > 0 {
+		victim := finished[0]
+		finished = finished[1:]
+		delete(m.jobs, victim.rec.ID)
+		_ = os.RemoveAll(filepath.Join(m.artifactRoot, victim.rec.ID))
+	}
+}
+
+func cloneRecord(r Record) Record {
+	cp := r
+	cp.Warnings = append([]string{}, r.Warnings...)
+	cp.Logs = append([]string{}, r.Logs...)
+	return cp
+}

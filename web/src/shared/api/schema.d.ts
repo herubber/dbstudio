@@ -142,6 +142,194 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出所有运行中与历史后台数据搬运任务 */
+        get: operations["listJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取单个任务进度、日志与产物详情 */
+        get: operations["getJob"];
+        put?: never;
+        post?: never;
+        /** 删除任务记录并自动清理关联磁盘产物 */
+        delete: operations["deleteJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 中止正在运行的后台任务 */
+        post: operations["cancelJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交 .dbbak 强语义一致性快照备份任务 */
+        post: operations["startBackupJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/backup/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预检已上传 .dbbak 归档的源方言、表清单、行数与对象数 */
+        post: operations["inspectBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交同/异构表复制任务（仅结构或结构+数据） */
+        post: operations["startTableCopyJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交大表或查询流式导出任务（CSV / JSON / NDJSON / SQL / Excel XLSX） */
+        post: operations["startExportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交流式文件导入任务 */
+        post: operations["startImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预检已上传导入文件：采样前 10 行、自动列映射与非空约束预警 */
+        post: operations["previewImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交 .dbbak 同/异构恢复任务（自动外键拓扑排序与类型翻译） */
+        post: operations["startRestoreJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交跨库/跨方言多表在线流式直传任务 */
+        post: operations["startTransferJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/query/complete": {
         parameters: {
             query?: never;
@@ -705,6 +893,41 @@ export interface components {
             /** @description 是否开启自动提交 */
             enabled: boolean;
         };
+        BackupInspectHTTPRequestBody: {
+            upload_id: string;
+        };
+        BackupInspectResult: {
+            created_at: string;
+            database?: string;
+            /** Format: int64 */
+            format_version: number;
+            /** Format: int64 */
+            object_count: number;
+            schema?: string;
+            snapshot_mode?: string;
+            source_dialect: string;
+            source_version?: string;
+            tables: components["schemas"]["BackupTableSummary"][];
+            /** Format: int64 */
+            total_rows: number;
+        };
+        BackupRequest: {
+            conn_id: string;
+            consistent_snapshot?: boolean;
+            database?: string;
+            include_routines?: boolean;
+            include_views?: boolean;
+            schema?: string;
+            tables?: string[] | null;
+        };
+        BackupTableSummary: {
+            /** Format: int64 */
+            column_count: number;
+            name: string;
+            /** Format: int64 */
+            row_count: number;
+            schema?: string;
+        };
         BuildInfo: {
             /** @description CPU 架构（amd64/arm64/loong64 等） */
             arch: string;
@@ -778,6 +1001,10 @@ export interface components {
             nullable: boolean;
             /** Format: int64 */
             ordinal: number;
+        };
+        ColumnMapping: {
+            source_column: string;
+            target_column: string;
         };
         ColumnMeta: {
             /** Format: int64 */
@@ -1047,6 +1274,15 @@ export interface components {
              */
             type: string;
         };
+        ExportRequest: {
+            conn_id: string;
+            database?: string;
+            /** @enum {string} */
+            format: "csv" | "json" | "ndjson" | "sql" | "xlsx";
+            schema?: string;
+            sql?: string;
+            table?: string;
+        };
         ForeignKeyDef: {
             columns: string[];
             name: string;
@@ -1078,12 +1314,53 @@ export interface components {
             imported: components["schemas"]["ConnectionProfile"][];
             skipped: string[];
         };
+        ImportPreviewHTTPRequestBody: {
+            conn_id?: string;
+            database?: string;
+            filename?: string;
+            format?: string;
+            schema?: string;
+            table?: string;
+            upload_id: string;
+        };
+        ImportPreviewResult: {
+            auto_mappings: components["schemas"]["ColumnMapping"][];
+            /** Format: int64 */
+            estimated_rows: number;
+            filename: string;
+            format: string;
+            sample_rows: (string[] | null)[];
+            source_columns: string[];
+            upload_id: string;
+            warnings: string[];
+        };
+        ImportRequest: {
+            conn_id: string;
+            database?: string;
+            /** @enum {string} */
+            format: "csv" | "tsv" | "json" | "ndjson";
+            mappings: components["schemas"]["ColumnMapping"][] | null;
+            schema?: string;
+            skip_errors?: boolean;
+            table: string;
+            truncate_first?: boolean;
+            upload_id: string;
+        };
         IndexDef: {
             columns: string[];
             index_type?: string;
             name: string;
             primary: boolean;
             unique: boolean;
+        };
+        JobCancelResponseBody: {
+            cancelled: boolean;
+        };
+        JobDeleteResponseBody: {
+            deleted: boolean;
+        };
+        JobsListResponseBody: {
+            jobs: components["schemas"]["Record"][];
         };
         ListHistoryResponseBody: {
             items: components["schemas"]["SQLHistoryEntry"][];
@@ -1174,6 +1451,48 @@ export interface components {
         RebindSessionRequestBody: {
             /** @description 要切换的目标数据库名 */
             database: string;
+        };
+        Record: {
+            artifact_name?: string;
+            /** Format: int64 */
+            artifact_size?: number;
+            /** Format: int64 */
+            created_at_ms: number;
+            current_stage?: string;
+            error_message?: string;
+            /** Format: int64 */
+            finished_at_ms?: number;
+            id: string;
+            /** @enum {string} */
+            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer";
+            logs: string[];
+            /** Format: int64 */
+            progress_pct: number;
+            /** Format: int64 */
+            rows_done: number;
+            /** Format: int64 */
+            rows_per_sec: number;
+            /** Format: int64 */
+            rows_total: number;
+            /** Format: int64 */
+            started_at_ms?: number;
+            /** @enum {string} */
+            status: "pending" | "running" | "completed" | "failed" | "cancelled";
+            /** Format: int64 */
+            tables_done: number;
+            /** Format: int64 */
+            tables_total: number;
+            title: string;
+            warnings: string[];
+        };
+        RestoreRequest: {
+            drop_if_exists?: boolean;
+            skip_errors?: boolean;
+            tables?: string[] | null;
+            target_conn_id: string;
+            target_database?: string;
+            target_schema?: string;
+            upload_id: string;
         };
         RoutineInfo: {
             /** @enum {string} */
@@ -1368,6 +1687,18 @@ export interface components {
              */
             protocol_version: number;
         };
+        TableCopyRequest: {
+            drop_if_exists?: boolean;
+            include_data: boolean;
+            source_conn_id: string;
+            source_database?: string;
+            source_schema?: string;
+            source_table: string;
+            target_conn_id: string;
+            target_database?: string;
+            target_schema?: string;
+            target_table: string;
+        };
         TableDesignPreviewRequestBody: {
             desired: components["schemas"]["TableSchema"];
             /**
@@ -1408,6 +1739,19 @@ export interface components {
         };
         TablesResponseBody: {
             tables: components["schemas"]["TableSummary"][];
+        };
+        TransferRequest: {
+            consistent_snapshot?: boolean;
+            drop_if_exists?: boolean;
+            include_data: boolean;
+            skip_errors?: boolean;
+            source_conn_id: string;
+            source_database?: string;
+            source_schema?: string;
+            tables?: string[] | null;
+            target_conn_id: string;
+            target_database?: string;
+            target_schema?: string;
         };
         TriggerDef: {
             event?: string;
@@ -1743,6 +2087,392 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClearHistoryResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobsListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDeleteResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cancelJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobCancelResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startBackupJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    inspectBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupInspectHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupInspectResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startTableCopyJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TableCopyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startExportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    previewImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPreviewHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startRestoreJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startTransferJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
                 };
             };
             /** @description Error */

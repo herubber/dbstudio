@@ -137,6 +137,15 @@ interface WorkbenchState {
   connDialogOpen: boolean;
   editingConnId: string | null;
   historyDrawerOpen: boolean;
+  jobDrawerOpen: boolean;
+  transferModal: {
+    open: boolean;
+    initialTab: 'export' | 'import' | 'backup' | 'restore' | 'transfer';
+    connId?: string;
+    database?: string;
+    schema?: string;
+    table?: string;
+  };
   catalogRefreshNonce: number;
   sourceViewer: { open: boolean; title: string; dialect: string; sql: string };
 
@@ -146,6 +155,15 @@ interface WorkbenchState {
   setSidebarWidth: (w: number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setHistoryDrawerOpen: (open: boolean) => void;
+  setJobDrawerOpen: (open: boolean) => void;
+  openTransferModal: (opts?: {
+    initialTab?: 'export' | 'import' | 'backup' | 'restore' | 'transfer';
+    connId?: string;
+    database?: string;
+    schema?: string;
+    table?: string;
+  }) => void;
+  closeTransferModal: () => void;
   bumpCatalogRefresh: () => void;
 
   setConnMaintSession: (connId: string, sessionId: string | null) => void;
@@ -185,6 +203,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   connDialogOpen: false,
   editingConnId: null,
   historyDrawerOpen: false,
+  jobDrawerOpen: false,
+  transferModal: { open: false, initialTab: 'export' },
   catalogRefreshNonce: 0,
   sourceViewer: { open: false, title: '', dialect: 'sql', sql: '' },
 
@@ -204,7 +224,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarWidth: (w) => set({ sidebarWidth: Math.max(200, Math.min(520, w)) }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
-  setHistoryDrawerOpen: (open) => set({ historyDrawerOpen: open }),
+  setHistoryDrawerOpen: (open) =>
+    set((s) => ({ historyDrawerOpen: open, jobDrawerOpen: open ? false : s.jobDrawerOpen })),
+  setJobDrawerOpen: (open) =>
+    set((s) => ({ jobDrawerOpen: open, historyDrawerOpen: open ? false : s.historyDrawerOpen })),
+  openTransferModal: (opts = {}) =>
+    set({
+      transferModal: {
+        open: true,
+        initialTab: opts.initialTab ?? 'export',
+        connId: opts.connId,
+        database: opts.database,
+        schema: opts.schema,
+        table: opts.table,
+      },
+    }),
+  closeTransferModal: () =>
+    set((s) => ({ transferModal: { ...s.transferModal, open: false } })),
   bumpCatalogRefresh: () => set((s) => ({ catalogRefreshNonce: s.catalogRefreshNonce + 1 })),
 
   setConnMaintSession: (connId, sessionId) =>

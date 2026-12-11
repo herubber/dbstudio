@@ -240,8 +240,140 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string) 
   ).json();
   assert(snpSaved.id, '保存 SQL 收藏片段应返回 id');
 
+  // 6. Phase 5：7 合 1 流式数据搬运（XLSX 导出 / .dbbak 备份预检拓扑恢复 / CSV 上传预检导入 / 跨库在线直传）
+  const waitJobDone = async (jobId: string, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const rec = await (await fetch(`${baseUrl}/api/v1/jobs/${jobId}`)).json();
+      if (rec.status === 'completed' || rec.status === 'failed' || rec.status === 'cancelled') {
+        return rec;
+      }
+      await Bun.sleep(100);
+    }
+    throw new Error(`等待后台任务完成超时: ${jobId}`);
+  };
+
+  // 6.1 流式导出原生 Excel (.xlsx) 并校验 ZIP/OOXML 产物头
+  const expJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/export`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id, table: 'employees', format: 'xlsx' }),
+    })
+  ).json();
+  assert(expJob.id, '导出 XLSX 任务应返回 job id');
+  const expDone = await waitJobDone(expJob.id);
+  assert(expDone.status === 'completed' && expDone.rows_done === 1, `XLSX 导出状态异常: ${JSON.stringify(expDone)}`);
+  const xlsxResp = await fetch(`${baseUrl}/api/v1/jobs/${expJob.id}/artifact`);
+  assert(xlsxResp.ok, '下载 XLSX 产物应返回 200');
+  const xlsxBytes = new Uint8Array(await xlsxResp.arrayBuffer());
+  assert(xlsxBytes.length > 100 && xlsxBytes[0] === 0x50 && xlsxBytes[1] === 0x4b, 'XLSX 产物应为合法 ZIP/OOXML 文件');
+
+  // 6.2 .dbbak 一致性快照备份 → 上传 → 预检 → 拓扑恢复到新 SQLite 库并验证外键与数据无损
+  const bakJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/backup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id, consistent_snapshot: true, include_views: true, include_routines: true }),
+    })
+  ).json();
+  const bakDone = await waitJobDone(bakJob.id);
+  assert(bakDone.status === 'completed' && bakDone.tables_done === 2, `备份状态异常: ${JSON.stringify(bakDone)}`);
+  const bakBuf = await (await fetch(`${baseUrl}/api/v1/jobs/${bakJob.id}/artifact`)).arrayBuffer();
+
+  const bakFd = new FormData();
+  bakFd.append('file', new Blob([bakBuf], { type: 'application/octet-stream' }), 't1.dbbak');
+  const bakUp = await (await fetch(`${baseUrl}/api/v1/pipeline/upload`, { method: 'POST', body: bakFd })).json();
+  assert(bakUp.upload_id, '上传 .dbbak 应返回 upload_id');
+
+  const inspectRes = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/backup/inspect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ upload_id: bakUp.upload_id }),
+    })
+  ).json();
+  assert(inspectRes.tables?.length === 2 && inspectRes.total_rows === 2, `备份预检异常: ${JSON.stringify(inspectRes)}`);
+
+  const restoreDbFile = path.join(tmpDir, 'tier1-restored.db');
+  const dstConnRes = await (
+    await fetch(`${baseUrl}/api/v1/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'T1-SQLite-Restored', driver: 'sqlite', file_path: restoreDbFile }),
+    })
+  ).json();
+  const rstJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/restore`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ upload_id: bakUp.upload_id, target_conn_id: dstConnRes.conn_id, drop_if_exists: true }),
+    })
+  ).json();
+  const rstDone = await waitJobDone(rstJob.id);
+  assert(rstDone.status === 'completed' && rstDone.rows_done === 2, `拓扑恢复失败: ${JSON.stringify(rstDone)}`);
+
+  // 6.3 CSV 上传预检 + 流式批量导入到恢复库的 departments 表
+  const csvFd = new FormData();
+  csvFd.append('file', new Blob(['id,dept_name\n2,研发中心\n3,数据平台部\n'], { type: 'text/csv' }), 'depts.csv');
+  const csvUp = await (await fetch(`${baseUrl}/api/v1/pipeline/upload`, { method: 'POST', body: csvFd })).json();
+  const impPreview = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/import/preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: csvUp.upload_id,
+        filename: 'depts.csv',
+        format: 'csv',
+        conn_id: dstConnRes.conn_id,
+        table: 'departments',
+      }),
+    })
+  ).json();
+  assert(impPreview.auto_mappings?.length === 2 && impPreview.estimated_rows === 2, `CSV 预检异常: ${JSON.stringify(impPreview)}`);
+
+  const impJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: csvUp.upload_id,
+        format: 'csv',
+        conn_id: dstConnRes.conn_id,
+        table: 'departments',
+        mappings: impPreview.auto_mappings,
+      }),
+    })
+  ).json();
+  const impDone = await waitJobDone(impJob.id);
+  assert(impDone.status === 'completed' && impDone.rows_done === 2, `CSV 导入失败: ${JSON.stringify(impDone)}`);
+
+  // 6.4 跨库在线直传（把 3 行 departments + 1 行 employees 从目标库直传到第三个干净 SQLite 库）
+  const xferDbFile = path.join(tmpDir, 'tier1-transfer.db');
+  const xferConnRes = await (
+    await fetch(`${baseUrl}/api/v1/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'T1-SQLite-Xfer', driver: 'sqlite', file_path: xferDbFile }),
+    })
+  ).json();
+  const xferJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/transfer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source_conn_id: dstConnRes.conn_id,
+        target_conn_id: xferConnRes.conn_id,
+        include_data: true,
+        drop_if_exists: true,
+      }),
+    })
+  ).json();
+  const xferDone = await waitJobDone(xferJob.id);
+  assert(xferDone.status === 'completed' && xferDone.rows_done === 4, `跨库在线直传失败: ${JSON.stringify(xferDone)}`);
+
   ws.close();
-  console.log('PASS [Tier 1]: 建表/外键/流式查询/FROM补全/ER图/离线数据字典/SQL历史与收藏夹全通！');
+  console.log('PASS [Tier 1]: Phase 1~5 全链路（建表/流式查询/补全/ER/字典/历史/XLSX导出/.dbbak备份拓扑恢复/CSV导入/跨库直传）全通！');
 }
 
 async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
@@ -281,7 +413,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.getByText('欢迎使用 DBStudio').waitFor({ timeout: 10_000 });
     await page.getByText('WS 已连接').waitFor({ timeout: 10_000 });
-    console.log('  [1/7] 首页加载与 WS 握手就绪');
+    console.log('  [1/8] 首页加载与 WS 握手就绪');
 
     // 2. 通过 UI 新建一个 SQLite 连接（测试连通 + 保存）
     currentStep = 'create-connection';
@@ -296,7 +428,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await dialog.getByText('SQLite', { exact: false }).nth(1).waitFor({ timeout: 10_000 });
     await dialog.getByRole('button', { name: '保存连接' }).click();
     await page.locator('aside').getByText('UI-SQLite').waitFor({ timeout: 10_000 });
-    console.log('  [2/7] UI 新建、测试并加密保存 SQLite 连接成功');
+    console.log('  [2/8] UI 新建、测试并加密保存 SQLite 连接成功');
 
     // 3. 展开左侧树 → 点击「建表」打开可视化设计表 → 新增列 → 预览 DDL → 保存应用
     currentStep = 'table-designer';
@@ -311,7 +443,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '保存并应用' }).click();
     await page.getByText('建表「e2e_products」成功').waitFor({ timeout: 10_000 });
     await page.locator('aside').getByText('e2e_products').waitFor({ timeout: 10_000 });
-    console.log('  [3/7] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
+    console.log('  [3/8] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
 
     // 4. 打开新建查询 → 输入 SQL → 一键格式化 → 按 Ctrl+R 运行并验证左侧树未刷新/未折叠！
     currentStep = 'query-ctrl-r';
@@ -336,7 +468,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
       await page.locator('aside').getByText('e2e_products').isVisible(),
       '按 Ctrl+R 运行 SQL 后左侧对象树不得刷新或折叠',
     );
-    console.log('  [4/7] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
+    console.log('  [4/8] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
 
     // 5. 测试三视图切换（网格 → 表单 → JSON）与「导出 → 编辑器」打开独立文本页签
     currentStep = 'grid-form-json-export';
@@ -350,7 +482,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 在 JSON 行点击「编辑器」按钮发送到独立文本页签
     await page.getByTitle('将 JSON 打开到新编辑器页签（剪贴板受限时可用）').click();
     await page.getByRole('button', { name: '复制全文' }).waitFor({ timeout: 5_000 });
-    console.log('  [5/7] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
+    console.log('  [5/8] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
 
     // 6. 点击左侧树「ER图」打开离线 React Flow ER 关系图，断言实体节点渲染
     currentStep = 'er-diagram';
@@ -358,13 +490,32 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.locator('.react-flow__node').first().waitFor({ timeout: 10_000 });
     const nodeText = await page.locator('.react-flow__node').first().innerText();
     assert(nodeText.includes('e2e_products'), `ER 节点应包含 e2e_products，实际: ${nodeText}`);
-    console.log('  [6/7] 离线 React Flow ER 关系图渲染与实体节点验证通过');
+    console.log('  [6/8] 离线 React Flow ER 关系图渲染与实体节点验证通过');
 
-    // 7. 打开顶栏「历史 / 收藏」抽屉，断言执行历史自动留痕
+    // 7. 打开顶栏「历史 / 收藏」抽屉，断言执行历史自动留痕后关闭
     currentStep = 'history-drawer';
     await page.getByRole('button', { name: '历史 / 收藏' }).click();
     await page.getByText('SELECT id, name', { exact: false }).first().waitFor({ timeout: 10_000 });
-    console.log('  [7/7] SQL 执行历史与收藏夹抽屉验证通过');
+    await page.getByRole('button', { name: '关闭历史抽屉' }).click();
+    console.log('  [7/8] SQL 执行历史与收藏夹抽屉验证通过');
+
+    // 8. Phase 5：打开「数据搬运」导出 e2e_products 为原生 Excel (.xlsx)，在 Job Center 经 WS 实时看到完成与产物下载按钮
+    currentStep = 'pipeline-job-center';
+    await page.locator('header').getByRole('button', { name: '数据搬运' }).click();
+    const xferDialog = page.getByRole('dialog');
+    await xferDialog.waitFor({ timeout: 10_000 });
+    await xferDialog.getByPlaceholder('如 users').fill('e2e_products');
+    await xferDialog.getByRole('button', { name: '启动后台任务' }).click();
+    await page.getByText('后台任务中心 (Job Center)').waitFor({ timeout: 10_000 });
+    const downloadLink = page.locator('a[download$=".xlsx"]').first();
+    await downloadLink.waitFor({ timeout: 15_000 });
+    const dlHref = await downloadLink.getAttribute('href');
+    assert(dlHref && dlHref.includes('/api/v1/jobs/'), `产物下载链接异常: ${dlHref}`);
+    const dlRes = await fetch(new URL(dlHref, baseUrl).toString());
+    assert(dlRes.ok, `产物下载请求失败: ${dlRes.status}`);
+    const dlBuf = new Uint8Array(await dlRes.arrayBuffer());
+    assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'UI 导出的 XLSX 产物应为有效 ZIP/OOXML');
+    console.log('  [8/8] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
 
     // 强制硬红线审计：真浏览器零外网 CDN 请求、零运行时 JS 错误
     assert(
@@ -374,7 +525,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(pageErrors.length === 0, `检测到页面未捕获 JS 异常: ${pageErrors.join(' | ')}`);
     assert(consoleErrors.length === 0, `检测到控制台报错: ${consoleErrors.join(' | ')}`);
 
-    console.log('PASS [Tier 2]: 真浏览器 7 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
+    console.log('PASS [Tier 2]: 真浏览器 8 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
   } catch (err) {
     fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const shotPath = path.join(ARTIFACTS_DIR, `fail-${currentStep}.png`);

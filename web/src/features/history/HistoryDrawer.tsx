@@ -176,6 +176,8 @@ export function HistoryDrawer() {
           <button
             type="button"
             onClick={() => setOpen(false)}
+            aria-label="关闭历史抽屉"
+            title="关闭历史抽屉"
             className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
           >
             <X className="w-4 h-4" />

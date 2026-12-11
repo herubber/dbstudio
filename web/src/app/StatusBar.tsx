@@ -1,5 +1,6 @@
-import { Activity, AlertTriangle, Database, Plug, Terminal } from 'lucide-react';
+import { Activity, AlertTriangle, Database, Loader2, Plug, Terminal } from 'lucide-react';
 import { useWorkbenchStore } from '@/entities/workbench/store';
+import { useJobStore } from '@/features/jobs/jobStore';
 import { useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';
 import { useEditorSelectionStore } from '@/features/query-workspace/editorSelectionStore';
 
@@ -15,10 +16,14 @@ export function StatusBar() {
   const connMaintSessions = useWorkbenchStore((s) => s.connMaintSessions);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
+  const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const jobs = useJobStore((s) => s.jobs);
 
   const openConnCount = Object.keys(connMaintSessions).length;
   const openDbCount = Object.keys(openedDatabases).length;
   const activeTxCount = tabs.filter((t) => t.tx.state !== 'idle').length;
+  const activeJobs = jobs.filter((j) => j.status === 'pending' || j.status === 'running');
+  const firstActiveJob = activeJobs[0];
 
   return (
     <footer className="h-6 shrink-0 flex items-center justify-between px-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] select-none">
@@ -54,6 +59,22 @@ export function StatusBar() {
             <AlertTriangle className="w-3 h-3" />
             {activeTxCount} 个活动事务未提交
           </span>
+        )}
+
+        {activeJobs.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setJobDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2 py-0.2 rounded bg-[var(--accent-primary)]/18 text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/28 font-medium cursor-pointer"
+            title="点击打开后台任务中心查看进度与日志"
+          >
+            <Loader2 className="w-3 h-3 animate-spin" />
+            <span>
+              {activeJobs.length === 1 && firstActiveJob
+                ? `${firstActiveJob.title} (${firstActiveJob.progress_pct}%)`
+                : `${activeJobs.length} 个后台任务运行中`}
+            </span>
+          </button>
         )}
       </div>
 

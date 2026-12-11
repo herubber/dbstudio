@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Activity,
+  ArrowLeftRight,
   Command,
   FilePlus2,
   Moon,
@@ -23,7 +25,7 @@ interface PaletteAction {
   label: string;
   subtitle?: string;
   driver?: string;
-  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close';
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs';
   run: () => void;
 }
 
@@ -36,6 +38,8 @@ export function CommandPalette() {
   const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
+  const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
 
@@ -68,6 +72,22 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-transfer',
+        group: '数据搬运',
+        label: '打开数据搬运工作室（导出 / 导入 / 备份 / 恢复 / 传输）',
+        subtitle: '支持 Excel/CSV/JSON/SQL 大表导出、.dbbak 强语义备份恢复与跨库在线直传',
+        icon: 'transfer',
+        run: () => openTransferModal({ initialTab: 'export' }),
+      },
+      {
+        id: 'open-jobs',
+        group: '数据搬运',
+        label: '打开后台任务中心 (Job Center)',
+        subtitle: '查看实时搬运进度、吞吐速率、阶段日志与产物下载',
+        icon: 'jobs',
+        run: () => setJobDrawerOpen(true),
       },
       {
         id: 'open-history',
@@ -143,6 +163,9 @@ export function CommandPalette() {
     );
   }, [
     openConnectionDialog,
+    openTransferModal,
+    setJobDrawerOpen,
+    setHistoryDrawerOpen,
     theme,
     toggleTheme,
     toggleSidebar,
@@ -232,6 +255,10 @@ export function CommandPalette() {
                     <PanelLeft className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                   ) : item.icon === 'close' ? (
                     <X className="w-4 h-4 text-[var(--accent-danger)] shrink-0" />
+                  ) : item.icon === 'transfer' ? (
+                    <ArrowLeftRight className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+                  ) : item.icon === 'jobs' ? (
+                    <Activity className="w-4 h-4 text-[var(--accent-success)] shrink-0" />
                   ) : item.icon === 'query' ? (
                     <FilePlus2 className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
                   ) : (

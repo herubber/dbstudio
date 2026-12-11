@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Activity,
+  ArrowLeftRight,
   Clock,
   Command,
   Database,
@@ -34,6 +36,9 @@ import { TextOutputWorkspace } from '@/features/result-grid/TextOutputWorkspace'
 import { TableDesignerWorkspace } from '@/features/table-designer/TableDesignerWorkspace';
 import { ERDiagramWorkspace } from '@/features/er-diagram/ERDiagramWorkspace';
 import { HistoryDrawer } from '@/features/history/HistoryDrawer';
+import { JobCenterDrawer } from '@/features/jobs/JobCenterDrawer';
+import { useJobStore } from '@/features/jobs/jobStore';
+import { DataTransferModal } from '@/features/pipeline/DataTransferModal';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -54,6 +59,11 @@ export function App() {
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
+  const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
+  const activeJobCount = useJobStore(
+    (s) => s.jobs.filter((j) => j.status === 'pending' || j.status === 'running').length,
+  );
 
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
@@ -194,6 +204,35 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openTransferModal({ initialTab: 'export' })}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开 7 合 1 数据搬运工作室（导出 / 导入 / .dbbak 备份恢复 / 跨库传输）"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span className="hidden sm:inline">数据搬运</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setJobDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开后台任务中心 (Job Center)"
+          >
+            <Activity
+              className={`w-3.5 h-3.5 ${
+                activeJobCount > 0 ? 'text-[var(--accent-primary)] animate-pulse' : 'text-[var(--accent-primary)]'
+              }`}
+            />
+            <span className="hidden sm:inline">任务中心</span>
+            {activeJobCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-[var(--accent-primary)] text-white text-[10px] font-semibold">
+                {activeJobCount}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setHistoryDrawerOpen(true)}
@@ -473,6 +512,8 @@ export function App() {
       <ConnectionDialog />
       <SourceViewerDialog />
       <HistoryDrawer />
+      <JobCenterDrawer />
+      <DataTransferModal />
       <CommandPalette />
       <FeedbackHost />
     </div>

@@ -59,6 +59,129 @@
         ],
         "type": "object"
       },
+      "BackupInspectHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "BackupInspectResult": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "format_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "object_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "snapshot_mode": {
+            "type": "string"
+          },
+          "source_dialect": {
+            "type": "string"
+          },
+          "source_version": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/BackupTableSummary"
+            },
+            "type": "array"
+          },
+          "total_rows": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "format_version",
+          "created_at",
+          "source_dialect",
+          "tables",
+          "object_count",
+          "total_rows"
+        ],
+        "type": "object"
+      },
+      "BackupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "consistent_snapshot": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "include_routines": {
+            "type": "boolean"
+          },
+          "include_views": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "conn_id"
+        ],
+        "type": "object"
+      },
+      "BackupTableSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "column_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "row_count",
+          "column_count"
+        ],
+        "type": "object"
+      },
       "BuildInfo": {
         "additionalProperties": false,
         "properties": {
@@ -283,6 +406,22 @@
           "nullable",
           "auto_increment",
           "is_primary_key"
+        ],
+        "type": "object"
+      },
+      "ColumnMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "source_column": {
+            "type": "string"
+          },
+          "target_column": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_column",
+          "target_column"
         ],
         "type": "object"
       },
@@ -1115,6 +1254,41 @@
         },
         "type": "object"
       },
+      "ExportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "csv",
+              "json",
+              "ndjson",
+              "sql",
+              "xlsx"
+            ],
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conn_id",
+          "format"
+        ],
+        "type": "object"
+      },
       "ForeignKeyDef": {
         "additionalProperties": false,
         "properties": {
@@ -1221,6 +1395,147 @@
         ],
         "type": "object"
       },
+      "ImportPreviewHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "ImportPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMapping"
+            },
+            "type": "array"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "sample_rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "array"
+          },
+          "source_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upload_id": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "upload_id",
+          "filename",
+          "format",
+          "source_columns",
+          "sample_rows",
+          "auto_mappings",
+          "warnings",
+          "estimated_rows"
+        ],
+        "type": "object"
+      },
+      "ImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "csv",
+              "tsv",
+              "json",
+              "ndjson"
+            ],
+            "type": "string"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMapping"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "table": {
+            "type": "string"
+          },
+          "truncate_first": {
+            "type": "boolean"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "format",
+          "conn_id",
+          "table",
+          "mappings"
+        ],
+        "type": "object"
+      },
       "IndexDef": {
         "additionalProperties": false,
         "properties": {
@@ -1248,6 +1563,45 @@
           "columns",
           "unique",
           "primary"
+        ],
+        "type": "object"
+      },
+      "JobCancelResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "JobDeleteResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "JobsListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
         ],
         "type": "object"
       },
@@ -1564,6 +1918,152 @@
         },
         "required": [
           "database"
+        ],
+        "type": "object"
+      },
+      "Record": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_name": {
+            "type": "string"
+          },
+          "artifact_size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "current_stage": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "export",
+              "import",
+              "copy",
+              "backup",
+              "restore",
+              "transfer"
+            ],
+            "type": "string"
+          },
+          "logs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "progress_pct": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rows_done": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rows_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "tables_done": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tables_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "status",
+          "progress_pct",
+          "rows_done",
+          "rows_total",
+          "rows_per_sec",
+          "tables_done",
+          "tables_total",
+          "warnings",
+          "logs",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "RestoreRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "drop_if_exists": {
+            "type": "boolean"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_conn_id": {
+            "type": "string"
+          },
+          "target_database": {
+            "type": "string"
+          },
+          "target_schema": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "target_conn_id"
         ],
         "type": "object"
       },
@@ -2156,6 +2656,49 @@
         ],
         "type": "object"
       },
+      "TableCopyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "drop_if_exists": {
+            "type": "boolean"
+          },
+          "include_data": {
+            "type": "boolean"
+          },
+          "source_conn_id": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          },
+          "source_schema": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "target_conn_id": {
+            "type": "string"
+          },
+          "target_database": {
+            "type": "string"
+          },
+          "target_schema": {
+            "type": "string"
+          },
+          "target_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_conn_id",
+          "source_table",
+          "target_conn_id",
+          "target_table",
+          "include_data"
+        ],
+        "type": "object"
+      },
       "TableDesignPreviewRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2314,6 +2857,56 @@
         },
         "required": [
           "tables"
+        ],
+        "type": "object"
+      },
+      "TransferRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "consistent_snapshot": {
+            "type": "boolean"
+          },
+          "drop_if_exists": {
+            "type": "boolean"
+          },
+          "include_data": {
+            "type": "boolean"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "source_conn_id": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          },
+          "source_schema": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_conn_id": {
+            "type": "string"
+          },
+          "target_database": {
+            "type": "string"
+          },
+          "target_schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_conn_id",
+          "target_conn_id",
+          "include_data"
         ],
         "type": "object"
       },
@@ -2774,6 +3367,486 @@
         "summary": "查询近期 SQL 执行历史记录",
         "tags": [
           "History"
+        ]
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "operationId": "listJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobsListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出所有运行中与历史后台数据搬运任务",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "delete": {
+        "operationId": "deleteJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDeleteResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除任务记录并自动清理关联磁盘产物",
+        "tags": [
+          "Jobs"
+        ]
+      },
+      "get": {
+        "operationId": "getJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取单个任务进度、日志与产物详情",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancelJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "中止正在运行的后台任务",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/api/v1/pipeline/backup": {
+      "post": {
+        "operationId": "startBackupJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交 .dbbak 强语义一致性快照备份任务",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/backup/inspect": {
+      "post": {
+        "operationId": "inspectBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupInspectHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupInspectResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "预检已上传 .dbbak 归档的源方言、表清单、行数与对象数",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/copy": {
+      "post": {
+        "operationId": "startTableCopyJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交同/异构表复制任务（仅结构或结构+数据）",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/export": {
+      "post": {
+        "operationId": "startExportJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交大表或查询流式导出任务（CSV / JSON / NDJSON / SQL / Excel XLSX）",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/import": {
+      "post": {
+        "operationId": "startImportJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交流式文件导入任务",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/import/preview": {
+      "post": {
+        "operationId": "previewImport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPreviewHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreviewResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "预检已上传导入文件：采样前 10 行、自动列映射与非空约束预警",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/restore": {
+      "post": {
+        "operationId": "startRestoreJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交 .dbbak 同/异构恢复任务（自动外键拓扑排序与类型翻译）",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/transfer": {
+      "post": {
+        "operationId": "startTransferJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交跨库/跨方言多表在线流式直传任务",
+        "tags": [
+          "Pipeline"
         ]
       }
     },

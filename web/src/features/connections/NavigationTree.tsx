@@ -70,6 +70,7 @@ export function NavigationTree() {
   const setOpenedDatabase = useWorkbenchStore((s) => s.setOpenedDatabase);
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const openSourceViewer = useWorkbenchStore((s) => s.openSourceViewer);
+  const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const catalogRefreshNonce = useWorkbenchStore((s) => s.catalogRefreshNonce);
 
   const [filter, setFilter] = useState('');
@@ -543,6 +544,40 @@ export function NavigationTree() {
                     { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'create') },
                     { label: '查看原文源码', onClick: () => void handleViewSource(dbKey, 'table', schemaName, tbl.name) },
                     {
+                      label: '后台流式导出 (Excel/CSV/JSON/SQL)...',
+                      divider: true,
+                      onClick: () =>
+                        openTransferModal({
+                          initialTab: 'export',
+                          connId: conn.conn_id!,
+                          database: dbName,
+                          schema: schemaName,
+                          table: tbl.name,
+                        }),
+                    },
+                    {
+                      label: '导入文件到此表...',
+                      onClick: () =>
+                        openTransferModal({
+                          initialTab: 'import',
+                          connId: conn.conn_id!,
+                          database: dbName,
+                          schema: schemaName,
+                          table: tbl.name,
+                        }),
+                    },
+                    {
+                      label: '复制到新表 / 跨库迁移...',
+                      onClick: () =>
+                        openTransferModal({
+                          initialTab: 'transfer',
+                          connId: conn.conn_id!,
+                          database: dbName,
+                          schema: schemaName,
+                          table: tbl.name,
+                        }),
+                    },
+                    {
                       label: '重命名表...',
                       divider: true,
                       onClick: () =>
@@ -870,6 +905,19 @@ export function NavigationTree() {
                           { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, 'main', '') },
                           { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(sqliteKey, '', 'markdown') },
                           { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(sqliteKey, '', 'html') },
+                          {
+                            label: '.dbbak 逻辑备份...',
+                            divider: true,
+                            onClick: () => openTransferModal({ initialTab: 'backup', connId, database: 'main' }),
+                          },
+                          {
+                            label: '从 .dbbak 恢复...',
+                            onClick: () => openTransferModal({ initialTab: 'restore', connId, database: 'main' }),
+                          },
+                          {
+                            label: '跨库在线传输...',
+                            onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: 'main' }),
+                          },
                         );
                       } else if (connMaintSessions[connId]) {
                         items.push({
@@ -1029,6 +1077,19 @@ export function NavigationTree() {
                                   { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, db.name, defSchema) },
                                   { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, defSchema, 'markdown') },
                                   { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, defSchema, 'html') },
+                                  {
+                                    label: '.dbbak 逻辑备份...',
+                                    divider: true,
+                                    onClick: () => openTransferModal({ initialTab: 'backup', connId, database: db.name, schema: defSchema }),
+                                  },
+                                  {
+                                    label: '从 .dbbak 恢复...',
+                                    onClick: () => openTransferModal({ initialTab: 'restore', connId, database: db.name, schema: defSchema }),
+                                  },
+                                  {
+                                    label: '跨库在线传输...',
+                                    onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: db.name, schema: defSchema }),
+                                  },
                                 ];
                                 if (opened && dialectSupportsSchema.get(conn.driver)) {
                                   items.push({
@@ -1161,6 +1222,19 @@ export function NavigationTree() {
                                                 { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, sch.name, 'markdown') },
                                                 { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, sch.name, 'html') },
                                                 {
+                                                  label: '.dbbak 逻辑备份...',
+                                                  divider: true,
+                                                  onClick: () => openTransferModal({ initialTab: 'backup', connId, database: db.name, schema: sch.name }),
+                                                },
+                                                {
+                                                  label: '从 .dbbak 恢复...',
+                                                  onClick: () => openTransferModal({ initialTab: 'restore', connId, database: db.name, schema: sch.name }),
+                                                },
+                                                {
+                                                  label: '跨库在线传输...',
+                                                  onClick: () => openTransferModal({ initialTab: 'transfer', connId, database: db.name, schema: sch.name }),
+                                                },
+                                                {
                                                   label: `删除模式 ${sch.name}`,
                                                   danger: true,
                                                   divider: true,
@@ -1212,10 +1286,10 @@ export function NavigationTree() {
       {treeMenu && (
         <div
           style={{
-            left: Math.min(treeMenu.x, window.innerWidth - 220),
-            top: Math.min(treeMenu.y, window.innerHeight - Math.min(360, treeMenu.items.length * 32 + 16)),
+            left: Math.min(treeMenu.x, window.innerWidth - 240),
+            top: Math.max(8, Math.min(treeMenu.y, window.innerHeight - Math.min(460, treeMenu.items.length * 30 + 24))),
           }}
-          className="fixed z-50 w-52 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 text-xs"
+          className="fixed z-50 w-56 max-h-[78vh] overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 text-xs"
           onClick={(e) => e.stopPropagation()}
         >
           {treeMenu.items.map((item, idx) => (

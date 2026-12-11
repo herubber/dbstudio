@@ -4,12 +4,14 @@ import { streamWS, type WSEnvelope, type WSStatus } from '@/shared/api/wsClient'
 import {
   extractApiError,
   type ColumnMeta,
+  type JobRecord,
   type SplitStatementItem,
   type TxSnapshot,
 } from '@/shared/api/types';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { tabRuntime, type QuerySummaryRow } from '@/entities/query/tabRuntimeStore';
 import { ensureTabSession, restoreTabsAfterReconnect } from '@/features/connections/sessionActions';
+import { useJobStore } from '@/features/jobs/jobStore';
 import { toast } from '@/shared/ui/Toast';
 
 interface WSConnectionStore {
@@ -91,9 +93,10 @@ export function initWSQueryBridge(): () => void {
       case 'system.hello.ok': {
         const ack = env.payload as { client_id?: string; server?: { version?: string } } | undefined;
         useWSConnectionStore.getState().setHello(ack?.client_id ?? '', ack?.server?.version ?? '');
-        // 握手成功后立刻做一次心跳探测并尝试宽限期收养已存页签会话
+        // 握手成功后立刻做一次心跳探测、尝试宽限期收养页签并拉取任务中心最新快照
         streamWS.send('system.ping', undefined, 'ping-init');
         void restoreTabsAfterReconnect();
+        void useJobStore.getState().refreshJobs();
         break;
       }
 
@@ -227,6 +230,28 @@ export function initWSQueryBridge(): () => void {
         for (const t of tabs) {
           if (t.sessionId === p.session_id) {
             useWorkbenchStore.getState().updateTab(t.id, { tx: p.tx });
+          }
+        }
+        break;
+      }
+
+      case 'job.update': {
+        const rec = env.payload as JobRecord | undefined;
+        if (!rec?.id) return;
+        const prev = useJobStore.getState().jobs.find((j) => j.id === rec.id);
+        useJobStore.getState().upsertJob(rec);
+        // 任务首次进入终态时给出清晰反馈，并按需刷新左侧对象树
+        if (prev?.status !== rec.status) {
+          if (rec.status === 'completed') {
+            toast.success(
+              `${rec.title} 完成`,
+              rec.artifact_name ? `已生成可下载产物：${rec.artifact_name}` : `共处理 ${rec.rows_done.toLocaleString()} 行`,
+            );
+            if (rec.kind === 'import' || rec.kind === 'copy' || rec.kind === 'restore' || rec.kind === 'transfer') {
+              useWorkbenchStore.getState().bumpCatalogRefresh();
+            }
+          } else if (rec.status === 'failed') {
+            toast.error(`${rec.title} 失败`, rec.error_message || '请打开任务中心查看详情');
           }
         }
         break;
