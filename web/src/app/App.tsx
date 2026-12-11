@@ -45,6 +45,8 @@ import { useJobStore } from '@/features/jobs/jobStore';
 import { DataTransferModal } from '@/features/pipeline/DataTransferModal';
 import { CompareWorkspace } from '@/features/compare/CompareWorkspace';
 import { ServerMonitorWorkspace } from '@/features/dba/ServerMonitorWorkspace';
+import { AIAssistantDrawer } from '@/features/ai/AIAssistantDrawer';
+import { AIProviderModal } from '@/features/ai/AIProviderModal';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -66,6 +68,7 @@ export function App() {
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const activeJobCount = useJobStore(
     (s) => s.jobs.filter((j) => j.status === 'pending' || j.status === 'running').length,
@@ -210,6 +213,16 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAIDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-purple-500/40 bg-purple-500/12 hover:bg-purple-500/22 text-xs text-purple-300 font-medium cursor-pointer"
+            title="打开 AI 数据库智能助手（NL2SQL / 执行计划优化 / 异构程序体转换 / 只读工具探测）"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+            <span className="hidden sm:inline">AI 助手</span>
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -555,6 +568,8 @@ export function App() {
       <SourceViewerDialog />
       <HistoryDrawer />
       <JobCenterDrawer />
+      <AIAssistantDrawer />
+      <AIProviderModal />
       <DataTransferModal />
       <CommandPalette />
       <FeedbackHost />

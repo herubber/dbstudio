@@ -48,6 +48,7 @@ interface QueryWorkspaceProps {
 export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   const theme = useWorkbenchStore((s) => s.theme);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
+  const openAIAssistantWith = useWorkbenchStore((s) => s.openAIAssistantWith);
   const rt = useTabRuntime(tab.id);
 
   const [splitRatio, setSplitRatio] = useState(tab.kind === 'table-data' ? 0.24 : 0.44);
@@ -621,7 +622,21 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
             )}
 
             {rt.activeBottomTab === 'explain' && (
-              <ExplainPanel report={rt.explainReport} loading={explainBusy} />
+              <ExplainPanel
+                report={rt.explainReport}
+                loading={explainBusy}
+                onAIOptimize={
+                  rt.explainReport
+                    ? () =>
+                        openAIAssistantWith({
+                          mode: 'chat',
+                          sql: (selectionRef.current.selectedText || tab.sql).trim(),
+                          dialect: tab.driver,
+                          explainReport: rt.explainReport,
+                        })
+                    : undefined
+                }
+              />
             )}
           </div>
         </div>

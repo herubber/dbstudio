@@ -8,16 +8,18 @@ import {
   GitFork,
   Lightbulb,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import type { ExplainReport, PlanNode } from '@/shared/api/types';
 
 interface Props {
   report: ExplainReport | null;
   loading?: boolean;
+  onAIOptimize?: () => void;
 }
 
 /** 执行计划可视化面板：静态反模式诊断卡片 + 算子树/成本耗时火焰占比条 + 原始 EXPLAIN 文本 */
-export function ExplainPanel({ report, loading }: Props) {
+export function ExplainPanel({ report, loading, onAIOptimize }: Props) {
   const [viewMode, setViewMode] = useState<'tree' | 'raw'>('tree');
   const [selectedNode, setSelectedNode] = useState<PlanNode | null>(null);
 
@@ -70,7 +72,18 @@ export function ExplainPanel({ report, loading }: Props) {
           )}
         </div>
 
-        <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden">
+        <div className="flex items-center gap-2">
+          {onAIOptimize && (
+            <button
+              type="button"
+              onClick={onAIOptimize}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 hover:bg-purple-500/30 font-medium cursor-pointer"
+              title="将当前 SQL 与执行计划报告发给 AI 助手，生成索引 DDL 与 SQL 改写建议"
+            >
+              <Sparkles className="w-3 h-3" /> AI 深度优化
+            </button>
+          )}
+          <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden">
           <button
             type="button"
             onClick={() => setViewMode('tree')}
@@ -93,6 +106,7 @@ export function ExplainPanel({ report, loading }: Props) {
           >
             <Code2 className="w-3 h-3" /> 原始输出
           </button>
+          </div>
         </div>
       </div>
 

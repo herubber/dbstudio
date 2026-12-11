@@ -52,7 +52,7 @@ async function waitForHealth(baseUrl: string, timeoutMs = 15_000): Promise<void>
   throw new Error(`等待 DBStudio 服务就绪超时 (${baseUrl})`);
 }
 
-async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string) {
+async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, mockAIUrl: string) {
   console.log('\n=== [Tier 1] 单二进制 HTTP OpenAPI + WebSocket 全链路 E2E ===');
 
   // 1. 保存 SQLite 文件库连接
@@ -522,8 +522,62 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string) 
     `CLI 触发运行历史异常: ${JSON.stringify(runsList)}`,
   );
 
+  // 9. Phase 8：AI 供应商 AES 加密存储 + 连通测试 + 本地 Mock Function Calling 闭环 + 执行计划优化 + 异构程序体转换
+  const aiProv = await (
+    await fetch(`${baseUrl}/api/v1/ai/providers`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Local-Mock-LLM',
+        vendor: 'openai_compatible',
+        base_url: `${mockAIUrl}/v1`,
+        model: 'mock-sql-coder',
+        api_key: 'sk-e2e-mock-secret-8888',
+        privacy_mode: 'masked_sample',
+        is_default: true,
+      }),
+    })
+  ).json();
+  assert(aiProv.id && !aiProv.api_key && aiProv.has_api_key, `AI 供应商保存或脱敏异常: ${JSON.stringify(aiProv)}`);
+
+  const aiTest = await (
+    await fetch(`${baseUrl}/api/v1/ai/providers/test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: aiProv.id, name: aiProv.name, vendor: aiProv.vendor, base_url: aiProv.base_url, model: aiProv.model, privacy_mode: aiProv.privacy_mode, is_default: true }),
+    })
+  ).json();
+  assert(aiTest.ok, `AI 连通测试失败: ${JSON.stringify(aiTest)}`);
+
+  const nlRes = await (
+    await fetch(`${baseUrl}/api/v1/ai/nl2sql`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider_id: aiProv.id, conn_id: connRes.conn_id, prompt: '查询所有员工列表' }),
+    })
+  ).json();
+  assert(
+    nlRes.tool_traces?.some((t: any) => t.tool_name === 'list_tables') && /SELECT/i.test(nlRes.extracted_sql || ''),
+    `NL2SQL 工具闭环异常: ${JSON.stringify(nlRes)}`,
+  );
+
+  const convRes = await (
+    await fetch(`${baseUrl}/api/v1/ai/convert-object`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider_id: aiProv.id,
+        object_kind: 'view',
+        source_dialect: 'oracle',
+        target_dialect: 'kingbase',
+        source_sql: 'CREATE VIEW v_now AS SELECT SYSDATE FROM DUAL',
+      }),
+    })
+  ).json();
+  assert(convRes.reply && convRes.extracted_sql, `异构程序体转换异常: ${JSON.stringify(convRes)}`);
+
   ws.close();
-  console.log('PASS [Tier 1]: Phase 1~7 全链路（含执行计划诊断 / 会话权限变量 / 定期任务 & CLI task-trigger）全通！');
+  console.log('PASS [Tier 1]: Phase 1~8 全链路（含 AI 加密网关 / Function Calling / NL2SQL / 异构转换）全通！');
 }
 
 async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
@@ -563,7 +617,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.getByText('欢迎使用 DBStudio').waitFor({ timeout: 10_000 });
     await page.getByText('WS 已连接').waitFor({ timeout: 10_000 });
-    console.log('  [1/10] 首页加载与 WS 握手就绪');
+    console.log('  [1/11] 首页加载与 WS 握手就绪');
 
     // 2. 通过 UI 新建一个 SQLite 连接（测试连通 + 保存）
     currentStep = 'create-connection';
@@ -578,7 +632,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await dialog.getByText('SQLite', { exact: false }).nth(1).waitFor({ timeout: 10_000 });
     await dialog.getByRole('button', { name: '保存连接' }).click();
     await page.locator('aside').getByText('UI-SQLite').waitFor({ timeout: 10_000 });
-    console.log('  [2/10] UI 新建、测试并加密保存 SQLite 连接成功');
+    console.log('  [2/11] UI 新建、测试并加密保存 SQLite 连接成功');
 
     // 3. 展开左侧树 → 点击「建表」打开可视化设计表 → 新增列 → 预览 DDL → 保存应用
     currentStep = 'table-designer';
@@ -593,7 +647,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '保存并应用' }).click();
     await page.getByText('建表「e2e_products」成功').waitFor({ timeout: 10_000 });
     await page.locator('aside').getByText('e2e_products').waitFor({ timeout: 10_000 });
-    console.log('  [3/10] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
+    console.log('  [3/11] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
 
     // 4. 打开新建查询 → 输入 SQL → 一键格式化 → 按 Ctrl+R 运行并验证左侧树未刷新/未折叠！
     currentStep = 'query-ctrl-r';
@@ -618,7 +672,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
       await page.locator('aside').getByText('e2e_products').isVisible(),
       '按 Ctrl+R 运行 SQL 后左侧对象树不得刷新或折叠',
     );
-    console.log('  [4/10] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
+    console.log('  [4/11] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
 
     // 5. 测试三视图切换（网格 → 表单 → JSON）与「导出 → 编辑器」打开独立文本页签
     currentStep = 'grid-form-json-export';
@@ -632,7 +686,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 在 JSON 行点击「编辑器」按钮发送到独立文本页签
     await page.getByTitle('将 JSON 打开到新编辑器页签（剪贴板受限时可用）').click();
     await page.getByRole('button', { name: '复制全文' }).waitFor({ timeout: 5_000 });
-    console.log('  [5/10] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
+    console.log('  [5/11] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
 
     // 6. 点击左侧树「ER图」打开离线 React Flow ER 关系图，断言实体节点渲染
     currentStep = 'er-diagram';
@@ -640,14 +694,14 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.locator('.react-flow__node').first().waitFor({ timeout: 10_000 });
     const nodeText = await page.locator('.react-flow__node').first().innerText();
     assert(nodeText.includes('e2e_products'), `ER 节点应包含 e2e_products，实际: ${nodeText}`);
-    console.log('  [6/10] 离线 React Flow ER 关系图渲染与实体节点验证通过');
+    console.log('  [6/11] 离线 React Flow ER 关系图渲染与实体节点验证通过');
 
     // 7. 打开顶栏「历史 / 收藏」抽屉，断言执行历史自动留痕后关闭
     currentStep = 'history-drawer';
     await page.getByRole('button', { name: '历史 / 收藏' }).click();
     await page.getByText('SELECT id, name', { exact: false }).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '关闭历史抽屉' }).click();
-    console.log('  [7/10] SQL 执行历史与收藏夹抽屉验证通过');
+    console.log('  [7/11] SQL 执行历史与收藏夹抽屉验证通过');
 
     // 8. Phase 5：打开「数据搬运」导出 e2e_products 为原生 Excel (.xlsx)，在 Job Center 经 WS 实时看到完成与产物下载按钮
     currentStep = 'pipeline-job-center';
@@ -666,7 +720,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     const dlBuf = new Uint8Array(await dlRes.arrayBuffer());
     assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'UI 导出的 XLSX 产物应为有效 ZIP/OOXML');
     await page.getByRole('button', { name: '关闭任务中心' }).click();
-    console.log('  [8/10] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
+    console.log('  [8/11] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
 
     // 9. Phase 6：打开顶栏「双向比对」工作室，在 UI-SQLite 与 T1-SQLite 间执行真实结构比对并验证差异 DDL 预览
     currentStep = 'compare-studio';
@@ -675,7 +729,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '开始结构比对' }).click();
     await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
     await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
-    console.log('  [9/10] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
+    console.log('  [9/11] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
 
     // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
     currentStep = 'dba-monitor-and-explain';
@@ -694,7 +748,16 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.keyboard.type('SELECT * FROM e2e_products ORDER BY name DESC', { delay: 2 });
     await page.getByTitle('可视化分析当前或已选中 SQL 的执行计划、火焰成本占比与索引优化建议').click();
     await page.getByText('检测到全表扫描', { exact: false }).waitFor({ timeout: 10_000 });
-    console.log('  [10/10] DBA 运维仪表盘（会话/变量/定期任务）与可视化执行计划诊断全绿通过');
+    console.log('  [10/11] DBA 运维仪表盘（会话/变量/定期任务）与可视化执行计划诊断全绿通过');
+
+    // 11. Phase 8：从执行计划面板点击「AI 深度优化」联动滑出 AI 助手抽屉，验证优化 SQL 与一键插入编辑器
+    currentStep = 'ai-assistant-optimize';
+    await page.getByRole('button', { name: 'AI 深度优化' }).click();
+    await page.getByText('AI 数据库助手').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: '插入编辑器' }).first().waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: '插入编辑器' }).first().click();
+    await page.getByText('已插入当前查询编辑器').waitFor({ timeout: 5_000 });
+    console.log('  [11/11] AI 深度优化联动、SQL 提取与一键插入编辑器全绿通过');
 
     // 强制硬红线审计：真浏览器零外网 CDN 请求、零运行时 JS 错误
     assert(
@@ -704,7 +767,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(pageErrors.length === 0, `检测到页面未捕获 JS 异常: ${pageErrors.join(' | ')}`);
     assert(consoleErrors.length === 0, `检测到控制台报错: ${consoleErrors.join(' | ')}`);
 
-    console.log('PASS [Tier 2]: 真浏览器 10 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
+    console.log('PASS [Tier 2]: 真浏览器 11 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
   } catch (err) {
     fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const shotPath = path.join(ARTIFACTS_DIR, `fail-${currentStep}.png`);
@@ -726,6 +789,49 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsUrl = `ws://127.0.0.1:${port}/ws/v1`;
 
+  // 启动 100% 本地离线 Mock OpenAI 兼容服务端供 Phase 8 E2E 零外网闭环验证
+  const mockAI = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const body = (await req.json().catch(() => ({}))) as any;
+      const msgs: any[] = body.messages ?? [];
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const hasToolResult = msgs.some((m) => m.role === 'tool');
+      if (hasTools && !hasToolResult) {
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  { id: 'e2e-tc-1', type: 'function', function: { name: 'list_tables', arguments: '{}' } },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 40, completion_tokens: 12 },
+        });
+      }
+      return Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content:
+                '已完成离线 AI 分析，建议创建索引并执行如下优化 SQL：\n```sql\nCREATE INDEX idx_e2e_name ON e2e_products(name);\nSELECT id, name FROM e2e_products ORDER BY name DESC;\n```',
+            },
+          },
+        ],
+        usage: { prompt_tokens: 80, completion_tokens: 30 },
+      });
+    },
+  });
+  const mockAIUrl = `http://127.0.0.1:${mockAI.port}`;
+
   const proc = Bun.spawn([BIN_PATH, 'serve', '--addr', `127.0.0.1:${port}`, '--data-dir', tmpDir], {
     stdout: 'pipe',
     stderr: 'pipe',
@@ -733,10 +839,11 @@ async function main() {
 
   try {
     await waitForHealth(baseUrl);
-    await runTier1ApiWsE2E(baseUrl, wsUrl, tmpDir);
+    await runTier1ApiWsE2E(baseUrl, wsUrl, tmpDir, mockAIUrl);
     await runTier2BrowserE2E(baseUrl, tmpDir);
     console.log('\n🎉 DBStudio 双层自动化 E2E 回归全部 PASS！');
   } finally {
+    mockAI.stop(true);
     proc.kill();
     await proc.exited.catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -171,6 +171,20 @@ func (s *Store) migrate() error {
 			message       TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_task_runs_task_time ON task_runs(task_id, started_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS ai_providers (
+			id            TEXT PRIMARY KEY,
+			name          TEXT NOT NULL,
+			vendor        TEXT NOT NULL,
+			base_url      TEXT NOT NULL,
+			model         TEXT NOT NULL,
+			privacy_mode  TEXT NOT NULL DEFAULT 'schema_only',
+			temperature   REAL NOT NULL DEFAULT 0.2,
+			max_tokens    INTEGER NOT NULL DEFAULT 2048,
+			timeout_sec   INTEGER NOT NULL DEFAULT 60,
+			is_default    INTEGER NOT NULL DEFAULT 0,
+			api_key_enc   TEXT NOT NULL DEFAULT '',
+			updated_at    INTEGER NOT NULL
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

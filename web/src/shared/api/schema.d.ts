@@ -4,6 +4,143 @@
  */
 
 export interface paths {
+    "/api/v1/ai/assist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SQL 释义 / 报错自动修复 / FIM 光标续写补全 */
+        post: operations["ai-assist-sql"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 多轮 AI 数据库对话与受控只读 Function Calling 工具闭环 */
+        post: operations["ai-chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/convert-object": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 异构存储过程 / 函数 / 触发器 / 视图 AI 跨方言转换 */
+        post: operations["ai-convert-object"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/nl2sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 自然语言生成目标方言精准 SQL */
+        post: operations["ai-nl2sql"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/optimize-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于执行计划报告生成 AI 索引与 SQL 改写优化方案 */
+        post: operations["ai-optimize-plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出已配置的 AI 模型供应商（脱敏，不含明文 API Key） */
+        get: operations["ai-providers-list"];
+        put?: never;
+        /** 新增或更新 AI 供应商配置（API Key 经 AES-256-GCM 加密落盘） */
+        post: operations["ai-providers-save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 测试 AI 模型供应商 Base URL / Key / 模型连通性 */
+        post: operations["ai-providers-test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除 AI 供应商配置 */
+        delete: operations["ai-providers-delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/capabilities": {
         parameters: {
             query?: never;
@@ -1152,6 +1289,31 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AIProviderProfile: {
+            api_key?: string;
+            api_key_masked?: string;
+            base_url: string;
+            has_api_key?: boolean;
+            id?: string;
+            is_default: boolean;
+            /** Format: int64 */
+            max_tokens?: number;
+            model: string;
+            name: string;
+            /** @enum {string} */
+            privacy_mode: "schema_only" | "masked_sample" | "full";
+            /** Format: double */
+            temperature?: number;
+            /** Format: int64 */
+            timeout_sec?: number;
+            /** Format: int64 */
+            updated_at_ms?: number;
+            /** @enum {string} */
+            vendor: "openai_compatible" | "anthropic" | "gemini" | "ollama";
+        };
+        AIProvidersListResponseBody: {
+            providers: components["schemas"]["AIProviderProfile"][];
+        };
         ActivitySession: {
             blocked_by?: string;
             client_addr: string;
@@ -1181,6 +1343,18 @@ export interface components {
             executed_count: number;
             statements: string[];
             tx?: components["schemas"]["TxSnapshot"];
+        };
+        AssistSQLRequest: {
+            /** @enum {string} */
+            action: "explain" | "fix" | "fim";
+            conn_id?: string;
+            database?: string;
+            dialect?: string;
+            error_message?: string;
+            provider_id?: string;
+            schema?: string;
+            sql: string;
+            suffix_sql?: string;
         };
         AutocommitRequestBody: {
             /** @description 是否开启自动提交 */
@@ -1256,6 +1430,35 @@ export interface components {
             transactions: boolean;
             /** @description 是否支持视图 */
             views: boolean;
+        };
+        ChatAgentRequest: {
+            conn_id?: string;
+            current_sql?: string;
+            database?: string;
+            dialect?: string;
+            enable_tools?: boolean;
+            messages: components["schemas"]["ChatMessageInput"][] | null;
+            provider_id?: string;
+            schema?: string;
+        };
+        ChatAgentResponse: {
+            /** Format: int64 */
+            duration_ms: number;
+            extracted_sql?: string;
+            model: string;
+            /** Format: int64 */
+            output_tokens: number;
+            privacy_mode: string;
+            /** Format: int64 */
+            prompt_tokens: number;
+            reply: string;
+            requires_approval: boolean;
+            tool_traces: components["schemas"]["ToolTrace"][];
+        };
+        ChatMessageInput: {
+            content: string;
+            /** @enum {string} */
+            role: "user" | "assistant";
         };
         CheckDef: {
             expression: string;
@@ -1404,6 +1607,14 @@ export interface components {
         ConnectionsListResponseBody: {
             /** @description 已保存的连接列表（已脱敏） */
             connections: components["schemas"]["ConnectionProfile"][];
+        };
+        ConvertObjectRequest: {
+            /** @enum {string} */
+            object_kind: "procedure" | "function" | "trigger" | "view" | "ddl";
+            provider_id?: string;
+            source_dialect: string;
+            source_sql: string;
+            target_dialect: string;
         };
         CronValidationResult: {
             error?: string;
@@ -1770,6 +1981,14 @@ export interface components {
             mode?: string;
             relation?: string;
         };
+        NL2SQLRequest: {
+            conn_id?: string;
+            database?: string;
+            dialect?: string;
+            prompt: string;
+            provider_id?: string;
+            schema?: string;
+        };
         ObjectOpPreviewRequestBody: {
             /** @enum {string} */
             action: "create_database" | "drop_database" | "create_schema" | "drop_schema" | "rename_table" | "truncate_table" | "duplicate_table_structure" | "drop_object";
@@ -1815,6 +2034,12 @@ export interface components {
             profile?: components["schemas"]["ConnectionProfile"];
             /** @description 可选：页签指定会话 ID（刷新/重连时用于同 ID 收养） */
             session_id?: string;
+        };
+        OptimizePlanRequest: {
+            dialect: string;
+            provider_id?: string;
+            report?: components["schemas"]["ExplainReport"];
+            sql: string;
         };
         PageRequest: {
             /** Format: int64 */
@@ -1871,6 +2096,14 @@ export interface components {
             risk_level?: "" | "high" | "medium" | "low";
             /** Format: double */
             time_pct: number;
+        };
+        ProviderTestResult: {
+            error?: string;
+            /** Format: int64 */
+            latency_ms: number;
+            model: string;
+            ok: boolean;
+            reply?: string;
         };
         QuickSQLRequestBody: {
             schema?: string;
@@ -2313,6 +2546,12 @@ export interface components {
         TerminateSessionHTTPResponseBody: {
             ok: boolean;
         };
+        ToolTrace: {
+            arguments: string;
+            blocked?: boolean;
+            summary: string;
+            tool_name: string;
+        };
         TransferRequest: {
             consistent_snapshot?: boolean;
             drop_if_exists?: boolean;
@@ -2385,6 +2624,295 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "ai-assist-sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistSQLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-convert-object": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConvertObjectRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-nl2sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NL2SQLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-optimize-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OptimizePlanRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-providers-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProvidersListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-providers-save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIProviderProfile"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviderProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-providers-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIProviderProfile"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderTestResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "ai-providers-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "compare-capabilities": {
         parameters: {
             query?: never;

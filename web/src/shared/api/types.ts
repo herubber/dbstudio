@@ -56,6 +56,10 @@ export type ServerVariablesResult = components['schemas']['ServerVariablesResult
 export type ScheduledTask = components['schemas']['ScheduledTask'];
 export type TaskRunRecord = components['schemas']['TaskRunRecord'];
 export type CronValidationResult = components['schemas']['CronValidationResult'];
+export type AIProviderProfile = components['schemas']['AIProviderProfile'];
+export type ProviderTestResult = components['schemas']['ProviderTestResult'];
+export type ChatAgentResponse = components['schemas']['ChatAgentResponse'];
+export type ToolTrace = components['schemas']['ToolTrace'];
 
 export interface WireBytes {
   $bytes: string;

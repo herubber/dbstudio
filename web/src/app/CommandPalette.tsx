@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   Server,
+  Sparkles,
   Sun,
   Terminal,
   X,
@@ -27,7 +28,7 @@ interface PaletteAction {
   label: string;
   subtitle?: string;
   driver?: string;
-  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare' | 'dba';
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare' | 'dba' | 'ai';
   run: () => void;
 }
 
@@ -41,6 +42,8 @@ export function CommandPalette() {
   const openConnectionDialog = useWorkbenchStore((s) => s.openConnectionDialog);
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
+  const setAIProviderModalOpen = useWorkbenchStore((s) => s.setAIProviderModalOpen);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
@@ -74,6 +77,22 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-ai-assistant',
+        group: 'AI 智能助手',
+        label: '打开 AI 数据库智能助手（NL2SQL / 优化 / 程序体转换）',
+        subtitle: '支持多供应商与内网 Ollama/vLLM、分级数据脱敏与受控只读工具探测',
+        icon: 'ai',
+        run: () => setAIDrawerOpen(true),
+      },
+      {
+        id: 'open-ai-settings',
+        group: 'AI 智能助手',
+        label: '配置 AI 模型供应商与隐私脱敏策略',
+        subtitle: '管理 DeepSeek / 通义千问 / 豆包方舟 / OpenAI / Anthropic / Gemini / Ollama',
+        icon: 'ai',
+        run: () => setAIProviderModalOpen(true),
       },
       {
         id: 'open-dba-activity',
@@ -200,6 +219,8 @@ export function CommandPalette() {
     openTransferModal,
     setJobDrawerOpen,
     setHistoryDrawerOpen,
+    setAIDrawerOpen,
+    setAIProviderModalOpen,
     theme,
     toggleTheme,
     toggleSidebar,
@@ -289,6 +310,8 @@ export function CommandPalette() {
                     <PanelLeft className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                   ) : item.icon === 'close' ? (
                     <X className="w-4 h-4 text-[var(--accent-danger)] shrink-0" />
+                  ) : item.icon === 'ai' ? (
+                    <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
                   ) : item.icon === 'dba' ? (
                     <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                   ) : item.icon === 'compare' ? (

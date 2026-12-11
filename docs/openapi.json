@@ -1,6 +1,92 @@
 {
   "components": {
     "schemas": {
+      "AIProviderProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "type": "string"
+          },
+          "api_key_masked": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "has_api_key": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "privacy_mode": {
+            "enum": [
+              "schema_only",
+              "masked_sample",
+              "full"
+            ],
+            "type": "string"
+          },
+          "temperature": {
+            "format": "double",
+            "type": "number"
+          },
+          "timeout_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "vendor": {
+            "enum": [
+              "openai_compatible",
+              "anthropic",
+              "gemini",
+              "ollama"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "vendor",
+          "base_url",
+          "model",
+          "privacy_mode",
+          "is_default"
+        ],
+        "type": "object"
+      },
+      "AIProvidersListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/AIProviderProfile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "type": "object"
+      },
       "ActivitySession": {
         "additionalProperties": false,
         "properties": {
@@ -120,6 +206,48 @@
         "required": [
           "executed_count",
           "statements"
+        ],
+        "type": "object"
+      },
+      "AssistSQLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "explain",
+              "fix",
+              "fim"
+            ],
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "suffix_sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "sql"
         ],
         "type": "object"
       },
@@ -352,6 +480,114 @@
           "sequences",
           "streaming_cancel",
           "server_cursors"
+        ],
+        "type": "object"
+      },
+      "ChatAgentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "current_sql": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "enable_tools": {
+            "type": "boolean"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessageInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "type": "object"
+      },
+      "ChatAgentResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "extracted_sql": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "privacy_mode": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reply": {
+            "type": "string"
+          },
+          "requires_approval": {
+            "type": "boolean"
+          },
+          "tool_traces": {
+            "items": {
+              "$ref": "#/components/schemas/ToolTrace"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reply",
+          "requires_approval",
+          "tool_traces",
+          "model",
+          "privacy_mode",
+          "prompt_tokens",
+          "output_tokens",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "ChatMessageInput": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
         ],
         "type": "object"
       },
@@ -759,6 +995,40 @@
         },
         "required": [
           "connections"
+        ],
+        "type": "object"
+      },
+      "ConvertObjectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "object_kind": {
+            "enum": [
+              "procedure",
+              "function",
+              "trigger",
+              "view",
+              "ddl"
+            ],
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "source_dialect": {
+            "type": "string"
+          },
+          "source_sql": {
+            "type": "string"
+          },
+          "target_dialect": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_kind",
+          "source_dialect",
+          "target_dialect",
+          "source_sql"
         ],
         "type": "object"
       },
@@ -2131,6 +2401,33 @@
         ],
         "type": "object"
       },
+      "NL2SQLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
       "ObjectOpPreviewRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2278,6 +2575,28 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "OptimizePlanRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ExplainReport"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dialect",
+          "sql"
+        ],
         "type": "object"
       },
       "PageRequest": {
@@ -2469,6 +2788,33 @@
           "estimated_rows",
           "actual_rows",
           "children"
+        ],
+        "type": "object"
+      },
+      "ProviderTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reply": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "latency_ms",
+          "model"
         ],
         "type": "object"
       },
@@ -3995,6 +4341,29 @@
         ],
         "type": "object"
       },
+      "ToolTrace": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_name",
+          "arguments",
+          "summary"
+        ],
+        "type": "object"
+      },
       "TransferRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4214,6 +4583,356 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/ai/assist": {
+      "post": {
+        "operationId": "ai-assist-sql",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistSQLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "SQL 释义 / 报错自动修复 / FIM 光标续写补全",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/chat": {
+      "post": {
+        "operationId": "ai-chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "多轮 AI 数据库对话与受控只读 Function Calling 工具闭环",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/convert-object": {
+      "post": {
+        "operationId": "ai-convert-object",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConvertObjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "异构存储过程 / 函数 / 触发器 / 视图 AI 跨方言转换",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/nl2sql": {
+      "post": {
+        "operationId": "ai-nl2sql",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NL2SQLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "自然语言生成目标方言精准 SQL",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/optimize-plan": {
+      "post": {
+        "operationId": "ai-optimize-plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptimizePlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "基于执行计划报告生成 AI 索引与 SQL 改写优化方案",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/providers": {
+      "get": {
+        "operationId": "ai-providers-list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProvidersListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出已配置的 AI 模型供应商（脱敏，不含明文 API Key）",
+        "tags": [
+          "ai"
+        ]
+      },
+      "post": {
+        "operationId": "ai-providers-save",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIProviderProfile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProviderProfile"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新增或更新 AI 供应商配置（API Key 经 AES-256-GCM 加密落盘）",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/providers/test": {
+      "post": {
+        "operationId": "ai-providers-test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIProviderProfile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "测试 AI 模型供应商 Base URL / Key / 模型连通性",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/providers/{provider_id}": {
+      "delete": {
+        "operationId": "ai-providers-delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除 AI 供应商配置",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/compare/capabilities": {
       "get": {
         "operationId": "compare-capabilities",

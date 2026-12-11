@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"dbstudio/internal/ai"
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
@@ -40,6 +41,7 @@ type ServerConfig struct {
 	Pipeline  *pipeline.Service  // 可选：7 合 1 数据搬运引擎
 	Compare   *compare.Service   // 可选：双向结构与数据比对引擎
 	DBA       *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
+	AI        *ai.Service        // 可选：多供应商 AI 网关与智能体服务
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -57,6 +59,7 @@ type Server struct {
 	pipeline  *pipeline.Service
 	compare   *compare.Service
 	dba       *dba.Service
+	ai        *ai.Service
 	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
@@ -98,6 +101,7 @@ func NewServer(cfg ServerConfig) *Server {
 	pipeSvc := cfg.Pipeline
 	cmpSvc := cfg.Compare
 	dbaSvc := cfg.DBA
+	aiSvc := cfg.AI
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
@@ -130,6 +134,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if dbaSvc == nil {
 			dbaSvc = dba.NewService(cfg.Store, cfg.Sessions, jobMgr, pipeSvc, dataDir)
 		}
+		if aiSvc == nil {
+			aiSvc = ai.NewService(cfg.Store, cfg.Sessions, catSvc, dbaSvc)
+		}
 	}
 
 	wsHub := newWSBroadcastHub()
@@ -153,6 +160,7 @@ func NewServer(cfg ServerConfig) *Server {
 		pipeline:  pipeSvc,
 		compare:   cmpSvc,
 		dba:       dbaSvc,
+		ai:        aiSvc,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
@@ -168,6 +176,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerPipelineRoutes()
 	s.registerCompareRoutes()
 	s.registerDBARoutes()
+	s.registerAIRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 

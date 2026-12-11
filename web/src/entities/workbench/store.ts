@@ -148,6 +148,17 @@ interface WorkbenchState {
   editingConnId: string | null;
   historyDrawerOpen: boolean;
   jobDrawerOpen: boolean;
+  aiDrawerOpen: boolean;
+  aiProviderModalOpen: boolean;
+  aiPrefill: {
+    nonce: number;
+    mode: 'chat' | 'assist' | 'convert';
+    prompt?: string;
+    sql?: string;
+    errorMessage?: string;
+    dialect?: string;
+    explainReport?: unknown;
+  } | null;
   transferModal: {
     open: boolean;
     initialTab: 'export' | 'import' | 'backup' | 'restore' | 'transfer';
@@ -166,6 +177,16 @@ interface WorkbenchState {
   setCommandPaletteOpen: (open: boolean) => void;
   setHistoryDrawerOpen: (open: boolean) => void;
   setJobDrawerOpen: (open: boolean) => void;
+  setAIDrawerOpen: (open: boolean) => void;
+  setAIProviderModalOpen: (open: boolean) => void;
+  openAIAssistantWith: (opts: {
+    mode: 'chat' | 'assist' | 'convert';
+    prompt?: string;
+    sql?: string;
+    errorMessage?: string;
+    dialect?: string;
+    explainReport?: unknown;
+  }) => void;
   openTransferModal: (opts?: {
     initialTab?: 'export' | 'import' | 'backup' | 'restore' | 'transfer';
     connId?: string;
@@ -214,6 +235,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   editingConnId: null,
   historyDrawerOpen: false,
   jobDrawerOpen: false,
+  aiDrawerOpen: false,
+  aiProviderModalOpen: false,
+  aiPrefill: null,
   transferModal: { open: false, initialTab: 'export' },
   catalogRefreshNonce: 0,
   sourceViewer: { open: false, title: '', dialect: 'sql', sql: '' },
@@ -235,9 +259,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setSidebarWidth: (w) => set({ sidebarWidth: Math.max(200, Math.min(520, w)) }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setHistoryDrawerOpen: (open) =>
-    set((s) => ({ historyDrawerOpen: open, jobDrawerOpen: open ? false : s.jobDrawerOpen })),
+    set((s) => ({
+      historyDrawerOpen: open,
+      jobDrawerOpen: open ? false : s.jobDrawerOpen,
+      aiDrawerOpen: open ? false : s.aiDrawerOpen,
+    })),
   setJobDrawerOpen: (open) =>
-    set((s) => ({ jobDrawerOpen: open, historyDrawerOpen: open ? false : s.historyDrawerOpen })),
+    set((s) => ({
+      jobDrawerOpen: open,
+      historyDrawerOpen: open ? false : s.historyDrawerOpen,
+      aiDrawerOpen: open ? false : s.aiDrawerOpen,
+    })),
+  setAIDrawerOpen: (open) =>
+    set((s) => ({
+      aiDrawerOpen: open,
+      historyDrawerOpen: open ? false : s.historyDrawerOpen,
+      jobDrawerOpen: open ? false : s.jobDrawerOpen,
+    })),
+  setAIProviderModalOpen: (open) => set({ aiProviderModalOpen: open }),
+  openAIAssistantWith: (opts) =>
+    set({
+      aiDrawerOpen: true,
+      historyDrawerOpen: false,
+      jobDrawerOpen: false,
+      aiPrefill: { nonce: Date.now(), ...opts },
+    }),
   openTransferModal: (opts = {}) =>
     set({
       transferModal: {
