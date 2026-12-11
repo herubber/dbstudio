@@ -1,40 +1,52 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeftRight,
   Check,
   CheckCircle2,
   Code2,
   Database,
+  Download,
   Eye,
   FileCode2,
+  FolderDown,
+  FolderUp,
   GitCompareArrows,
   Layers,
   Loader2,
   Play,
   RefreshCw,
+  Save,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Table2,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
 import { useCatalogBrowse } from '@/shared/api/useCatalogBrowse';
 import {
   extractApiError,
+  type ColumnTransformRule,
+  type CompareOptions,
   type DataCompareReport,
   type DataRowDiff,
   type DataTableDiff,
   type SchemaCompareReport,
   type SchemaDiffItem,
+  type SyncProfileRecord,
+  type TableSyncRule,
 } from '@/shared/api/types';
 import { ComboInput } from '@/shared/ui/ComboInput';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import { useJobStore } from '@/features/jobs/jobStore';
-import { formatCellText } from '@/features/result-grid/cellFormat';
+import { downloadTextFile, formatCellText } from '@/features/result-grid/cellFormat';
+import { SyncConfigDrawer } from './SyncConfigDrawer';
 
 interface Props {
   tab: WorkbenchTab;
@@ -50,8 +62,10 @@ type DataRowFilter = 'all' | 'insert' | 'update' | 'delete';
  * 2) 数据流式主键比对（单/多表有序归并 → 单元格级红绿变更高亮 → 预览 DML 或后台异步流式同步）
  */
 export function CompareWorkspace({ tab }: Props) {
+  const queryClient = useQueryClient();
   const bumpCatalogRefresh = useWorkbenchStore((s) => s.bumpCatalogRefresh);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const profileFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mode, setMode] = useState<CompareMode>(tab.compareMode ?? 'schema');
   const [srcConnId, setSrcConnId] = useState(tab.connId || '');
@@ -63,6 +77,24 @@ export function CompareWorkspace({ tab }: Props) {
   const [dstSchema, setDstSchema] = useState('');
 
   const [tablesFilter, setTablesFilter] = useState(tab.tableName || '');
+
+  // 生产增量迁移与并行割接高级配置状态（含可保存复用的 Sync Profile）
+  const [activeProfileId, setActiveProfileId] = useState('');
+  const [profileName, setProfileName] = useState('');
+  const [configOpen, setConfigOpen] = useState(false);
+  const [compareOpts, setCompareOpts] = useState<CompareOptions>({
+    temporal_semantic_equal: true,
+    temporal_precision: 'microsecond',
+    treat_empty_as_null: false,
+    normalize_line_endings: false,
+    trim_trailing_spaces: false,
+    apply_transforms_before_compare: true,
+  });
+  const [tableRules, setTableRules] = useState<TableSyncRule[]>([]);
+  const [transforms, setTransforms] = useState<ColumnTransformRule[]>([]);
+  const [backupBeforeSync, setBackupBeforeSync] = useState(false);
+  const [disableFKChecks, setDisableFKChecks] = useState(false);
+  const [postSQL, setPostSQL] = useState('');
 
   // 结构比对选项与结果
   const [includeViews, setIncludeViews] = useState(true);
@@ -105,6 +137,141 @@ export function CompareWorkspace({ tab }: Props) {
     },
     staleTime: 60_000,
   });
+
+  const profilesQuery = useQuery({
+    queryKey: ['sync-profiles'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/compare/profiles');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.profiles;
+    },
+  });
+
+  const syncProfiles = profilesQuery.data ?? [];
+
+  const serializeCurrentProfile = () => ({
+    source: { conn_id: srcConnId, database: srcDb, schema: srcSchema },
+    target: { conn_id: dstConnId, database: dstDb, schema: dstSchema },
+    tables_filter: tablesFilter,
+    options: compareOpts,
+    table_rules: tableRules,
+    transforms,
+    include_insert: syncInsert,
+    include_update: syncUpdate,
+    include_delete: syncDelete,
+    backup_before_sync: backupBeforeSync,
+    disable_fk_checks: disableFKChecks,
+    post_sql: postSQL,
+  });
+
+  const applyProfilePayload = (payload: Record<string, any>) => {
+    if (payload.source?.conn_id) setSrcConnId(payload.source.conn_id);
+    if (typeof payload.source?.database === 'string') setSrcDb(payload.source.database);
+    if (typeof payload.source?.schema === 'string') setSrcSchema(payload.source.schema);
+    if (payload.target?.conn_id) setDstConnId(payload.target.conn_id);
+    if (typeof payload.target?.database === 'string') setDstDb(payload.target.database);
+    if (typeof payload.target?.schema === 'string') setDstSchema(payload.target.schema);
+    if (typeof payload.tables_filter === 'string') setTablesFilter(payload.tables_filter);
+    if (payload.options && typeof payload.options === 'object') {
+      setCompareOpts({
+        temporal_semantic_equal: true,
+        temporal_precision: 'microsecond',
+        ...payload.options,
+      });
+    }
+    if (Array.isArray(payload.table_rules)) setTableRules(payload.table_rules);
+    if (Array.isArray(payload.transforms)) setTransforms(payload.transforms);
+    if (typeof payload.include_insert === 'boolean') setSyncInsert(payload.include_insert);
+    if (typeof payload.include_update === 'boolean') setSyncUpdate(payload.include_update);
+    if (typeof payload.include_delete === 'boolean') setSyncDelete(payload.include_delete);
+    if (typeof payload.backup_before_sync === 'boolean') setBackupBeforeSync(payload.backup_before_sync);
+    if (typeof payload.disable_fk_checks === 'boolean') setDisableFKChecks(payload.disable_fk_checks);
+    if (typeof payload.post_sql === 'string') setPostSQL(payload.post_sql);
+  };
+
+  const handleLoadProfile = (id: string) => {
+    setActiveProfileId(id);
+    const found = syncProfiles.find((p: SyncProfileRecord) => p.id === id);
+    if (!found) return;
+    setProfileName(found.name);
+    try {
+      const parsed = JSON.parse(found.config_json || '{}');
+      applyProfilePayload(parsed);
+      toast.success(`已加载迁移方案「${found.name}」`);
+    } catch {
+      toast.error('解析方案 JSON 失败');
+    }
+  };
+
+  const handleSaveProfile = async (asNew = false) => {
+    const name = (profileName.trim() || window.prompt('请输入增量迁移方案名称（如：东城OA割接方案）', profileName || '增量迁移方案') || '').trim();
+    if (!name) return;
+    const { data, error } = await apiClient.POST('/api/v1/compare/profiles', {
+      body: {
+        id: asNew ? '' : activeProfileId,
+        name,
+        description: `${srcDb || 'source'} → ${dstDb || 'target'} (${tableRules.length} 表策略 / ${transforms.length} 列变换)`,
+        config_json: JSON.stringify(serializeCurrentProfile()),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      },
+    });
+    if (error || !data) {
+      toast.error('保存迁移方案失败', extractApiError(error));
+      return;
+    }
+    setActiveProfileId(data.id);
+    setProfileName(data.name);
+    void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
+    toast.success(`已保存迁移方案「${data.name}」`);
+  };
+
+  const handleDeleteProfile = async () => {
+    if (!activeProfileId) return;
+    const found = syncProfiles.find((p) => p.id === activeProfileId);
+    const ok = await confirmAction({
+      title: '删除增量迁移方案',
+      message: `确认删除方案「${found?.name || activeProfileId}」？`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    const { error } = await apiClient.DELETE('/api/v1/compare/profiles/{id}', {
+      params: { path: { id: activeProfileId } },
+    });
+    if (error) {
+      toast.error('删除方案失败', extractApiError(error));
+      return;
+    }
+    setActiveProfileId('');
+    setProfileName('');
+    void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
+    toast.success('已删除迁移方案');
+  };
+
+  const handleExportProfileJSON = () => {
+    const fname = `${(profileName.trim() || 'sync_profile').replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.json`;
+    downloadTextFile(
+      fname,
+      JSON.stringify({ name: profileName.trim() || '增量迁移方案', ...serializeCurrentProfile() }, null, 2),
+      'application/json;charset=utf-8',
+    );
+    toast.success(`已导出方案 JSON：${fname}`);
+  };
+
+  const handleImportProfileJSON = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const parsed = JSON.parse(txt);
+      if (typeof parsed.name === 'string') setProfileName(parsed.name);
+      applyProfilePayload(parsed);
+      setActiveProfileId('');
+      toast.success(`已导入迁移方案 JSON：${file.name}（可点击「保存」持久化）`);
+    } catch (e) {
+      toast.error('导入 JSON 方案失败', extractApiError(e));
+    }
+  };
 
   const conns = connsQuery.data ?? [];
 
@@ -307,6 +474,9 @@ export function CompareWorkspace({ tab }: Props) {
           target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
           tables: parsedTables.length > 0 ? parsedTables : undefined,
           max_diff_rows: maxDiffRows,
+          options: compareOpts,
+          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          transforms: transforms.length > 0 ? transforms : undefined,
         },
       });
       if (error || !data) {
@@ -325,7 +495,7 @@ export function CompareWorkspace({ tab }: Props) {
         data.tables.find((t) => !t.skipped_reason && t.diffs.length > 0) ?? data.tables[0] ?? null;
       setActiveDataTable(firstActive?.table ?? null);
       toast.success(
-        `数据比对完成（耗时 ${data.duration_ms}ms）：+${data.total_insert} 新增 · ~${data.total_update} 变更 · -${data.total_delete} 多余`,
+        `数据比对完成（耗时 ${data.duration_ms}ms）：+${data.total_insert} 新增 · ~${data.total_update} 变更 · ${data.total_delete} 目标独有`,
       );
     } finally {
       setDataBusy(false);
@@ -348,13 +518,44 @@ export function CompareWorkspace({ tab }: Props) {
     [selectedDataTables],
   );
 
+  const handleExportDiffReview = async (format: 'xlsx' | 'csv') => {
+    if (!srcConnId || !dstConnId) {
+      toast.warning('请先选择源连接与目标连接');
+      return;
+    }
+    setDataSyncBusy(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/compare/data/export-diff', {
+        body: {
+          source: { conn_id: srcConnId, database: srcDb || undefined, schema: srcSchema || undefined },
+          target: { conn_id: dstConnId, database: dstDb || undefined, schema: dstSchema || undefined },
+          tables: checkedDataTableNames.length > 0 ? checkedDataTableNames : parsedTables.length > 0 ? parsedTables : undefined,
+          options: compareOpts,
+          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          transforms: transforms.length > 0 ? transforms : undefined,
+          format,
+        },
+      });
+      if (error || !data) {
+        toast.error('导出差异复核表失败', extractApiError(error));
+        return;
+      }
+      useJobStore.getState().upsertJob(data);
+      setJobDrawerOpen(true);
+      toast.info(`已提交全量差异复核表 (${format.toUpperCase()}) 后台导出任务`);
+    } finally {
+      setDataSyncBusy(false);
+    }
+  };
+
   const handlePreviewDataDML = async () => {
     if (checkedDataTableNames.length === 0) {
       toast.warning('请先在左侧勾选至少一张要同步的表');
       return;
     }
-    if (!syncInsert && !syncUpdate && !syncDelete) {
-      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）');
+    const hasTableRuleAction = tableRules.some((r) => r.sync_mode && r.sync_mode !== 'skip');
+    if (!syncInsert && !syncUpdate && !syncDelete && !hasTableRuleAction) {
+      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）或配置逐表策略');
       return;
     }
     setDataSyncBusy(true);
@@ -368,6 +569,9 @@ export function CompareWorkspace({ tab }: Props) {
           include_update: syncUpdate,
           include_delete: syncDelete,
           max_preview_sql: 1500,
+          options: compareOpts,
+          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          transforms: transforms.length > 0 ? transforms : undefined,
         },
       });
       if (error || !data) {
@@ -397,21 +601,28 @@ export function CompareWorkspace({ tab }: Props) {
       toast.warning('请先在左侧勾选至少一张要同步的表');
       return;
     }
-    if (!syncInsert && !syncUpdate && !syncDelete) {
-      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）');
+    const hasTableRuleAction = tableRules.some((r) => r.sync_mode && r.sync_mode !== 'skip');
+    if (!syncInsert && !syncUpdate && !syncDelete && !hasTableRuleAction) {
+      toast.warning('请至少勾选一种同步动作（新增 / 变更 / 删除）或配置逐表策略');
       return;
     }
+    const hasFullSyncRule = tableRules.some(
+      (r) => r.sync_mode === 'full_sync' && checkedDataTableNames.some((t) => t.toLowerCase() === r.table.toLowerCase()),
+    );
+    const hasDangerDelete = syncDelete || hasFullSyncRule;
     const ok = await confirmAction({
-      title: syncDelete ? '高危数据同步确认（包含 DELETE）' : '确认启动后台流式数据同步',
-      message: `即将按外键拓扑顺序将源库数据同步至目标库（共 ${checkedDataTableNames.length} 张表）：\n动作：${[
+      title: hasDangerDelete ? '高危数据同步确认（包含 DELETE 删除目标独有行）' : '确认启动后台流式增量同步',
+      message: `即将按外键拓扑顺序将源库数据增量同步至目标库（共 ${checkedDataTableNames.length} 张表）：\n• 全局动作：${[
         syncInsert && 'INSERT 新增',
         syncUpdate && 'UPDATE 变更',
-        syncDelete && 'DELETE 删除目标多余行',
+        syncDelete ? 'DELETE 删除目标多余行' : '目标独有行默认保留不删除',
       ]
         .filter(Boolean)
-        .join(' + ')}`,
+        .join(' + ')}\n• 逐表覆盖：${tableRules.length} 张 · 列变换：${transforms.length} 条${
+        backupBeforeSync ? '\n• 保护措施：同步前自动 .dbbak 备份目标涉及表' : ''
+      }${postSQL.trim() ? '\n• 后置钩子：同步结束后执行自定义后置 SQL' : ''}`,
       confirmText: '启动后台同步任务',
-      danger: syncDelete,
+      danger: hasDangerDelete,
     });
     if (!ok) return;
 
@@ -425,6 +636,12 @@ export function CompareWorkspace({ tab }: Props) {
           include_insert: syncInsert,
           include_update: syncUpdate,
           include_delete: syncDelete,
+          options: compareOpts,
+          table_rules: tableRules.length > 0 ? tableRules : undefined,
+          transforms: transforms.length > 0 ? transforms : undefined,
+          backup_before_sync: backupBeforeSync,
+          disable_fk_checks: disableFKChecks,
+          post_sql: postSQL.trim() || undefined,
         },
       });
       if (error || !data) {
@@ -643,6 +860,142 @@ export function CompareWorkspace({ tab }: Props) {
             />
           </div>
         </div>
+
+        {/* 生产增量迁移与并行割接工具条（数据比对模式专属） */}
+        {mode === 'data' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/70 text-[11px]">
+            {/* 左侧：可复用增量迁移方案预设 */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[var(--text-muted)]">迁移方案:</span>
+              <select
+                aria-label="选择已保存增量迁移方案"
+                value={activeProfileId}
+                onChange={(e) => handleLoadProfile(e.target.value)}
+                className="max-w-[170px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+              >
+                <option value="">-- 未选方案 --</option>
+                {syncProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleSaveProfile(false)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="保存或更新当前增量迁移方案到加密配置库"
+              >
+                <Save className="w-3 h-3 text-[var(--accent-primary)]" /> 保存
+              </button>
+              <button
+                type="button"
+                onClick={handleExportProfileJSON}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="导出当前迁移方案为 JSON 文件"
+              >
+                <FolderDown className="w-3 h-3" /> 导出
+              </button>
+              <button
+                type="button"
+                onClick={() => profileFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="从 JSON 文件导入增量迁移方案"
+              >
+                <FolderUp className="w-3 h-3" /> 导入
+              </button>
+              <input
+                ref={profileFileInputRef}
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImportProfileJSON(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
+              {activeProfileId && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteProfile()}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                  title="删除当前方案"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* 右侧：异构语义宽松比对开关 + 逐表策略抽屉入口 */}
+            <div className="flex flex-wrap items-center gap-2.5 text-[var(--text-secondary)]">
+              <label className="inline-flex items-center gap-1 cursor-pointer" title="将 MSSQL datetimeoffset(7)+08:00 与 PG/Kingbase timestamptz(6) UTC 解析为同一时间瞬间">
+                <input
+                  type="checkbox"
+                  checked={compareOpts.temporal_semantic_equal !== false}
+                  onChange={(e) =>
+                    setCompareOpts((prev) => ({ ...prev, temporal_semantic_equal: e.target.checked }))
+                  }
+                />
+                <span>时间语义等价</span>
+              </label>
+              {compareOpts.temporal_semantic_equal !== false && (
+                <select
+                  aria-label="时间比对精度"
+                  value={compareOpts.temporal_precision || 'microsecond'}
+                  onChange={(e) =>
+                    setCompareOpts((prev) => ({
+                      ...prev,
+                      temporal_precision: e.target.value as CompareOptions['temporal_precision'],
+                    }))
+                  }
+                  className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
+                >
+                  <option value="microsecond">微秒(6位)</option>
+                  <option value="millisecond">毫秒(3位)</option>
+                  <option value="second">秒级</option>
+                  <option value="exact">纳秒精确</option>
+                </select>
+              )}
+              <label className="inline-flex items-center gap-1 cursor-pointer" title="Kingbase Oracle 模式 / Oracle / DM8 空串与 NULL 视为相同">
+                <input
+                  type="checkbox"
+                  checked={Boolean(compareOpts.treat_empty_as_null)}
+                  onChange={(e) =>
+                    setCompareOpts((prev) => ({ ...prev, treat_empty_as_null: e.target.checked }))
+                  }
+                />
+                <span>空串=NULL</span>
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer" title="忽略 Windows CRLF 与 Linux LF 换行符差异">
+                <input
+                  type="checkbox"
+                  checked={Boolean(compareOpts.normalize_line_endings)}
+                  onChange={(e) =>
+                    setCompareOpts((prev) => ({ ...prev, normalize_line_endings: e.target.checked }))
+                  }
+                />
+                <span>忽略换行符</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setConfigOpen(true)}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border cursor-pointer ${
+                  tableRules.length > 0 || transforms.length > 0 || backupBeforeSync || postSQL.trim()
+                    ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)] font-medium'
+                    : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                逐表策略 / 列变换 / 割接保护
+                {(tableRules.length > 0 || transforms.length > 0 || backupBeforeSync) && (
+                  <span className="text-[10px] font-mono-code">
+                    ({tableRules.length}表·{transforms.length}变换{backupBeforeSync ? '·备份' : ''})
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ================== 模式一：结构两步制比对主体 ================== */}
@@ -910,7 +1263,9 @@ export function CompareWorkspace({ tab }: Props) {
                   </span>
                   <span className="text-emerald-400 font-mono-code">+{dataReport.total_insert} 新增</span>
                   <span className="text-amber-400 font-mono-code">~{dataReport.total_update} 变更</span>
-                  <span className="text-red-400 font-mono-code">-{dataReport.total_delete} 多余</span>
+                  <span className="text-sky-400 font-mono-code">
+                    {dataReport.total_delete} 目标独有({syncDelete ? '将删除' : '默认保留'})
+                  </span>
                   <span className="text-[var(--text-muted)]">· {dataReport.duration_ms}ms</span>
                 </div>
 
@@ -920,7 +1275,7 @@ export function CompareWorkspace({ tab }: Props) {
                       ['all', '全部差异'],
                       ['insert', '仅新增'],
                       ['update', '仅变更'],
-                      ['delete', '仅目标多余'],
+                      ['delete', '仅目标独有(默认保留)'],
                     ] as const
                   ).map(([id, label]) => (
                     <button
@@ -972,9 +1327,16 @@ export function CompareWorkspace({ tab }: Props) {
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center justify-between gap-1">
                               <span className="font-mono-code font-medium truncate">{tb.table}</span>
-                              {!skipped && !hasDiff && (
-                                <span className="text-[10px] text-[var(--accent-success)]">一致</span>
-                              )}
+                              <div className="flex items-center gap-1 shrink-0">
+                                {tb.sync_mode && (
+                                  <span className="px-1 rounded text-[9px] bg-[var(--bg-elevated)] text-[var(--accent-primary)] border border-[var(--border-subtle)]">
+                                    {tb.sync_mode}
+                                  </span>
+                                )}
+                                {!skipped && !hasDiff && (
+                                  <span className="text-[10px] text-[var(--accent-success)]">一致</span>
+                                )}
+                              </div>
                             </div>
                             {skipped ? (
                               <div className="text-[10px] text-[var(--accent-warning)]">{tb.skipped_reason}</div>
@@ -982,7 +1344,9 @@ export function CompareWorkspace({ tab }: Props) {
                               <div className="flex items-center gap-2 font-mono-code text-[10px]">
                                 <span className="text-emerald-400">+{tb.insert_count}</span>
                                 <span className="text-amber-400">~{tb.update_count}</span>
-                                <span className="text-red-400">-{tb.delete_count}</span>
+                                <span className="text-sky-400" title="仅目标库存在的并行期新数据（默认保留不删除）">
+                                  保留{tb.delete_count}
+                                </span>
                                 <span className="text-[var(--text-muted)]">={tb.identical_rows}</span>
                               </div>
                             )}
@@ -1057,11 +1421,19 @@ export function CompareWorkspace({ tab }: Props) {
                                       row.kind === 'insert'
                                         ? 'bg-emerald-500/20 text-emerald-400'
                                         : row.kind === 'delete'
-                                          ? 'bg-red-500/20 text-red-400'
+                                          ? syncDelete
+                                            ? 'bg-red-500/20 text-red-400'
+                                            : 'bg-sky-500/20 text-sky-400'
                                           : 'bg-amber-500/20 text-amber-400'
                                     }`}
                                   >
-                                    {row.kind === 'insert' ? '+新增' : row.kind === 'delete' ? '-多余' : '~变更'}
+                                    {row.kind === 'insert'
+                                      ? '+新增'
+                                      : row.kind === 'delete'
+                                        ? syncDelete
+                                          ? '-待删'
+                                          : '目标保留'
+                                        : '~变更'}
                                   </span>
                                 </td>
                                 {currentDataTable.common_columns.map((col, cIdx) => {
@@ -1133,13 +1505,32 @@ export function CompareWorkspace({ tab }: Props) {
                     <input type="checkbox" checked={syncUpdate} onChange={(e) => setSyncUpdate(e.target.checked)} />
                     同步变更 (UPDATE)
                   </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-red-400">
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-red-400" title="默认不勾选以保护目标库并行期新增数据">
                     <input type="checkbox" checked={syncDelete} onChange={(e) => setSyncDelete(e.target.checked)} />
-                    删除目标多余行 (DELETE)
+                    删除目标独有行 (高危)
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={backupBeforeSync}
+                      onChange={(e) => setBackupBeforeSync(e.target.checked)}
+                    />
+                    <Archive className="w-3 h-3 text-[var(--accent-primary)]" />
+                    同步前自动备份 (.dbbak)
                   </label>
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={dataSyncBusy}
+                    onClick={() => void handleExportDiffReview('xlsx')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
+                    title="导出全量差异与冲突明细 Excel 复核表供割接前人工审查"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    导出差异复核 (XLSX)
+                  </button>
                   <button
                     type="button"
                     disabled={checkedDataTableNames.length === 0 || dataSyncBusy}
@@ -1166,6 +1557,24 @@ export function CompareWorkspace({ tab }: Props) {
           )}
         </div>
       )}
+
+      <SyncConfigDrawer
+        open={configOpen}
+        onOpenChange={setConfigOpen}
+        availableTables={srcBrowse.tables.filter((t) => t.kind === 'table').map((t) => t.name)}
+        options={compareOpts}
+        onOptionsChange={setCompareOpts}
+        tableRules={tableRules}
+        onTableRulesChange={setTableRules}
+        transforms={transforms}
+        onTransformsChange={setTransforms}
+        backupBeforeSync={backupBeforeSync}
+        onBackupBeforeSyncChange={setBackupBeforeSync}
+        disableFKChecks={disableFKChecks}
+        onDisableFKChecksChange={setDisableFKChecks}
+        postSQL={postSQL}
+        onPostSQLChange={setPostSQL}
+      />
     </div>
   );
 }

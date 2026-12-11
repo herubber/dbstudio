@@ -8,6 +8,7 @@ import (
 
 	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
+	"dbstudio/internal/storage"
 )
 
 type CompareCapabilitiesResponse struct {
@@ -44,6 +45,34 @@ type DataSyncHTTPRequest struct {
 
 type DataSyncPreviewHTTPResponse struct {
 	Body compare.DataSyncPreviewResult
+}
+
+type DataDiffExportHTTPRequest struct {
+	Body compare.DataDiffExportRequest
+}
+
+type SyncProfileListResponse struct {
+	Body struct {
+		Profiles []storage.SyncProfileRecord `json:"profiles" nullable:"false"`
+	}
+}
+
+type SyncProfileSaveHTTPRequest struct {
+	Body storage.SyncProfileRecord
+}
+
+type SyncProfileHTTPResponse struct {
+	Body storage.SyncProfileRecord
+}
+
+type SyncProfileIDPath struct {
+	ID string `path:"id" doc:"增量迁移方案 ID"`
+}
+
+type SyncProfileDeleteResponse struct {
+	Body struct {
+		Deleted bool `json:"deleted"`
+	}
 }
 
 func (s *Server) registerCompareRoutes() {
@@ -143,5 +172,77 @@ func (s *Server) registerCompareRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-data-export-diff",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/data/export-diff",
+		Summary:     "将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *DataDiffExportHTTPRequest) (*JobRecordResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		rec, err := s.compare.StartDataDiffExportJob(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "list-sync-profiles",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/compare/profiles",
+		Summary:     "列出已保存的生产增量迁移与割接方案预设",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, _ *struct{}) (*SyncProfileListResponse, error) {
+		resp := &SyncProfileListResponse{}
+		if s.store == nil {
+			resp.Body.Profiles = []storage.SyncProfileRecord{}
+			return resp, nil
+		}
+		list, err := s.store.ListSyncProfiles(ctx)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp.Body.Profiles = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "save-sync-profile",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/profiles",
+		Summary:     "新建或更新生产增量迁移与割接方案预设",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *SyncProfileSaveHTTPRequest) (*SyncProfileHTTPResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		saved, err := s.store.SaveSyncProfile(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &SyncProfileHTTPResponse{Body: saved}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "delete-sync-profile",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/compare/profiles/{id}",
+		Summary:     "删除指定增量迁移方案预设",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *SyncProfileIDPath) (*SyncProfileDeleteResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		if err := s.store.DeleteSyncProfile(ctx, input.ID); err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &SyncProfileDeleteResponse{}
+		resp.Body.Deleted = true
+		return resp, nil
 	})
 }

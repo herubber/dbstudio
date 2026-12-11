@@ -111,6 +111,7 @@ type Service struct {
 	sessions *session.Manager
 	catalog  *catalog.Service
 	jobs     *job.Manager
+	pipeline *pipeline.Service
 	sqlglot  *SQLGlotPlugin
 }
 
@@ -122,6 +123,11 @@ func NewService(sessions *session.Manager, cat *catalog.Service, jobs *job.Manag
 		jobs:     jobs,
 		sqlglot:  NewSQLGlotPlugin(),
 	}
+}
+
+// SetPipeline 注入数据搬运引擎，用于同步前自动执行 .dbbak 目标表逻辑备份
+func (s *Service) SetPipeline(p *pipeline.Service) {
+	s.pipeline = p
 }
 
 // Capabilities 返回比对工作室可选增强插件状态

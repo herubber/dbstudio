@@ -209,6 +209,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/data/export-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核 */
+        post: operations["compare-data-export-diff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/data/preview-sql": {
         parameters: {
             query?: never;
@@ -221,6 +238,41 @@ export interface paths {
         /** 预览勾选数据差异的目标方言同步 DML 脚本 */
         post: operations["compare-data-preview-sql"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出已保存的生产增量迁移与割接方案预设 */
+        get: operations["list-sync-profiles"];
+        put?: never;
+        /** 新建或更新生产增量迁移与割接方案预设 */
+        post: operations["save-sync-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定增量迁移方案预设 */
+        delete: operations["delete-sync-profile"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1424,6 +1476,25 @@ export interface components {
             sql: string;
             suffix_sql?: string;
         };
+        AuditSummary: {
+            backup_artifact?: string;
+            /** Format: int64 */
+            duration_ms: number;
+            post_sql: components["schemas"]["PostSQLAudit"][];
+            source_dialect?: string;
+            tables: components["schemas"]["TableSyncAudit"][];
+            target_dialect?: string;
+            /** Format: int64 */
+            total_deleted: number;
+            /** Format: int64 */
+            total_failed: number;
+            /** Format: int64 */
+            total_inserted: number;
+            /** Format: int64 */
+            total_retained: number;
+            /** Format: int64 */
+            total_updated: number;
+        };
         AutocommitRequestBody: {
             /** @description 是否开启自动提交 */
             enabled: boolean;
@@ -1464,6 +1535,9 @@ export interface components {
             schema?: string;
         };
         BatchImportItem: {
+            conflict_keys?: string[] | null;
+            /** @enum {string} */
+            conflict_mode?: "insert" | "skip" | "upsert" | "";
             /** @enum {string} */
             filter_logic?: "and" | "or" | "";
             filters?: components["schemas"]["ImportRowFilter"][] | null;
@@ -1476,16 +1550,21 @@ export interface components {
             /** Format: int64 */
             start_row?: number;
             table: string;
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
             upload_id: string;
         };
         BatchImportRequest: {
             auto_order_fk?: boolean;
+            /** @enum {string} */
+            conflict_mode?: "insert" | "skip" | "upsert" | "";
             conn_id: string;
             database?: string;
             disable_fk_checks?: boolean;
             items: components["schemas"]["BatchImportItem"][] | null;
+            post_sql?: string;
             schema?: string;
             skip_errors?: boolean;
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
             truncate_first?: boolean;
         };
         BrowseRequest: {
@@ -1632,6 +1711,30 @@ export interface components {
             /** Format: int64 */
             scale?: number;
         };
+        ColumnTransformRule: {
+            /** @description 列名；* 表示匹配该表全部文本列 */
+            column: string;
+            /** @description 匹配子串或正则表达式（replace / regex_replace 使用） */
+            from?: string;
+            /**
+             * @description 变换动作
+             * @enum {string}
+             */
+            op: "replace" | "regex_replace" | "trim" | "empty_to_null" | "prefix" | "suffix";
+            /** @description 目标表名；留空或 * 表示匹配全部表 */
+            table?: string;
+            /** @description 替换文本或前缀/后缀内容 */
+            to?: string;
+        };
+        CompareOptions: {
+            apply_transforms_before_compare?: boolean;
+            normalize_line_endings?: boolean;
+            /** @enum {string} */
+            temporal_precision?: "microsecond" | "millisecond" | "second" | "exact" | "";
+            temporal_semantic_equal?: boolean;
+            treat_empty_as_null?: boolean;
+            trim_trailing_spaces?: boolean;
+        };
         CompletionItem: {
             detail?: string;
             doc?: string;
@@ -1765,9 +1868,22 @@ export interface components {
         DataCompareRequest: {
             /** Format: int64 */
             max_diff_rows?: number;
+            options?: components["schemas"]["CompareOptions"];
             source: components["schemas"]["EndpointRef"];
+            table_rules?: components["schemas"]["TableSyncRule"][] | null;
             tables?: string[] | null;
             target: components["schemas"]["EndpointRef"];
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
+        };
+        DataDiffExportRequest: {
+            /** @enum {string} */
+            format: "csv" | "xlsx";
+            options?: components["schemas"]["CompareOptions"];
+            source: components["schemas"]["EndpointRef"];
+            table_rules?: components["schemas"]["TableSyncRule"][] | null;
+            tables?: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
         };
         DataRowDiff: {
             changed_columns: string[];
@@ -1786,30 +1902,42 @@ export interface components {
             warnings: string[];
         };
         DataSyncRequest: {
+            backup_before_sync?: boolean;
+            disable_fk_checks?: boolean;
             include_delete: boolean;
             include_insert: boolean;
             include_update: boolean;
             /** Format: int64 */
             max_preview_sql?: number;
+            options?: components["schemas"]["CompareOptions"];
+            post_sql?: string;
             skip_errors?: boolean;
             source: components["schemas"]["EndpointRef"];
+            table_rules?: components["schemas"]["TableSyncRule"][] | null;
             tables: string[] | null;
             target: components["schemas"]["EndpointRef"];
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
         };
         DataTableDiff: {
+            /** Format: int64 */
+            applied_transforms: number;
             common_columns: string[];
             /** Format: int64 */
             delete_count: number;
             diffs: components["schemas"]["DataRowDiff"][];
             /** Format: int64 */
             identical_rows: number;
+            ignored_columns: string[];
             /** Format: int64 */
             insert_count: number;
             primary_key: string[];
             skipped_reason?: string;
             /** Format: int64 */
             source_rows: number;
+            sync_mode?: string;
             table: string;
+            /** Format: int64 */
+            target_only_retained: number;
             /** Format: int64 */
             target_rows: number;
             truncated: boolean;
@@ -2085,6 +2213,9 @@ export interface components {
             warnings: string[];
         };
         ImportRequest: {
+            conflict_keys?: string[] | null;
+            /** @enum {string} */
+            conflict_mode?: "insert" | "skip" | "upsert" | "";
             conn_id: string;
             database?: string;
             disable_fk_checks?: boolean;
@@ -2096,12 +2227,14 @@ export interface components {
             mappings: components["schemas"]["ColumnMapping"][] | null;
             /** Format: int64 */
             max_rows?: number;
+            post_sql?: string;
             schema?: string;
             sheet?: string;
             skip_errors?: boolean;
             /** Format: int64 */
             start_row?: number;
             table: string;
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
             truncate_first?: boolean;
             upload_id: string;
         };
@@ -2272,6 +2405,13 @@ export interface components {
             /** Format: double */
             time_pct: number;
         };
+        PostSQLAudit: {
+            /** Format: int64 */
+            duration_ms: number;
+            error?: string;
+            sql: string;
+            status: string;
+        };
         ProviderTestResult: {
             error?: string;
             /** Format: int64 */
@@ -2298,6 +2438,7 @@ export interface components {
             artifact_name?: string;
             /** Format: int64 */
             artifact_size?: number;
+            audit_summary?: components["schemas"]["AuditSummary"];
             /** Format: int64 */
             created_at_ms: number;
             current_stage?: string;
@@ -2612,6 +2753,22 @@ export interface components {
             /** Format: int64 */
             start_line: number;
         };
+        SyncProfileDeleteResponseBody: {
+            deleted: boolean;
+        };
+        SyncProfileListResponseBody: {
+            profiles: components["schemas"]["SyncProfileRecord"][];
+        };
+        SyncProfileRecord: {
+            config_json: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            description?: string;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
         SystemInfoResponseBody: {
             /** @description 服务端配置的反代虚拟前缀（空表示根路径） */
             base_path: string;
@@ -2678,6 +2835,34 @@ export interface components {
             name: string;
             schema?: string;
         };
+        TableSyncAudit: {
+            /** Format: int64 */
+            delete_count: number;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            failed_count: number;
+            /** Format: int64 */
+            insert_count: number;
+            message?: string;
+            /** Format: int64 */
+            skipped_count: number;
+            status: string;
+            sync_mode?: string;
+            table: string;
+            /** Format: int64 */
+            target_retained: number;
+            /** Format: int64 */
+            update_count: number;
+        };
+        TableSyncRule: {
+            ignore_columns?: string[] | null;
+            source_where?: string;
+            /** @enum {string} */
+            sync_mode?: "insert_only" | "upsert" | "full_sync" | "skip" | "";
+            table: string;
+            target_where?: string;
+        };
         TablesResponseBody: {
             tables: components["schemas"]["TableSummary"][];
         };
@@ -2728,9 +2913,13 @@ export interface components {
             tool_name: string;
         };
         TransferRequest: {
+            conflict_keys?: string[] | null;
+            /** @enum {string} */
+            conflict_mode?: "insert" | "skip" | "upsert" | "";
             consistent_snapshot?: boolean;
             drop_if_exists?: boolean;
             include_data: boolean;
+            post_sql?: string;
             skip_errors?: boolean;
             source_conn_id: string;
             source_database?: string;
@@ -2739,6 +2928,7 @@ export interface components {
             target_conn_id: string;
             target_database?: string;
             target_schema?: string;
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
         };
         TriggerDef: {
             event?: string;
@@ -3216,6 +3406,39 @@ export interface operations {
             };
         };
     };
+    "compare-data-export-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataDiffExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "compare-data-preview-sql": {
         parameters: {
             query?: never;
@@ -3236,6 +3459,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataSyncPreviewResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-sync-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncProfileListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "save-sync-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncProfileRecord"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncProfileRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-sync-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 增量迁移方案 ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncProfileDeleteResponseBody"];
                 };
             };
             /** @description Error */

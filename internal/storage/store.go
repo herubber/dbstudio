@@ -185,6 +185,15 @@ func (s *Store) migrate() error {
 			api_key_enc   TEXT NOT NULL DEFAULT '',
 			updated_at    INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS sync_profiles (
+			id          TEXT PRIMARY KEY,
+			name        TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			config_json TEXT NOT NULL,
+			created_at  INTEGER NOT NULL,
+			updated_at  INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sync_profiles_updated ON sync_profiles(updated_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

@@ -24,6 +24,7 @@ import {
   extractApiError,
   type BackupInspectResult,
   type ColumnMapping,
+  type ColumnTransformRule,
   type ImportOrderPlan,
   type ImportPreviewResult,
   type ImportRowFilter,
@@ -32,6 +33,7 @@ import {
 import { ComboInput, type ComboOption } from '@/shared/ui/ComboInput';
 import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker } from '@/shared/ui/TableMultiPicker';
+import { TransformRulesEditor } from '@/shared/ui/TransformRulesEditor';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useJobStore } from '@/features/jobs/jobStore';
@@ -134,6 +136,13 @@ export function DataTransferModal() {
   const [restoreSelectedTables, setRestoreSelectedTables] = useState<string[]>([]);
   const [dropIfExists, setDropIfExists] = useState(true);
 
+  // 冲突写入策略、列变换与后置 SQL（离线导入 / 批量导入 / 在线传输共用）
+  const [conflictMode, setConflictMode] = useState<'insert' | 'skip' | 'upsert'>('insert');
+  const [conflictKeysText, setConflictKeysText] = useState('');
+  const [pipelineTransforms, setPipelineTransforms] = useState<ColumnTransformRule[]>([]);
+  const [pipelinePostSQL, setPipelinePostSQL] = useState('');
+  const [showWriteAdvanced, setShowWriteAdvanced] = useState(false);
+
   // Tab 5: 跨库在线直传 / 复制选项
   const [transferAllTables, setTransferAllTables] = useState(true);
   const [transferSelectedTables, setTransferSelectedTables] = useState<string[]>([]);
@@ -222,6 +231,11 @@ export function DataTransferModal() {
 
     setTransferAllTables(!initTable);
     setTransferSelectedTables(initTable ? [initTable] : []);
+    setConflictMode('insert');
+    setConflictKeysText('');
+    setPipelineTransforms([]);
+    setPipelinePostSQL('');
+    setShowWriteAdvanced(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modal.open, modal.initialTab, modal.connId, modal.database, modal.schema, modal.table]);
 
@@ -657,6 +671,9 @@ export function DataTransferModal() {
               schema: dstSchema || undefined,
               auto_order_fk: autoOrderFK,
               disable_fk_checks: disableFKChecks,
+              conflict_mode: conflictMode,
+              transforms: pipelineTransforms.length > 0 ? pipelineTransforms : undefined,
+              post_sql: pipelinePostSQL.trim() || undefined,
               truncate_first: truncateFirst,
               skip_errors: skipErrors,
               items: activeItems.map((r) => ({
@@ -698,6 +715,11 @@ export function DataTransferModal() {
         const sRow = importStartRow.trim() ? Number(importStartRow) : 0;
         const mRows = importMaxRows.trim() ? Number(importMaxRows) : 0;
 
+        const parsedConflictKeys = conflictKeysText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
         const { data, error } = await apiClient.POST('/api/v1/pipeline/import', {
           body: {
             upload_id: importPreview.upload_id,
@@ -712,6 +734,10 @@ export function DataTransferModal() {
             max_rows: mRows > 0 ? Math.floor(mRows) : undefined,
             filter_logic: importFilters.length > 0 ? importFilterLogic : undefined,
             filters: importFilters.length > 0 ? importFilters.filter((f) => f.source_column.trim() !== '') : undefined,
+            conflict_mode: conflictMode,
+            conflict_keys: parsedConflictKeys.length > 0 ? parsedConflictKeys : undefined,
+            transforms: pipelineTransforms.length > 0 ? pipelineTransforms : undefined,
+            post_sql: pipelinePostSQL.trim() || undefined,
             truncate_first: truncateFirst,
             skip_errors: skipErrors,
             disable_fk_checks: disableFKChecks,
@@ -823,6 +849,11 @@ export function DataTransferModal() {
           return;
         }
 
+        const parsedConflictKeys = conflictKeysText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
         const { data, error } = await apiClient.POST('/api/v1/pipeline/transfer', {
           body: {
             source_conn_id: srcConnId,
@@ -834,6 +865,10 @@ export function DataTransferModal() {
             target_schema: dstSchema || undefined,
             include_data: includeData,
             drop_if_exists: dropIfExists,
+            conflict_mode: conflictMode,
+            conflict_keys: parsedConflictKeys.length > 0 ? parsedConflictKeys : undefined,
+            transforms: pipelineTransforms.length > 0 ? pipelineTransforms : undefined,
+            post_sql: pipelinePostSQL.trim() || undefined,
             consistent_snapshot: consistentSnapshot,
             skip_errors: skipErrors,
           },
@@ -1410,6 +1445,64 @@ export function DataTransferModal() {
               </div>
             )}
 
+            {/* 冲突写入策略（原生 UPSERT / 冲突跳过）+ 列值变换与后置 SQL 折叠区 */}
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+              <div className="grid grid-cols-12 gap-2.5 items-center">
+                <label className="col-span-5 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">主键/唯一键冲突策略</span>
+                  <select
+                    value={conflictMode}
+                    onChange={(e) => setConflictMode(e.target.value as 'insert' | 'skip' | 'upsert')}
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                  >
+                    <option value="insert">普通插入 (INSERT · 冲突报错)</option>
+                    <option value="skip">冲突跳过 (ON CONFLICT DO NOTHING / IGNORE)</option>
+                    <option value="upsert">存在即更新 (原生 UPSERT / MERGE INTO)</option>
+                  </select>
+                </label>
+                <label className="col-span-4 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">冲突键列（留空自动探测主键）</span>
+                  <input
+                    disabled={conflictMode === 'insert'}
+                    value={conflictKeysText}
+                    onChange={(e) => setConflictKeysText(e.target.value)}
+                    placeholder="自动探测主键，或填 id, code"
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-xs disabled:opacity-45"
+                  />
+                </label>
+                <div className="col-span-3 flex justify-end pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowWriteAdvanced((v) => !v)}
+                    className="px-2.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--accent-primary)] cursor-pointer"
+                  >
+                    {showWriteAdvanced ? '收起变换/后置SQL' : `列变换(${pipelineTransforms.length}) / 后置SQL`}
+                  </button>
+                </div>
+              </div>
+
+              {showWriteAdvanced && (
+                <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                  <TransformRulesEditor
+                    rules={pipelineTransforms}
+                    onChange={setPipelineTransforms}
+                    defaultTable={importMode === 'single' && dstTable.trim() ? dstTable.trim() : '*'}
+                    compact
+                  />
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">导入完成后执行的后置 SQL（可选，支持多语句与 VACUUM）</span>
+                    <textarea
+                      rows={2}
+                      value={pipelinePostSQL}
+                      onChange={(e) => setPipelinePostSQL(e.target.value)}
+                      placeholder="例如：VACUUM ANALYZE;"
+                      className="w-full p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
             {/* 导入通用策略勾选 */}
             <div className="flex flex-wrap items-center gap-4 pt-1">
               {importMode === 'batch' && (
@@ -1505,6 +1598,57 @@ export function DataTransferModal() {
               allLabel="整库 / 当前模式全量备份"
               partialLabel="仅备份勾选表"
             />
+
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+              <div className="grid grid-cols-12 gap-2.5 items-center">
+                <label className="col-span-5 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">目标已存在记录冲突策略</span>
+                  <select
+                    value={conflictMode}
+                    onChange={(e) => setConflictMode(e.target.value as 'insert' | 'skip' | 'upsert')}
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                  >
+                    <option value="insert">普通插入 (INSERT)</option>
+                    <option value="skip">冲突跳过 (DO NOTHING / IGNORE)</option>
+                    <option value="upsert">存在即更新 (原生 UPSERT / MERGE INTO)</option>
+                  </select>
+                </label>
+                <label className="col-span-4 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">冲突键列（留空自动取主键）</span>
+                  <input
+                    disabled={conflictMode === 'insert'}
+                    value={conflictKeysText}
+                    onChange={(e) => setConflictKeysText(e.target.value)}
+                    placeholder="自动探测主键"
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-xs disabled:opacity-45"
+                  />
+                </label>
+                <div className="col-span-3 flex justify-end pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowWriteAdvanced((v) => !v)}
+                    className="px-2.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--accent-primary)] cursor-pointer"
+                  >
+                    {showWriteAdvanced ? '收起变换/后置SQL' : `列变换(${pipelineTransforms.length}) / 后置SQL`}
+                  </button>
+                </div>
+              </div>
+              {showWriteAdvanced && (
+                <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                  <TransformRulesEditor rules={pipelineTransforms} onChange={setPipelineTransforms} compact />
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">传输完成后执行的后置 SQL（可选）</span>
+                    <textarea
+                      rows={2}
+                      value={pipelinePostSQL}
+                      onChange={(e) => setPipelinePostSQL(e.target.value)}
+                      placeholder="例如：VACUUM ANALYZE;"
+                      className="w-full p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-4">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1753,6 +1897,57 @@ export function DataTransferModal() {
               partialLabel="仅传输勾选表（选单表可重命名复制）"
               maxHeightClass="max-h-36"
             />
+
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+              <div className="grid grid-cols-12 gap-2.5 items-center">
+                <label className="col-span-5 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">目标已存在记录冲突策略</span>
+                  <select
+                    value={conflictMode}
+                    onChange={(e) => setConflictMode(e.target.value as 'insert' | 'skip' | 'upsert')}
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                  >
+                    <option value="insert">普通插入 (INSERT)</option>
+                    <option value="skip">冲突跳过 (DO NOTHING / IGNORE)</option>
+                    <option value="upsert">存在即更新 (原生 UPSERT / MERGE INTO)</option>
+                  </select>
+                </label>
+                <label className="col-span-4 space-y-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">冲突键列（留空自动取主键）</span>
+                  <input
+                    disabled={conflictMode === 'insert'}
+                    value={conflictKeysText}
+                    onChange={(e) => setConflictKeysText(e.target.value)}
+                    placeholder="自动探测主键"
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-xs disabled:opacity-45"
+                  />
+                </label>
+                <div className="col-span-3 flex justify-end pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowWriteAdvanced((v) => !v)}
+                    className="px-2.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--accent-primary)] cursor-pointer"
+                  >
+                    {showWriteAdvanced ? '收起变换/后置SQL' : `列变换(${pipelineTransforms.length}) / 后置SQL`}
+                  </button>
+                </div>
+              </div>
+              {showWriteAdvanced && (
+                <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                  <TransformRulesEditor rules={pipelineTransforms} onChange={setPipelineTransforms} compact />
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">传输完成后执行的后置 SQL（可选）</span>
+                    <textarea
+                      rows={2}
+                      value={pipelinePostSQL}
+                      onChange={(e) => setPipelinePostSQL(e.target.value)}
+                      placeholder="例如：VACUUM ANALYZE;"
+                      className="w-full p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-4">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">

@@ -251,6 +251,67 @@
         ],
         "type": "object"
       },
+      "AuditSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_artifact": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "post_sql": {
+            "items": {
+              "$ref": "#/components/schemas/PostSQLAudit"
+            },
+            "type": "array"
+          },
+          "source_dialect": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/TableSyncAudit"
+            },
+            "type": "array"
+          },
+          "target_dialect": {
+            "type": "string"
+          },
+          "total_deleted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_inserted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_retained": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_updated": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_inserted",
+          "total_updated",
+          "total_deleted",
+          "total_retained",
+          "total_failed",
+          "duration_ms",
+          "tables",
+          "post_sql"
+        ],
+        "type": "object"
+      },
       "AutocommitRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -390,6 +451,24 @@
       "BatchImportItem": {
         "additionalProperties": false,
         "properties": {
+          "conflict_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conflict_mode": {
+            "enum": [
+              "insert",
+              "skip",
+              "upsert",
+              ""
+            ],
+            "type": "string"
+          },
           "filter_logic": {
             "enum": [
               "and",
@@ -440,6 +519,15 @@
           "table": {
             "type": "string"
           },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "upload_id": {
             "type": "string"
           }
@@ -456,6 +544,15 @@
         "properties": {
           "auto_order_fk": {
             "type": "boolean"
+          },
+          "conflict_mode": {
+            "enum": [
+              "insert",
+              "skip",
+              "upsert",
+              ""
+            ],
+            "type": "string"
           },
           "conn_id": {
             "type": "string"
@@ -475,11 +572,23 @@
               "null"
             ]
           },
+          "post_sql": {
+            "type": "string"
+          },
           "schema": {
             "type": "string"
           },
           "skip_errors": {
             "type": "boolean"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "truncate_first": {
             "type": "boolean"
@@ -968,6 +1077,75 @@
         ],
         "type": "object"
       },
+      "ColumnTransformRule": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "description": "列名；* 表示匹配该表全部文本列",
+            "type": "string"
+          },
+          "from": {
+            "description": "匹配子串或正则表达式（replace / regex_replace 使用）",
+            "type": "string"
+          },
+          "op": {
+            "description": "变换动作",
+            "enum": [
+              "replace",
+              "regex_replace",
+              "trim",
+              "empty_to_null",
+              "prefix",
+              "suffix"
+            ],
+            "type": "string"
+          },
+          "table": {
+            "description": "目标表名；留空或 * 表示匹配全部表",
+            "type": "string"
+          },
+          "to": {
+            "description": "替换文本或前缀/后缀内容",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "op"
+        ],
+        "type": "object"
+      },
+      "CompareOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "apply_transforms_before_compare": {
+            "type": "boolean"
+          },
+          "normalize_line_endings": {
+            "type": "boolean"
+          },
+          "temporal_precision": {
+            "enum": [
+              "microsecond",
+              "millisecond",
+              "second",
+              "exact",
+              ""
+            ],
+            "type": "string"
+          },
+          "temporal_semantic_equal": {
+            "type": "boolean"
+          },
+          "treat_empty_as_null": {
+            "type": "boolean"
+          },
+          "trim_trailing_spaces": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "CompletionItem": {
         "additionalProperties": false,
         "properties": {
@@ -1343,8 +1521,20 @@
             "format": "int64",
             "type": "integer"
           },
+          "options": {
+            "$ref": "#/components/schemas/CompareOptions"
+          },
           "source": {
             "$ref": "#/components/schemas/EndpointRef"
+          },
+          "table_rules": {
+            "items": {
+              "$ref": "#/components/schemas/TableSyncRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "tables": {
             "items": {
@@ -1357,11 +1547,74 @@
           },
           "target": {
             "$ref": "#/components/schemas/EndpointRef"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "source",
           "target"
+        ],
+        "type": "object"
+      },
+      "DataDiffExportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "csv",
+              "xlsx"
+            ],
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CompareOptions"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EndpointRef"
+          },
+          "table_rules": {
+            "items": {
+              "$ref": "#/components/schemas/TableSyncRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointRef"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "format"
         ],
         "type": "object"
       },
@@ -1445,6 +1698,12 @@
       "DataSyncRequest": {
         "additionalProperties": false,
         "properties": {
+          "backup_before_sync": {
+            "type": "boolean"
+          },
+          "disable_fk_checks": {
+            "type": "boolean"
+          },
           "include_delete": {
             "type": "boolean"
           },
@@ -1458,11 +1717,26 @@
             "format": "int64",
             "type": "integer"
           },
+          "options": {
+            "$ref": "#/components/schemas/CompareOptions"
+          },
+          "post_sql": {
+            "type": "string"
+          },
           "skip_errors": {
             "type": "boolean"
           },
           "source": {
             "$ref": "#/components/schemas/EndpointRef"
+          },
+          "table_rules": {
+            "items": {
+              "$ref": "#/components/schemas/TableSyncRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "tables": {
             "items": {
@@ -1475,6 +1749,15 @@
           },
           "target": {
             "$ref": "#/components/schemas/EndpointRef"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1490,6 +1773,10 @@
       "DataTableDiff": {
         "additionalProperties": false,
         "properties": {
+          "applied_transforms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "common_columns": {
             "items": {
               "type": "string"
@@ -1510,6 +1797,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "ignored_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "insert_count": {
             "format": "int64",
             "type": "integer"
@@ -1527,8 +1820,15 @@
             "format": "int64",
             "type": "integer"
           },
+          "sync_mode": {
+            "type": "string"
+          },
           "table": {
             "type": "string"
+          },
+          "target_only_retained": {
+            "format": "int64",
+            "type": "integer"
           },
           "target_rows": {
             "format": "int64",
@@ -1546,12 +1846,15 @@
           "table",
           "primary_key",
           "common_columns",
+          "ignored_columns",
           "source_rows",
           "target_rows",
           "identical_rows",
           "insert_count",
           "update_count",
           "delete_count",
+          "target_only_retained",
+          "applied_transforms",
           "truncated",
           "diffs"
         ],
@@ -2540,6 +2843,24 @@
       "ImportRequest": {
         "additionalProperties": false,
         "properties": {
+          "conflict_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conflict_mode": {
+            "enum": [
+              "insert",
+              "skip",
+              "upsert",
+              ""
+            ],
+            "type": "string"
+          },
           "conn_id": {
             "type": "string"
           },
@@ -2589,6 +2910,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "post_sql": {
+            "type": "string"
+          },
           "schema": {
             "type": "string"
           },
@@ -2604,6 +2928,15 @@
           },
           "table": {
             "type": "string"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "truncate_first": {
             "type": "boolean"
@@ -3234,6 +3567,30 @@
         ],
         "type": "object"
       },
+      "PostSQLAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sql",
+          "status",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "ProviderTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -3325,6 +3682,9 @@
           "artifact_size": {
             "format": "int64",
             "type": "integer"
+          },
+          "audit_summary": {
+            "$ref": "#/components/schemas/AuditSummary"
           },
           "created_at_ms": {
             "format": "int64",
@@ -4385,6 +4745,66 @@
         ],
         "type": "object"
       },
+      "SyncProfileDeleteResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "SyncProfileListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/SyncProfileRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profiles"
+        ],
+        "type": "object"
+      },
+      "SyncProfileRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "config_json": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "config_json",
+          "created_at_ms",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
       "SystemInfoResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -4617,6 +5037,100 @@
         ],
         "type": "object"
       },
+      "TableSyncAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "insert_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "skipped_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "sync_mode": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "target_retained": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "update_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "insert_count",
+          "update_count",
+          "delete_count",
+          "target_retained",
+          "skipped_count",
+          "failed_count",
+          "duration_ms",
+          "status"
+        ],
+        "type": "object"
+      },
+      "TableSyncRule": {
+        "additionalProperties": false,
+        "properties": {
+          "ignore_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_where": {
+            "type": "string"
+          },
+          "sync_mode": {
+            "enum": [
+              "insert_only",
+              "upsert",
+              "full_sync",
+              "skip",
+              ""
+            ],
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "target_where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
       "TablesResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -4810,6 +5324,24 @@
       "TransferRequest": {
         "additionalProperties": false,
         "properties": {
+          "conflict_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conflict_mode": {
+            "enum": [
+              "insert",
+              "skip",
+              "upsert",
+              ""
+            ],
+            "type": "string"
+          },
           "consistent_snapshot": {
             "type": "boolean"
           },
@@ -4818,6 +5350,9 @@
           },
           "include_data": {
             "type": "boolean"
+          },
+          "post_sql": {
+            "type": "string"
           },
           "skip_errors": {
             "type": "boolean"
@@ -4848,6 +5383,15 @@
           },
           "target_schema": {
             "type": "string"
+          },
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5530,6 +6074,47 @@
         ]
       }
     },
+    "/api/v1/compare/data/export-diff": {
+      "post": {
+        "operationId": "compare-data-export-diff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataDiffExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
     "/api/v1/compare/data/preview-sql": {
       "post": {
         "operationId": "compare-data-preview-sql",
@@ -5566,6 +6151,119 @@
           }
         },
         "summary": "预览勾选数据差异的目标方言同步 DML 脚本",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/profiles": {
+      "get": {
+        "operationId": "list-sync-profiles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncProfileListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出已保存的生产增量迁移与割接方案预设",
+        "tags": [
+          "compare"
+        ]
+      },
+      "post": {
+        "operationId": "save-sync-profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncProfileRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncProfileRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建或更新生产增量迁移与割接方案预设",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/profiles/{id}": {
+      "delete": {
+        "operationId": "delete-sync-profile",
+        "parameters": [
+          {
+            "description": "增量迁移方案 ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "增量迁移方案 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncProfileDeleteResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定增量迁移方案预设",
         "tags": [
           "compare"
         ]

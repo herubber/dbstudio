@@ -117,3 +117,46 @@ func TestStoreEncryptionCRUDCloneAndImport(t *testing.T) {
 		t.Fatalf("重名自动改名导入失败: imported=%d skipped=%v err=%v", len(imported), skipped, err)
 	}
 }
+
+func TestSyncProfilesCRUD(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := Open(dir, NewMasterPasswordKeyProvider("sync-profile-pass", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	saved, err := st.SaveSyncProfile(ctx, SyncProfileRecord{
+		Name:        "东城OA割接方案",
+		Description: "MSSQL -> KingbaseES 增量切流",
+		ConfigJSON:  `{"table_rules":[{"table":"Security","sync_mode":"skip"}]}`,
+	})
+	if err != nil || saved.ID == "" {
+		t.Fatalf("保存 SyncProfile 失败: %+v err=%v", saved, err)
+	}
+
+	saved.Description = "最终演练版"
+	updated, err := st.SaveSyncProfile(ctx, saved)
+	if err != nil || updated.Description != "最终演练版" {
+		t.Fatalf("更新 SyncProfile 失败: %+v err=%v", updated, err)
+	}
+
+	got, err := st.GetSyncProfile(ctx, saved.ID)
+	if err != nil || got.Name != "东城OA割接方案" {
+		t.Fatalf("读取 SyncProfile 失败: %+v err=%v", got, err)
+	}
+
+	list, err := st.ListSyncProfiles(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("列出 SyncProfile 异常: len=%d err=%v", len(list), err)
+	}
+
+	if err := st.DeleteSyncProfile(ctx, saved.ID); err != nil {
+		t.Fatalf("删除 SyncProfile 失败: %v", err)
+	}
+	list2, _ := st.ListSyncProfiles(ctx)
+	if len(list2) != 0 {
+		t.Fatalf("删除后应为空列表，实际 %d", len(list2))
+	}
+}

@@ -62,23 +62,27 @@ type ImportPreviewResult struct {
 	EstimatedRows int64               `json:"estimated_rows"`
 }
 
-// ImportRequest 流式导入请求（支持部分行范围、条件筛选、高级列映射、Excel Sheet 及外键控制）
+// ImportRequest 流式导入请求（支持部分行范围、条件筛选、高级列映射、Excel Sheet、列值变换、冲突写入策略、后置 SQL 与外键控制）
 type ImportRequest struct {
-	UploadID        string            `json:"upload_id"`
-	Format          string            `json:"format" enum:"csv,tsv,json,ndjson,xlsx"`
-	Sheet           string            `json:"sheet,omitempty"`
-	ConnID          string            `json:"conn_id"`
-	Database        string            `json:"database,omitempty"`
-	Schema          string            `json:"schema,omitempty"`
-	Table           string            `json:"table"`
-	Mappings        []ColumnMapping   `json:"mappings"`
-	StartRow        int64             `json:"start_row,omitempty"`
-	MaxRows         int64             `json:"max_rows,omitempty"`
-	FilterLogic     string            `json:"filter_logic,omitempty" enum:"and,or,"`
-	Filters         []ImportRowFilter `json:"filters,omitempty"`
-	TruncateFirst   bool              `json:"truncate_first,omitempty"`
-	SkipErrors      bool              `json:"skip_errors,omitempty"`
-	DisableFKChecks bool              `json:"disable_fk_checks,omitempty"`
+	UploadID        string                `json:"upload_id"`
+	Format          string                `json:"format" enum:"csv,tsv,json,ndjson,xlsx"`
+	Sheet           string                `json:"sheet,omitempty"`
+	ConnID          string                `json:"conn_id"`
+	Database        string                `json:"database,omitempty"`
+	Schema          string                `json:"schema,omitempty"`
+	Table           string                `json:"table"`
+	Mappings        []ColumnMapping       `json:"mappings"`
+	StartRow        int64                 `json:"start_row,omitempty"`
+	MaxRows         int64                 `json:"max_rows,omitempty"`
+	FilterLogic     string                `json:"filter_logic,omitempty" enum:"and,or,"`
+	Filters         []ImportRowFilter     `json:"filters,omitempty"`
+	ConflictMode    string                `json:"conflict_mode,omitempty" enum:"insert,skip,upsert,"`
+	ConflictKeys    []string              `json:"conflict_keys,omitempty"`
+	Transforms      []ColumnTransformRule `json:"transforms,omitempty"`
+	PostSQL         string                `json:"post_sql,omitempty"`
+	TruncateFirst   bool                  `json:"truncate_first,omitempty"`
+	SkipErrors      bool                  `json:"skip_errors,omitempty"`
+	DisableFKChecks bool                  `json:"disable_fk_checks,omitempty"`
 }
 
 // TableCopyRequest 同库/跨库/异构表复制请求
@@ -117,19 +121,23 @@ type RestoreRequest struct {
 	SkipErrors     bool     `json:"skip_errors,omitempty"`
 }
 
-// TransferRequest 跨连接/跨方言多表在线流式直传请求
+// TransferRequest 跨连接/跨方言多表在线流式直传请求（支持冲突写入策略、列级值变换与后置 SQL 钩子）
 type TransferRequest struct {
-	SourceConnID       string   `json:"source_conn_id"`
-	SourceDatabase     string   `json:"source_database,omitempty"`
-	SourceSchema       string   `json:"source_schema,omitempty"`
-	Tables             []string `json:"tables,omitempty"`
-	TargetConnID       string   `json:"target_conn_id"`
-	TargetDatabase     string   `json:"target_database,omitempty"`
-	TargetSchema       string   `json:"target_schema,omitempty"`
-	IncludeData        bool     `json:"include_data"`
-	DropIfExists       bool     `json:"drop_if_exists,omitempty"`
-	ConsistentSnapshot bool     `json:"consistent_snapshot,omitempty"`
-	SkipErrors         bool     `json:"skip_errors,omitempty"`
+	SourceConnID       string                `json:"source_conn_id"`
+	SourceDatabase     string                `json:"source_database,omitempty"`
+	SourceSchema       string                `json:"source_schema,omitempty"`
+	Tables             []string              `json:"tables,omitempty"`
+	TargetConnID       string                `json:"target_conn_id"`
+	TargetDatabase     string                `json:"target_database,omitempty"`
+	TargetSchema       string                `json:"target_schema,omitempty"`
+	IncludeData        bool                  `json:"include_data"`
+	DropIfExists       bool                  `json:"drop_if_exists,omitempty"`
+	ConflictMode       string                `json:"conflict_mode,omitempty" enum:"insert,skip,upsert,"`
+	ConflictKeys       []string              `json:"conflict_keys,omitempty"`
+	Transforms         []ColumnTransformRule `json:"transforms,omitempty"`
+	PostSQL            string                `json:"post_sql,omitempty"`
+	ConsistentSnapshot bool                  `json:"consistent_snapshot,omitempty"`
+	SkipErrors         bool                  `json:"skip_errors,omitempty"`
 }
 
 // Service 7 合 1 统一流式数据搬运引擎（全部任务异步运行于独立物理连接，绝不阻塞交互查询页签）
@@ -629,10 +637,43 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 			} else {
 				rep.Log("导入完成：共写入 %d 行", stats.WrittenRows)
 			}
+			if strings.TrimSpace(req.PostSQL) != "" {
+				rep.SetStage("执行后置 SQL 钩子")
+				if _, pErr := ExecPostSQLHooks(ctx, conn, req.PostSQL, req.SkipErrors, rep); pErr != nil {
+					return pErr
+				}
+			}
 			return nil
 		})
 	})
 	return rec, nil
+}
+
+func resolveConflictKeys(explicit []string, ts *catalog.TableSchema) []string {
+	if len(explicit) > 0 {
+		out := make([]string, 0, len(explicit))
+		for _, k := range explicit {
+			if t := strings.TrimSpace(k); t != "" {
+				out = append(out, t)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if ts == nil {
+		return nil
+	}
+	if len(ts.PrimaryKey) > 0 {
+		return append([]string{}, ts.PrimaryKey...)
+	}
+	var pk []string
+	for _, c := range ts.Columns {
+		if c.IsPrimaryKey {
+			pk = append(pk, c.Name)
+		}
+	}
+	return pk
 }
 
 func executeSingleTableImport(
@@ -661,7 +702,25 @@ func executeSingleTableImport(
 		targetDefs[i] = colDefByLower[strings.ToLower(m.TargetColumn)]
 	}
 
-	bw := newBatchTableWriter(conn, d, req.Schema, req.Table, targetCols, req.SkipErrors, rep.Warn)
+	compiledTx, txErr := CompileRowTransforms(req.Table, targetCols, req.Transforms)
+	if txErr != nil {
+		return singleImportStats{}, txErr
+	}
+	conflictMode := strings.ToLower(strings.TrimSpace(req.ConflictMode))
+	conflictKeys := resolveConflictKeys(req.ConflictKeys, ts)
+	if (conflictMode == "upsert" || conflictMode == "skip") && len(conflictKeys) == 0 && d.Family() != core.FamilyMySQLLike {
+		rep.Warn(fmt.Sprintf("表 %s 未检测到主键且未指定 conflict_keys，冲突策略 %s 可能退化", req.Table, conflictMode))
+	}
+
+	bw := newBatchTableWriterWithOpts(conn, d, BatchWriterOptions{
+		Schema:       req.Schema,
+		Table:        req.Table,
+		Columns:      targetCols,
+		ConflictMode: conflictMode,
+		ConflictKeys: conflictKeys,
+		SkipErrors:   req.SkipErrors,
+		OnWarn:       rep.Warn,
+	})
 	var stats singleImportStats
 
 	streamErr := streamImportRecords(filePath, req.Format, req.Sheet, activeMappings, targetDefs, importStreamOptions{
@@ -672,6 +731,9 @@ func executeSingleTableImport(
 	}, &stats, func(vals []core.Value) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if compiledTx.RuleCount() > 0 {
+			vals = compiledTx.ApplyRow(vals)
 		}
 		if err := bw.AddRow(ctx, vals); err != nil {
 			return err
@@ -761,7 +823,7 @@ func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
 
 		rep.SetStage("流式搬运表数据")
 		var totalRows int64
-		return s.streamCopySingleTable(ctx, srcSess, dstSess, *srcTS, dstTS, false, rep, &totalRows)
+		return s.streamCopySingleTable(ctx, srcSess, dstSess, *srcTS, dstTS, "", nil, nil, false, rep, &totalRows)
 	})
 	return rec, nil
 }
@@ -782,164 +844,176 @@ func (s *Service) StartBackup(req BackupRequest) (job.Record, error) {
 	title := fmt.Sprintf("逻辑备份 %s (.dbbak)", label)
 
 	rec := s.jobs.Submit(job.KindBackup, title, func(ctx context.Context, rep *job.Reporter) error {
-		rep.SetStage("连接源库并自省表结构")
-		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
+		filePath, fileName, err := s.RunBackupToArtifact(ctx, req, rep, label)
 		if err != nil {
 			return err
 		}
-		defer closeSess()
-
-		targetTables := req.Tables
-		allSummaries, err := s.catalog.ListTables(ctx, sess.SessionID, req.Schema)
-		if err != nil {
-			return err
-		}
-		if len(targetTables) == 0 {
-			for _, t := range allSummaries {
-				if t.Kind == catalog.KindTable {
-					targetTables = append(targetTables, t.Name)
-				}
-			}
-		}
-
-		schemas := make([]catalog.TableSchema, 0, len(targetTables))
-		for _, name := range targetTables {
-			ts, iErr := s.catalog.IntrospectTable(ctx, sess.SessionID, req.Schema, name)
-			if iErr != nil {
-				rep.Warn(fmt.Sprintf("跳过无法自省的表 %s：%v", name, iErr))
-				continue
-			}
-			schemas = append(schemas, *ts)
-		}
-
-		// 按外键依赖拓扑排序，使恢复时主表优先于子表
-		ordered, hasCycle := TopoSortTables(schemas)
-		if hasCycle {
-			rep.Warn("检测到循环外键引用，恢复时将自动采用「先建表导数，后补外键」策略")
-		}
-		rep.SetTables(0, len(ordered))
-
-		// 在进入一致性事务快照（WithConn）前先采集视图与程序体源码，避免同会话 opMu 重入死锁并缩短快照事务时长
-		var extraObjects []BackupObjectSource
-		if req.IncludeViews {
-			for _, t := range allSummaries {
-				if t.Kind == catalog.KindTable {
-					continue
-				}
-				kind := catalog.ObjectView
-				if t.Kind == catalog.KindMView {
-					kind = catalog.ObjectMView
-				}
-				if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, t.Name); sErr == nil && srcSQL != "" {
-					extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: t.Name, SQL: srcSQL})
-				}
-			}
-		}
-		if req.IncludeRoutines {
-			if rts, rErr := s.catalog.ListRoutines(ctx, sess.SessionID, req.Schema); rErr == nil {
-				for _, rt := range rts {
-					kind := catalog.ObjectFunction
-					switch rt.Kind {
-					case catalog.KindProcedure:
-						kind = catalog.ObjectProcedure
-					case catalog.KindTrigger:
-						kind = catalog.ObjectTrigger
-					}
-					if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, rt.Name); sErr == nil && srcSQL != "" {
-						extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: rt.Name, SQL: srcSQL})
-					}
-				}
-			}
-		}
-
-		artDir, err := s.jobs.ArtifactDir(rep.JobID())
-		if err != nil {
-			return err
-		}
-		fileName := fmt.Sprintf("%s_%s.dbbak", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"))
-		filePath := filepath.Join(artDir, fileName)
-
-		var totalRows int64
-		err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
-			snapMode := "非快照直读"
-			releaseSnap := func() {}
-			if req.ConsistentSnapshot {
-				snapMode, releaseSnap = beginConsistentSnapshot(ctx, conn)
-				rep.Log("已开启一致性读快照：%s", snapMode)
-			}
-			defer releaseSnap()
-
-			bw, wErr := NewDBBakWriter(filePath, sess.Dialect, sess.ServerVersion, sess.Database, req.Schema, snapMode)
-			if wErr != nil {
-				return wErr
-			}
-
-			for idx, ts := range ordered {
-				if ctx.Err() != nil {
-					_ = bw.Close()
-					return ctx.Err()
-				}
-				rep.SetStage(fmt.Sprintf("正在备份表 (%d/%d): %s", idx+1, len(ordered), ts.Name))
-				tblRef := dialect.QuoteQualified(ts.Schema, ts.Name, "", sess.Dialect, core.QuoteAuto)
-				if sess.Dialect.Family() == core.FamilySQLite {
-					tblRef = dialect.QuoteIdent(ts.Name, sess.Dialect, core.QuoteAuto)
-				}
-				colList := make([]string, len(ts.Columns))
-				for ci, c := range ts.Columns {
-					colList[ci] = dialect.QuoteIdent(c.Name, sess.Dialect, core.QuoteAuto)
-				}
-				selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colList, ", "), tblRef)
-
-				tblCount, tErr := bw.WriteTableData(ts, func(emitRow func([]core.Value) error) error {
-					cur, qErr := conn.Query(ctx, selSQL)
-					if qErr != nil {
-						return qErr
-					}
-					defer func() { _ = cur.Close() }()
-					for {
-						if ctx.Err() != nil {
-							return ctx.Err()
-						}
-						rows, hasMore, nErr := cur.NextChunk(ctx, 500)
-						if nErr != nil {
-							return nErr
-						}
-						for _, r := range rows {
-							if err := emitRow(r); err != nil {
-								return err
-							}
-							totalRows++
-						}
-						rep.SetRows(totalRows, 0)
-						if !hasMore {
-							break
-						}
-					}
-					return nil
-				})
-				if tErr != nil {
-					_ = bw.Close()
-					return tErr
-				}
-				rep.SetTables(idx+1, len(ordered))
-				rep.Log("已备份表 %s：%d 行", ts.Name, tblCount)
-			}
-
-			// 写入视图与函数/存储过程/触发器源码清单
-			for _, obj := range extraObjects {
-				bw.AddObjectSource(obj)
-			}
-
-			return bw.Close()
-		})
-		if err != nil {
-			return err
-		}
-
 		rep.SetArtifact(filePath, fileName)
 		return nil
 	})
 	return rec, nil
+}
+
+// RunBackupToArtifact 在指定任务上下文内同步执行 .dbbak 逻辑备份并写入任务产物目录（供逻辑备份与同步前自动备份共同复用）
+func (s *Service) RunBackupToArtifact(
+	ctx context.Context,
+	req BackupRequest,
+	rep *job.Reporter,
+	label string,
+) (string, string, error) {
+	if strings.TrimSpace(label) == "" {
+		label = "backup"
+	}
+	rep.SetStage("连接源库并自省表结构")
+	sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
+	if err != nil {
+		return "", "", err
+	}
+	defer closeSess()
+
+	targetTables := req.Tables
+	allSummaries, err := s.catalog.ListTables(ctx, sess.SessionID, req.Schema)
+	if err != nil {
+		return "", "", err
+	}
+	if len(targetTables) == 0 {
+		for _, t := range allSummaries {
+			if t.Kind == catalog.KindTable {
+				targetTables = append(targetTables, t.Name)
+			}
+		}
+	}
+
+	schemas := make([]catalog.TableSchema, 0, len(targetTables))
+	for _, name := range targetTables {
+		ts, iErr := s.catalog.IntrospectTable(ctx, sess.SessionID, req.Schema, name)
+		if iErr != nil {
+			rep.Warn(fmt.Sprintf("跳过无法自省的表 %s：%v", name, iErr))
+			continue
+		}
+		schemas = append(schemas, *ts)
+	}
+
+	ordered, hasCycle := TopoSortTables(schemas)
+	if hasCycle {
+		rep.Warn("检测到循环外键引用，恢复时将自动采用「先建表导数，后补外键」策略")
+	}
+	rep.SetTables(0, len(ordered))
+
+	var extraObjects []BackupObjectSource
+	if req.IncludeViews {
+		for _, t := range allSummaries {
+			if t.Kind == catalog.KindTable {
+				continue
+			}
+			kind := catalog.ObjectView
+			if t.Kind == catalog.KindMView {
+				kind = catalog.ObjectMView
+			}
+			if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, t.Name); sErr == nil && srcSQL != "" {
+				extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: t.Name, SQL: srcSQL})
+			}
+		}
+	}
+	if req.IncludeRoutines {
+		if rts, rErr := s.catalog.ListRoutines(ctx, sess.SessionID, req.Schema); rErr == nil {
+			for _, rt := range rts {
+				kind := catalog.ObjectFunction
+				switch rt.Kind {
+				case catalog.KindProcedure:
+					kind = catalog.ObjectProcedure
+				case catalog.KindTrigger:
+					kind = catalog.ObjectTrigger
+				}
+				if srcSQL, sErr := s.catalog.GetObjectSource(ctx, sess.SessionID, kind, req.Schema, rt.Name); sErr == nil && srcSQL != "" {
+					extraObjects = append(extraObjects, BackupObjectSource{Kind: kind, Schema: req.Schema, Name: rt.Name, SQL: srcSQL})
+				}
+			}
+		}
+	}
+
+	artDir, err := s.jobs.ArtifactDir(rep.JobID())
+	if err != nil {
+		return "", "", err
+	}
+	fileName := fmt.Sprintf("%s_%s.dbbak", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"))
+	filePath := filepath.Join(artDir, fileName)
+
+	var totalRows int64
+	err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		snapMode := "非快照直读"
+		releaseSnap := func() {}
+		if req.ConsistentSnapshot {
+			snapMode, releaseSnap = beginConsistentSnapshot(ctx, conn)
+			rep.Log("已开启一致性读快照：%s", snapMode)
+		}
+		defer releaseSnap()
+
+		bw, wErr := NewDBBakWriter(filePath, sess.Dialect, sess.ServerVersion, sess.Database, req.Schema, snapMode)
+		if wErr != nil {
+			return wErr
+		}
+
+		for idx, ts := range ordered {
+			if ctx.Err() != nil {
+				_ = bw.Close()
+				return ctx.Err()
+			}
+			rep.SetStage(fmt.Sprintf("正在备份表 (%d/%d): %s", idx+1, len(ordered), ts.Name))
+			tblRef := dialect.QuoteQualified(ts.Schema, ts.Name, "", sess.Dialect, core.QuoteAuto)
+			if sess.Dialect.Family() == core.FamilySQLite {
+				tblRef = dialect.QuoteIdent(ts.Name, sess.Dialect, core.QuoteAuto)
+			}
+			colList := make([]string, len(ts.Columns))
+			for ci, c := range ts.Columns {
+				colList[ci] = dialect.QuoteIdent(c.Name, sess.Dialect, core.QuoteAuto)
+			}
+			selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colList, ", "), tblRef)
+
+			tblCount, tErr := bw.WriteTableData(ts, func(emitRow func([]core.Value) error) error {
+				cur, qErr := conn.Query(ctx, selSQL)
+				if qErr != nil {
+					return qErr
+				}
+				defer func() { _ = cur.Close() }()
+				for {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					rows, hasMore, nErr := cur.NextChunk(ctx, 500)
+					if nErr != nil {
+						return nErr
+					}
+					for _, r := range rows {
+						if err := emitRow(r); err != nil {
+							return err
+						}
+						totalRows++
+					}
+					rep.SetRows(totalRows, 0)
+					if !hasMore {
+						break
+					}
+				}
+				return nil
+			})
+			if tErr != nil {
+				_ = bw.Close()
+				return tErr
+			}
+			rep.SetTables(idx+1, len(ordered))
+			rep.Log("已备份表 %s：%d 行", ts.Name, tblCount)
+		}
+
+		for _, obj := range extraObjects {
+			bw.AddObjectSource(obj)
+		}
+		return bw.Close()
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return filePath, fileName, nil
 }
 
 // ---- 5. .dbbak 预检 (InspectBackup) 与同/异构恢复 (StartRestore) ----
@@ -1206,6 +1280,18 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 			})
 		}
 
+		// 探测目标库已存在表清单：当未勾选 DropIfExists 且启用了 skip/upsert 冲突策略时跳过重复建表直接增量写入
+		existingDst := make(map[string]bool)
+		if !req.DropIfExists {
+			if dstSummaries, lErr := s.catalog.ListTables(ctx, dstSess.SessionID, req.TargetSchema); lErr == nil {
+				for _, t := range dstSummaries {
+					if t.Kind == catalog.KindTable {
+						existingDst[strings.ToLower(t.Name)] = true
+					}
+				}
+			}
+		}
+
 		for idx, srcTS := range ordered {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -1216,52 +1302,60 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 				rep.Warn(w)
 			}
 
-			// 除 SQLite 外将外键延后到所有表数据灌完后统一施加，彻底避开外键循环并提升大表写入吞吐
-			if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
-				fks := dstTS.ForeignKeys
-				dstTS.ForeignKeys = nil
-				tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
-				for _, fk := range fks {
-					if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
-						continue
-					}
-					refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
-					qSrcCols := make([]string, len(fk.Columns))
-					for i, c := range fk.Columns {
-						qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
-					}
-					qRefCols := make([]string, len(fk.RefColumns))
-					for i, c := range fk.RefColumns {
-						qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
-					}
-					deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
-						"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-						tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
-						strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
-					))
-				}
-			}
+			skipCreate := !req.DropIfExists && existingDst[strings.ToLower(dstTS.Name)] &&
+				(strings.EqualFold(req.ConflictMode, "upsert") || strings.EqualFold(req.ConflictMode, "skip"))
 
-			// 目标库建表
-			err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-				plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect})
-				for _, st := range plan.Statements {
-					if _, eErr := dstConn.ExecPlain(ctx, st); eErr != nil {
-						if req.SkipErrors {
-							rep.Warn(fmt.Sprintf("目标建表 %s 跳过错误：%v", dstTS.Name, eErr))
-						} else {
-							return eErr
+			if !skipCreate {
+				// 除 SQLite 外将外键延后到所有表数据灌完后统一施加，彻底避开外键循环并提升大表写入吞吐
+				if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
+					fks := dstTS.ForeignKeys
+					dstTS.ForeignKeys = nil
+					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					for _, fk := range fks {
+						if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
+							continue
+						}
+						refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
+						qSrcCols := make([]string, len(fk.Columns))
+						for i, c := range fk.Columns {
+							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+						}
+						qRefCols := make([]string, len(fk.RefColumns))
+						for i, c := range fk.RefColumns {
+							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+						}
+						deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
+							"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
+							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
+							strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
+						))
+					}
+				}
+
+				// 目标库建表
+				err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+					plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect})
+					for _, st := range plan.Statements {
+						if _, eErr := dstConn.ExecPlain(ctx, st); eErr != nil {
+							if req.SkipErrors {
+								rep.Warn(fmt.Sprintf("目标建表 %s 跳过错误：%v", dstTS.Name, eErr))
+							} else {
+								return eErr
+							}
 						}
 					}
+					return nil
+				})
+				if err != nil {
+					return err
 				}
-				return nil
-			})
-			if err != nil {
-				return err
+			} else {
+				rep.Log("目标表 %s 已存在，直接以 %s 模式增量写入数据", dstTS.Name, strings.ToUpper(req.ConflictMode))
 			}
 
 			if req.IncludeData {
-				if err := s.streamCopySingleTable(ctx, srcSess, dstSess, srcTS, dstTS, req.SkipErrors, rep, &totalRows); err != nil {
+				ckeys := resolveConflictKeys(req.ConflictKeys, &dstTS)
+				if err := s.streamCopySingleTable(ctx, srcSess, dstSess, srcTS, dstTS, req.ConflictMode, ckeys, req.Transforms, req.SkipErrors, rep, &totalRows); err != nil {
 					return err
 				}
 			}
@@ -1279,18 +1373,32 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 				return nil
 			})
 		}
+
+		if strings.TrimSpace(req.PostSQL) != "" {
+			rep.SetStage("执行后置 SQL 钩子")
+			err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+				_, pErr := ExecPostSQLHooks(ctx, dstConn, req.PostSQL, req.SkipErrors, rep)
+				return pErr
+			})
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return rec, nil
 }
 
-// streamCopySingleTable 源游标分块读 → 目标批量写入，零全量内存驻留
+// streamCopySingleTable 源游标分块读 → 可选列变换 → 目标批量写入（支持原生 UPSERT/SKIP），零全量内存驻留
 func (s *Service) streamCopySingleTable(
 	ctx context.Context,
 	srcSess session.OpenResult,
 	dstSess session.OpenResult,
 	srcTS catalog.TableSchema,
 	dstTS catalog.TableSchema,
+	conflictMode string,
+	conflictKeys []string,
+	transforms []ColumnTransformRule,
 	skipErrors bool,
 	rep *job.Reporter,
 	totalRows *int64,
@@ -1307,6 +1415,11 @@ func (s *Service) streamCopySingleTable(
 	}
 	selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(srcCols, ", "), srcTblRef)
 
+	compiledTx, txErr := CompileRowTransforms(dstTS.Name, dstColNames, transforms)
+	if txErr != nil {
+		return txErr
+	}
+
 	return s.sessions.WithConn(ctx, srcSess.SessionID, func(srcConn driver.Conn, _ session.SessionSummary) error {
 		cur, err := srcConn.Query(ctx, selSQL)
 		if err != nil {
@@ -1315,7 +1428,15 @@ func (s *Service) streamCopySingleTable(
 		defer func() { _ = cur.Close() }()
 
 		return s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-			bw := newBatchTableWriter(dstConn, dstSess.Dialect, dstTS.Schema, dstTS.Name, dstColNames, skipErrors, rep.Warn)
+			bw := newBatchTableWriterWithOpts(dstConn, dstSess.Dialect, BatchWriterOptions{
+				Schema:       dstTS.Schema,
+				Table:        dstTS.Name,
+				Columns:      dstColNames,
+				ConflictMode: conflictMode,
+				ConflictKeys: conflictKeys,
+				SkipErrors:   skipErrors,
+				OnWarn:       rep.Warn,
+			})
 			for {
 				if ctx.Err() != nil {
 					bw.rollbackQuiet(ctx)
@@ -1327,6 +1448,9 @@ func (s *Service) streamCopySingleTable(
 					return cErr
 				}
 				for _, r := range rows {
+					if compiledTx.RuleCount() > 0 {
+						r = compiledTx.ApplyRow(r)
+					}
 					if err := bw.AddRow(ctx, r); err != nil {
 						bw.rollbackQuiet(ctx)
 						return err

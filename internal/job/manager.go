@@ -38,27 +38,66 @@ const (
 	StatusCancelled Status = "cancelled"
 )
 
+// TableSyncAudit 单表同步/搬运审计统计项
+type TableSyncAudit struct {
+	Table          string `json:"table"`
+	SyncMode       string `json:"sync_mode,omitempty"`
+	InsertCount    int64  `json:"insert_count"`
+	UpdateCount    int64  `json:"update_count"`
+	DeleteCount    int64  `json:"delete_count"`
+	TargetRetained int64  `json:"target_retained"`
+	SkippedCount   int64  `json:"skipped_count"`
+	FailedCount    int64  `json:"failed_count"`
+	DurationMs     int64  `json:"duration_ms"`
+	Status         string `json:"status"` // ok | skipped | failed
+	Message        string `json:"message,omitempty"`
+}
+
+// PostSQLAudit 后置 SQL 钩子执行明细
+type PostSQLAudit struct {
+	SQL        string `json:"sql"`
+	Status     string `json:"status"` // ok | failed
+	DurationMs int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
+// AuditSummary 迁移/同步任务结构化审计摘要（供 Job Center 展示及一键导出 JSON/Markdown 报告）
+type AuditSummary struct {
+	SourceDialect  string           `json:"source_dialect,omitempty"`
+	TargetDialect  string           `json:"target_dialect,omitempty"`
+	BackupArtifact string           `json:"backup_artifact,omitempty"`
+	TotalInserted  int64            `json:"total_inserted"`
+	TotalUpdated   int64            `json:"total_updated"`
+	TotalDeleted   int64            `json:"total_deleted"`
+	TotalRetained  int64            `json:"total_retained"`
+	TotalFailed    int64            `json:"total_failed"`
+	DurationMs     int64            `json:"duration_ms"`
+	Tables         []TableSyncAudit `json:"tables" nullable:"false"`
+	PostSQL        []PostSQLAudit   `json:"post_sql" nullable:"false"`
+}
+
 // Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
 type Record struct {
-	ID           string   `json:"id"`
-	Kind         Kind     `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync"`
-	Title        string   `json:"title"`
-	Status       Status   `json:"status" enum:"pending,running,completed,failed,cancelled"`
-	ProgressPct  int      `json:"progress_pct"`
-	RowsDone     int64    `json:"rows_done"`
-	RowsTotal    int64    `json:"rows_total"`
-	RowsPerSec   int64    `json:"rows_per_sec"`
-	TablesDone   int      `json:"tables_done"`
-	TablesTotal  int      `json:"tables_total"`
-	CurrentStage string   `json:"current_stage,omitempty"`
-	ArtifactName string   `json:"artifact_name,omitempty"`
-	ArtifactSize int64    `json:"artifact_size,omitempty"`
-	ErrorMessage string   `json:"error_message,omitempty"`
-	Warnings     []string `json:"warnings" nullable:"false"`
-	Logs         []string `json:"logs" nullable:"false"`
-	CreatedAtMs  int64    `json:"created_at_ms"`
-	StartedAtMs  int64    `json:"started_at_ms,omitempty"`
-	FinishedAtMs int64    `json:"finished_at_ms,omitempty"`
+	ID           string        `json:"id"`
+	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync"`
+	Title        string        `json:"title"`
+	Status       Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
+	ProgressPct  int           `json:"progress_pct"`
+	RowsDone     int64         `json:"rows_done"`
+	RowsTotal    int64         `json:"rows_total"`
+	RowsPerSec   int64         `json:"rows_per_sec"`
+	TablesDone   int           `json:"tables_done"`
+	TablesTotal  int           `json:"tables_total"`
+	CurrentStage string        `json:"current_stage,omitempty"`
+	ArtifactName string        `json:"artifact_name,omitempty"`
+	ArtifactSize int64         `json:"artifact_size,omitempty"`
+	ErrorMessage string        `json:"error_message,omitempty"`
+	Warnings     []string      `json:"warnings" nullable:"false"`
+	Logs         []string      `json:"logs" nullable:"false"`
+	AuditSummary *AuditSummary `json:"audit_summary,omitempty"`
+	CreatedAtMs  int64         `json:"created_at_ms"`
+	StartedAtMs  int64         `json:"started_at_ms,omitempty"`
+	FinishedAtMs int64         `json:"finished_at_ms,omitempty"`
 }
 
 // Reporter 传递给业务执行函数的进度与日志上报句柄（内建 180ms 广播节流，防高频事件淹没 WS）
@@ -142,6 +181,24 @@ func (r *Reporter) SetArtifact(filePath, downloadName string) {
 		size = st.Size()
 	}
 	r.mgr.setArtifactPath(r.jobID, filePath, downloadName, size)
+}
+
+func (r *Reporter) SetAuditSummary(summary *AuditSummary) {
+	if summary == nil {
+		return
+	}
+	if summary.Tables == nil {
+		summary.Tables = []TableSyncAudit{}
+	}
+	if summary.PostSQL == nil {
+		summary.PostSQL = []PostSQLAudit{}
+	}
+	cp := *summary
+	cp.Tables = append([]TableSyncAudit{}, summary.Tables...)
+	cp.PostSQL = append([]PostSQLAudit{}, summary.PostSQL...)
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		rec.AuditSummary = &cp
+	})
 }
 
 type jobEntry struct {
@@ -420,5 +477,11 @@ func cloneRecord(r Record) Record {
 	cp := r
 	cp.Warnings = append([]string{}, r.Warnings...)
 	cp.Logs = append([]string{}, r.Logs...)
+	if r.AuditSummary != nil {
+		ac := *r.AuditSummary
+		ac.Tables = append([]TableSyncAudit{}, r.AuditSummary.Tables...)
+		ac.PostSQL = append([]PostSQLAudit{}, r.AuditSummary.PostSQL...)
+		cp.AuditSummary = &ac
+	}
 	return cp
 }

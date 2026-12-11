@@ -39,27 +39,33 @@ type ImportOrderPlan struct {
 
 // BatchImportItem 多表/多 Sheet 批量导入中的单个映射项
 type BatchImportItem struct {
-	UploadID    string            `json:"upload_id"`
-	Format      string            `json:"format" enum:"csv,tsv,json,ndjson,xlsx"`
-	Sheet       string            `json:"sheet,omitempty"`
-	Table       string            `json:"table"`
-	Mappings    []ColumnMapping   `json:"mappings,omitempty"`
-	StartRow    int64             `json:"start_row,omitempty"`
-	MaxRows     int64             `json:"max_rows,omitempty"`
-	FilterLogic string            `json:"filter_logic,omitempty" enum:"and,or,"`
-	Filters     []ImportRowFilter `json:"filters,omitempty"`
+	UploadID     string                `json:"upload_id"`
+	Format       string                `json:"format" enum:"csv,tsv,json,ndjson,xlsx"`
+	Sheet        string                `json:"sheet,omitempty"`
+	Table        string                `json:"table"`
+	Mappings     []ColumnMapping       `json:"mappings,omitempty"`
+	StartRow     int64                 `json:"start_row,omitempty"`
+	MaxRows      int64                 `json:"max_rows,omitempty"`
+	FilterLogic  string                `json:"filter_logic,omitempty" enum:"and,or,"`
+	Filters      []ImportRowFilter     `json:"filters,omitempty"`
+	ConflictMode string                `json:"conflict_mode,omitempty" enum:"insert,skip,upsert,"`
+	ConflictKeys []string              `json:"conflict_keys,omitempty"`
+	Transforms   []ColumnTransformRule `json:"transforms,omitempty"`
 }
 
-// BatchImportRequest 多表/多 Sheet 批量导入请求（自动按外键依赖拓扑排序）
+// BatchImportRequest 多表/多 Sheet 批量导入请求（自动按外键依赖拓扑排序，支持冲突写入策略、列变换与后置 SQL）
 type BatchImportRequest struct {
-	ConnID          string            `json:"conn_id"`
-	Database        string            `json:"database,omitempty"`
-	Schema          string            `json:"schema,omitempty"`
-	Items           []BatchImportItem `json:"items"`
-	AutoOrderFK     bool              `json:"auto_order_fk,omitempty"`
-	DisableFKChecks bool              `json:"disable_fk_checks,omitempty"`
-	TruncateFirst   bool              `json:"truncate_first,omitempty"`
-	SkipErrors      bool              `json:"skip_errors,omitempty"`
+	ConnID          string                `json:"conn_id"`
+	Database        string                `json:"database,omitempty"`
+	Schema          string                `json:"schema,omitempty"`
+	Items           []BatchImportItem     `json:"items"`
+	AutoOrderFK     bool                  `json:"auto_order_fk,omitempty"`
+	DisableFKChecks bool                  `json:"disable_fk_checks,omitempty"`
+	ConflictMode    string                `json:"conflict_mode,omitempty" enum:"insert,skip,upsert,"`
+	Transforms      []ColumnTransformRule `json:"transforms,omitempty"`
+	PostSQL         string                `json:"post_sql,omitempty"`
+	TruncateFirst   bool                  `json:"truncate_first,omitempty"`
+	SkipErrors      bool                  `json:"skip_errors,omitempty"`
 }
 
 // BuildExportSQL 按方言将结构化部分导出参数安全拼装为可执行 SELECT 语句
@@ -448,20 +454,31 @@ func (s *Service) StartBatchImport(req BatchImportRequest) (job.Record, error) {
 					mappings = buildAutoMappings(srcCols, p.schema.Columns)
 				}
 
+				effConflict := p.item.ConflictMode
+				if strings.TrimSpace(effConflict) == "" {
+					effConflict = req.ConflictMode
+				}
+				mergedTransforms := make([]ColumnTransformRule, 0, len(req.Transforms)+len(p.item.Transforms))
+				mergedTransforms = append(mergedTransforms, req.Transforms...)
+				mergedTransforms = append(mergedTransforms, p.item.Transforms...)
+
 				singleReq := ImportRequest{
-					UploadID:    p.item.UploadID,
-					Format:      p.item.Format,
-					Sheet:       p.item.Sheet,
-					ConnID:      req.ConnID,
-					Database:    req.Database,
-					Schema:      req.Schema,
-					Table:       p.item.Table,
-					Mappings:    mappings,
-					StartRow:    p.item.StartRow,
-					MaxRows:     p.item.MaxRows,
-					FilterLogic: p.item.FilterLogic,
-					Filters:     p.item.Filters,
-					SkipErrors:  req.SkipErrors,
+					UploadID:     p.item.UploadID,
+					Format:       p.item.Format,
+					Sheet:        p.item.Sheet,
+					ConnID:       req.ConnID,
+					Database:     req.Database,
+					Schema:       req.Schema,
+					Table:        p.item.Table,
+					Mappings:     mappings,
+					StartRow:     p.item.StartRow,
+					MaxRows:      p.item.MaxRows,
+					FilterLogic:  p.item.FilterLogic,
+					Filters:      p.item.Filters,
+					ConflictMode: effConflict,
+					ConflictKeys: p.item.ConflictKeys,
+					Transforms:   mergedTransforms,
+					SkipErrors:   req.SkipErrors,
 				}
 				stats, impErr := executeSingleTableImport(ctx, conn, sess.Dialect, p.filePath, p.schema, singleReq, rep, &totalWritten)
 				if impErr != nil {
@@ -472,6 +489,12 @@ func (s *Service) StartBatchImport(req BatchImportRequest) (job.Record, error) {
 					p.item.Table, stats.ReadRows, stats.FilteredRows, stats.WrittenRows, stats.FailedRows)
 			}
 			rep.SetRows(totalWritten, totalWritten)
+			if strings.TrimSpace(req.PostSQL) != "" {
+				rep.SetStage("执行后置 SQL 钩子")
+				if _, pErr := ExecPostSQLHooks(ctx, conn, req.PostSQL, req.SkipErrors, rep); pErr != nil {
+					return pErr
+				}
+			}
 			return nil
 		})
 	})

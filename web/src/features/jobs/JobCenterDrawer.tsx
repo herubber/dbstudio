@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FileJson,
+  FileText,
   Loader2,
   RefreshCw,
   Square,
@@ -18,8 +20,38 @@ import { resolveBasePath } from '@/shared/api/basePath';
 import type { JobRecord } from '@/shared/api/types';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { formatByteSize } from '@/features/result-grid/cellFormat';
+import { downloadTextFile, formatByteSize } from '@/features/result-grid/cellFormat';
 import { useJobStore } from './jobStore';
+
+function buildAuditMarkdown(job: JobRecord): string {
+  const s = job.audit_summary;
+  if (!s) return '';
+  const lines: string[] = [
+    `# 迁移与同步审计报告 — ${job.title}`,
+    '',
+    `- **任务 ID**：\`${job.id}\``,
+    `- **状态**：${job.status}`,
+    `- **方向**：\`${s.source_dialect || '-'}\` → \`${s.target_dialect || '-'}\``,
+    `- **总耗时**：${s.duration_ms} ms`,
+    `- **总计**：新增 **${s.total_inserted}** · 更新 **${s.total_updated}** · 目标保留 **${s.total_retained}** · 删除 **${s.total_deleted}** · 失败 **${s.total_failed}**`,
+  ];
+  if (s.backup_artifact) {
+    lines.push(`- **前置备份归档**：\`${s.backup_artifact}\``);
+  }
+  lines.push('', '## 逐表执行明细', '', '| 表名 | 策略 | 新增 | 更新 | 目标保留 | 删除 | 失败 | 耗时(ms) | 状态 | 说明 |', '|---|---|---:|---:|---:|---:|---:|---:|---|---|');
+  for (const t of s.tables) {
+    lines.push(
+      `| \`${t.table}\` | ${t.sync_mode || '-'} | ${t.insert_count} | ${t.update_count} | ${t.target_retained} | ${t.delete_count} | ${t.failed_count} | ${t.duration_ms} | ${t.status} | ${t.message || ''} |`,
+    );
+  }
+  if (s.post_sql.length > 0) {
+    lines.push('', '## 后置 SQL 钩子结果', '', '| # | 状态 | 耗时(ms) | SQL | 错误 |', '|---:|---|---:|---|---|');
+    s.post_sql.forEach((p, idx) => {
+      lines.push(`| ${idx + 1} | ${p.status} | ${p.duration_ms} | \`${p.sql.replace(/\s+/g, ' ').slice(0, 120)}\` | ${p.error || ''} |`);
+    });
+  }
+  return lines.join('\n') + '\n';
+}
 
 const KIND_LABELS: Record<string, string> = {
   export: '流式导出',
@@ -40,6 +72,7 @@ export function JobCenterDrawer() {
   const removeJobLocal = useJobStore((s) => s.removeJobLocal);
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [expandedAudit, setExpandedAudit] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (open) {
@@ -195,6 +228,99 @@ export function JobCenterDrawer() {
                       <div key={i}>⚠ {w}</div>
                     ))}
                     {job.warnings.length > 5 && <div>... 共 {job.warnings.length} 条告警</div>}
+                  </div>
+                )}
+
+                {/* 结构化迁移审计摘要卡片（同步任务完成后自动呈现，支持导出 JSON / Markdown 留档） */}
+                {job.audit_summary && (
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 space-y-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedAudit((p) => ({ ...p, [job.id]: !p[job.id] }))}
+                        className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {expandedAudit[job.id] ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        <span>迁移审计摘要 ({job.audit_summary.tables.length} 表)</span>
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              `audit_${job.id}.json`,
+                              JSON.stringify({ job_id: job.id, title: job.title, status: job.status, ...job.audit_summary }, null, 2),
+                              'application/json;charset=utf-8',
+                            )
+                          }
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer"
+                          title="导出 JSON 格式迁移审计报告"
+                        >
+                          <FileJson className="w-3 h-3 text-sky-400" /> JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              `audit_${job.id}.md`,
+                              buildAuditMarkdown(job),
+                              'text/markdown;charset=utf-8',
+                            )
+                          }
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer"
+                          title="导出 Markdown 格式迁移审计报告"
+                        >
+                          <FileText className="w-3 h-3 text-emerald-400" /> MD
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 font-mono-code text-[10px]">
+                      <span className="text-emerald-400">+{job.audit_summary.total_inserted} 新增</span>
+                      <span className="text-amber-400">~{job.audit_summary.total_updated} 更新</span>
+                      <span className="text-sky-400">保留 {job.audit_summary.total_retained}</span>
+                      {job.audit_summary.total_deleted > 0 && (
+                        <span className="text-red-400">-{job.audit_summary.total_deleted} 删除</span>
+                      )}
+                      {job.audit_summary.total_failed > 0 && (
+                        <span className="text-[var(--accent-danger)]">失败 {job.audit_summary.total_failed}</span>
+                      )}
+                      <span className="text-[var(--text-muted)]">· {job.audit_summary.duration_ms}ms</span>
+                    </div>
+
+                    {expandedAudit[job.id] && (
+                      <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)] max-h-44 overflow-auto">
+                        <table className="w-full text-[10px] font-mono-code border-collapse">
+                          <thead className="text-[var(--text-muted)]">
+                            <tr className="border-b border-[var(--border-subtle)]">
+                              <th className="text-left py-0.5 pr-1">表名</th>
+                              <th className="text-left py-0.5 pr-1">策略</th>
+                              <th className="text-right py-0.5 pr-1">+增</th>
+                              <th className="text-right py-0.5 pr-1">~改</th>
+                              <th className="text-right py-0.5 pr-1">保留</th>
+                              <th className="text-right py-0.5">状态</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {job.audit_summary.tables.map((t, ti) => (
+                              <tr key={ti} className="border-b border-[var(--border-subtle)]/40">
+                                <td className="py-0.5 pr-1 truncate max-w-[120px]" title={t.table}>{t.table}</td>
+                                <td className="py-0.5 pr-1 text-[var(--text-muted)]">{t.sync_mode || '-'}</td>
+                                <td className="py-0.5 pr-1 text-right text-emerald-400">{t.insert_count}</td>
+                                <td className="py-0.5 pr-1 text-right text-amber-400">{t.update_count}</td>
+                                <td className="py-0.5 pr-1 text-right text-sky-400">{t.target_retained}</td>
+                                <td className="py-0.5 text-right">{t.status}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {job.audit_summary.post_sql.length > 0 && (
+                          <div className="text-[10px] text-[var(--text-secondary)]">
+                            后置 SQL：{job.audit_summary.post_sql.filter((p) => p.status === 'ok').length}/{job.audit_summary.post_sql.length} 条成功
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

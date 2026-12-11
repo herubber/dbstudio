@@ -1,10 +1,8 @@
 package compare
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,38 +17,45 @@ import (
 	"dbstudio/internal/session"
 )
 
-// DataCompareRequest 第 1 步数据比对请求（单表或多表主键有序流式归并比对）
+// DataCompareRequest 第 1 步数据比对请求（单表或多表主键有序流式归并比对，支持异构宽松语义、逐表过滤与列变换）
 type DataCompareRequest struct {
-	Source      EndpointRef `json:"source"`
-	Target      EndpointRef `json:"target"`
-	Tables      []string    `json:"tables,omitempty"`
-	MaxDiffRows int         `json:"max_diff_rows,omitempty"` // 每张表返回到前端的差异明细预览上限（默认 500，最大 5000）
+	Source      EndpointRef                    `json:"source"`
+	Target      EndpointRef                    `json:"target"`
+	Tables      []string                       `json:"tables,omitempty"`
+	MaxDiffRows int                            `json:"max_diff_rows,omitempty"` // 每张表返回到前端的差异明细预览上限（默认 500，最大 5000）
+	Options     CompareOptions                 `json:"options,omitempty"`
+	TableRules  []TableSyncRule                `json:"table_rules,omitempty"`
+	Transforms  []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
 }
 
 // DataRowDiff 单行数据差异详情（供前端单元格级高亮展示与审阅）
 type DataRowDiff struct {
-	Kind           string         `json:"kind" enum:"insert,update,delete"`
-	KeyValues      []any          `json:"key_values" nullable:"false"`
-	SourceRow      []any          `json:"source_row,omitempty"`
-	TargetRow      []any          `json:"target_row,omitempty"`
-	ChangedColumns []string       `json:"changed_columns" nullable:"false"`
-	PreviewSQL     string         `json:"preview_sql,omitempty"`
+	Kind           string   `json:"kind" enum:"insert,update,delete"`
+	KeyValues      []any    `json:"key_values" nullable:"false"`
+	SourceRow      []any    `json:"source_row,omitempty"`
+	TargetRow      []any    `json:"target_row,omitempty"`
+	ChangedColumns []string `json:"changed_columns" nullable:"false"`
+	PreviewSQL     string   `json:"preview_sql,omitempty"`
 }
 
 // DataTableDiff 单表数据比对统计与差异明细
 type DataTableDiff struct {
-	Table           string        `json:"table"`
-	PrimaryKey      []string      `json:"primary_key" nullable:"false"`
-	CommonColumns   []string      `json:"common_columns" nullable:"false"`
-	SourceRows      int64         `json:"source_rows"`
-	TargetRows      int64         `json:"target_rows"`
-	IdenticalRows   int64         `json:"identical_rows"`
-	InsertCount     int64         `json:"insert_count"`
-	UpdateCount     int64         `json:"update_count"`
-	DeleteCount     int64         `json:"delete_count"`
-	Truncated       bool          `json:"truncated"`
-	SkippedReason   string        `json:"skipped_reason,omitempty"`
-	Diffs           []DataRowDiff `json:"diffs" nullable:"false"`
+	Table              string        `json:"table"`
+	SyncMode           string        `json:"sync_mode,omitempty"`
+	PrimaryKey         []string      `json:"primary_key" nullable:"false"`
+	CommonColumns      []string      `json:"common_columns" nullable:"false"`
+	IgnoredColumns     []string      `json:"ignored_columns" nullable:"false"`
+	SourceRows         int64         `json:"source_rows"`
+	TargetRows         int64         `json:"target_rows"`
+	IdenticalRows      int64         `json:"identical_rows"`
+	InsertCount        int64         `json:"insert_count"`
+	UpdateCount        int64         `json:"update_count"`
+	DeleteCount        int64         `json:"delete_count"`
+	TargetOnlyRetained int64         `json:"target_only_retained"`
+	AppliedTransforms  int           `json:"applied_transforms"`
+	Truncated          bool          `json:"truncated"`
+	SkippedReason      string        `json:"skipped_reason,omitempty"`
+	Diffs              []DataRowDiff `json:"diffs" nullable:"false"`
 }
 
 // DataCompareReport 数据比对总报告
@@ -64,16 +69,22 @@ type DataCompareReport struct {
 	DurationMs    int64           `json:"duration_ms"`
 }
 
-// DataSyncRequest 第 2 步数据同步请求（用于预览 DML 脚本或提交后台流式同步任务）
+// DataSyncRequest 第 2 步数据同步请求（用于预览 DML 脚本或提交后台流式增量同步任务）
 type DataSyncRequest struct {
-	Source        EndpointRef `json:"source"`
-	Target        EndpointRef `json:"target"`
-	Tables        []string    `json:"tables"`
-	IncludeInsert bool        `json:"include_insert"`
-	IncludeUpdate bool        `json:"include_update"`
-	IncludeDelete bool        `json:"include_delete"`
-	MaxPreviewSQL int         `json:"max_preview_sql,omitempty"` // 预览脚本最大语句数（默认 1000）
-	SkipErrors    bool        `json:"skip_errors,omitempty"`
+	Source           EndpointRef                    `json:"source"`
+	Target           EndpointRef                    `json:"target"`
+	Tables           []string                       `json:"tables"`
+	IncludeInsert    bool                           `json:"include_insert"`
+	IncludeUpdate    bool                           `json:"include_update"`
+	IncludeDelete    bool                           `json:"include_delete"`
+	MaxPreviewSQL    int                            `json:"max_preview_sql,omitempty"` // 预览脚本最大语句数（默认 1000）
+	SkipErrors       bool                           `json:"skip_errors,omitempty"`
+	Options          CompareOptions                 `json:"options,omitempty"`
+	TableRules       []TableSyncRule                `json:"table_rules,omitempty"`
+	Transforms       []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
+	DisableFKChecks  bool                           `json:"disable_fk_checks,omitempty"`
+	BackupBeforeSync bool                           `json:"backup_before_sync,omitempty"`
+	PostSQL          string                         `json:"post_sql,omitempty"`
 }
 
 // DataSyncPreviewResult 同步 DML 脚本预览结果
@@ -84,15 +95,41 @@ type DataSyncPreviewResult struct {
 	Warnings   []string `json:"warnings" nullable:"false"`
 }
 
-// tableComparePlan 解析好双端公共列与主键索引的表比对执行计划
+// tableComparePlan 解析好双端公共列、主键索引、逐表增量策略与列变换器的表比对执行计划
 type tableComparePlan struct {
 	tableName   string
+	syncMode    string
+	sourceWhere string
+	targetWhere string
 	srcSchema   catalog.TableSchema
 	dstSchema   catalog.TableSchema
 	pkCols      []string
 	commonCols  []string
+	ignoredCols []string
 	pkIdxInCols []int // 主键在 commonCols 中的位置索引
-	nonPKIdx    []int // 非主键列在 commonCols 中的位置索引
+	nonPKIdx    []int // 非主键且未被忽略的列在 commonCols 中的位置索引
+	transforms  *pipeline.CompiledRowTransforms
+	hasSelfFK   bool
+}
+
+func (p tableComparePlan) applyTransformsForWrite(srcRow []core.Value, opts CompareOptions) []core.Value {
+	if opts.ApplyTransformsBeforeCompare || p.transforms == nil || p.transforms.RuleCount() == 0 {
+		return srcRow
+	}
+	return p.transforms.ApplyRow(srcRow)
+}
+
+func hasAnyActiveSyncAction(req DataSyncRequest) bool {
+	if req.IncludeInsert || req.IncludeUpdate || req.IncludeDelete {
+		return true
+	}
+	for _, r := range req.TableRules {
+		m := strings.ToLower(strings.TrimSpace(r.SyncMode))
+		if m == "insert_only" || m == "upsert" || m == "full_sync" {
+			return true
+		}
+	}
+	return false
 }
 
 // CompareData 第 1 步：流式主键有序归并比对单表或多表数据（O(1) 窗口内存）
@@ -118,7 +155,7 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 	}
 	defer closeDst()
 
-	plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables)
+	plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables, req.TableRules, req.Transforms)
 	if err != nil {
 		return nil, err
 	}
@@ -132,12 +169,15 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 
 	for _, p := range plans {
 		td := DataTableDiff{
-			Table:         p.tableName,
-			PrimaryKey:    p.pkCols,
-			CommonColumns: p.commonCols,
-			Diffs:         []DataRowDiff{},
+			Table:             p.tableName,
+			SyncMode:          p.syncMode,
+			PrimaryKey:        p.pkCols,
+			CommonColumns:     p.commonCols,
+			IgnoredColumns:    p.ignoredCols,
+			AppliedTransforms: p.transforms.RuleCount(),
+			Diffs:             []DataRowDiff{},
 		}
-		err = s.streamMergeTableDiff(ctx, srcSess, dstSess, p, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
+		err = s.streamMergeTableDiff(ctx, srcSess, dstSess, p, req.Options, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 			switch kind {
 			case "identical":
 				td.SourceRows++
@@ -147,12 +187,13 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 				td.SourceRows++
 				td.InsertCount++
 				if len(td.Diffs) < maxDiff {
+					writeVals := p.applyTransformsForWrite(srcRow, req.Options)
 					td.Diffs = append(td.Diffs, DataRowDiff{
 						Kind:           "insert",
 						KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
-						SourceRow:      rowToWireJSON(srcRow),
+						SourceRow:      rowToWireJSON(writeVals),
 						ChangedColumns: p.commonCols,
-						PreviewSQL:     buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, srcRow),
+						PreviewSQL:     buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, writeVals),
 					})
 				} else {
 					td.Truncated = true
@@ -160,6 +201,9 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 			case "delete":
 				td.TargetRows++
 				td.DeleteCount++
+				if p.syncMode != "full_sync" {
+					td.TargetOnlyRetained++
+				}
 				if len(td.Diffs) < maxDiff {
 					td.Diffs = append(td.Diffs, DataRowDiff{
 						Kind:           "delete",
@@ -180,13 +224,14 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 					for i, ci := range changedIdx {
 						changedNames[i] = p.commonCols[ci]
 					}
+					writeVals := p.applyTransformsForWrite(srcRow, req.Options)
 					td.Diffs = append(td.Diffs, DataRowDiff{
 						Kind:           "update",
 						KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
-						SourceRow:      rowToWireJSON(srcRow),
+						SourceRow:      rowToWireJSON(writeVals),
 						TargetRow:      rowToWireJSON(dstRow),
 						ChangedColumns: changedNames,
-						PreviewSQL:     buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, srcRow),
+						PreviewSQL:     buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, writeVals),
 					})
 				} else {
 					td.Truncated = true
@@ -207,7 +252,7 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 	return report, nil
 }
 
-// PreviewDataSyncSQL 生成勾选表与勾选动作的同步 DML 脚本预览（供用户复制到编辑器审查）
+// PreviewDataSyncSQL 生成勾选表与逐表策略生效的同步 DML 脚本预览（供用户复制到编辑器审查）
 func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (*DataSyncPreviewResult, error) {
 	maxStmts := req.MaxPreviewSQL
 	if maxStmts <= 0 {
@@ -216,7 +261,7 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 	if maxStmts > 10000 {
 		maxStmts = 10000
 	}
-	if !req.IncludeInsert && !req.IncludeUpdate && !req.IncludeDelete {
+	if !hasAnyActiveSyncAction(req) {
 		return &DataSyncPreviewResult{Statements: []string{}, Warnings: []string{"未勾选任何同步动作（新增/修改/删除）"}}, nil
 	}
 
@@ -231,7 +276,7 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 	}
 	defer closeDst()
 
-	plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables)
+	plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables, req.TableRules, req.Transforms)
 	if err != nil {
 		return nil, err
 	}
@@ -247,28 +292,34 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 	// 插入/更新按外键主表优先顺序；删除按子表优先逆序
 	var deleteStmts []string
 	for _, p := range plans {
-		_ = s.streamMergeTableDiff(ctx, srcSess, dstSess, p, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
+		doIns, doUpd, doDel, isSkip := resolveTableSyncFlags(p.syncMode, req.IncludeInsert, req.IncludeUpdate, req.IncludeDelete)
+		if isSkip || (!doIns && !doUpd && !doDel) {
+			continue
+		}
+		_ = s.streamMergeTableDiff(ctx, srcSess, dstSess, p, req.Options, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 			switch kind {
 			case "insert":
-				if req.IncludeInsert {
+				if doIns {
 					res.TotalCount++
 					if len(res.Statements) < maxStmts {
-						res.Statements = append(res.Statements, buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, srcRow))
+						writeVals := p.applyTransformsForWrite(srcRow, req.Options)
+						res.Statements = append(res.Statements, buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, writeVals))
 					} else {
 						res.Truncated = true
 					}
 				}
 			case "update":
-				if req.IncludeUpdate {
+				if doUpd {
 					res.TotalCount++
 					if len(res.Statements) < maxStmts {
-						res.Statements = append(res.Statements, buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, srcRow))
+						writeVals := p.applyTransformsForWrite(srcRow, req.Options)
+						res.Statements = append(res.Statements, buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, writeVals))
 					} else {
 						res.Truncated = true
 					}
 				}
 			case "delete":
-				if req.IncludeDelete {
+				if doDel {
 					res.TotalCount++
 					if len(res.Statements)+len(deleteStmts) < maxStmts {
 						deleteStmts = append(deleteStmts, buildDeleteDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.pkCols, extractValues(dstRow, p.pkIdxInCols)))
@@ -291,7 +342,7 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 	return res, nil
 }
 
-// StartDataSyncJob 将数据差异同步提交到 Job Center 后台流式执行（分块事务提交 + 实时推流 + 支持真取消）
+// StartDataSyncJob 将数据差异同步提交到 Job Center 后台流式执行（支持前置 .dbbak 备份、逐表策略、列变换、自引用外键多轮收敛、后置 SQL 与结构化审计摘要）
 func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 	if s.jobs == nil {
 		return job.Record{}, core.NewError(core.CodeInternal, "Job Center 未初始化", nil)
@@ -299,8 +350,8 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 	if strings.TrimSpace(req.Source.ConnID) == "" || strings.TrimSpace(req.Target.ConnID) == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "必须指定源连接与目标连接", nil)
 	}
-	if !req.IncludeInsert && !req.IncludeUpdate && !req.IncludeDelete {
-		return job.Record{}, core.NewError(core.CodeBadRequest, "至少需要勾选一项同步动作（新增/修改/删除）", nil)
+	if !hasAnyActiveSyncAction(req) {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "至少需要勾选一项同步动作（新增/修改/删除）或配置有效表策略", nil)
 	}
 
 	title := "数据比对同步"
@@ -311,6 +362,7 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 	}
 
 	rec := s.jobs.Submit(job.KindDataSync, title, func(ctx context.Context, rep *job.Reporter) error {
+		jobStart := time.Now()
 		rep.SetStage("建立源端与目标端独立同步连接")
 		srcSess, closeSrc, err := s.openEphemeral(ctx, req.Source)
 		if err != nil {
@@ -323,100 +375,250 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 		}
 		defer closeDst()
 
-		// 再开一条独立的写连接给目标库执行 DML，避免与目标读游标争用同一会话 opMu 锁
 		writeSess, closeWrite, err := s.openEphemeral(ctx, req.Target)
 		if err != nil {
 			return err
 		}
 		defer closeWrite()
 
-		plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables)
+		plans, skipped, err := s.buildDataComparePlans(ctx, srcSess, dstSess, req.Source.Schema, req.Target.Schema, req.Tables, req.TableRules, req.Transforms)
 		if err != nil {
 			return err
 		}
+
+		audit := job.AuditSummary{
+			SourceDialect: string(srcSess.Dialect),
+			TargetDialect: string(dstSess.Dialect),
+			Tables:        make([]job.TableSyncAudit, 0, len(plans)+len(skipped)),
+			PostSQL:       []job.PostSQLAudit{},
+		}
 		for _, sk := range skipped {
 			rep.Warn(fmt.Sprintf("跳过表 %s：%s", sk.Table, sk.SkippedReason))
+			audit.Tables = append(audit.Tables, job.TableSyncAudit{
+				Table:    sk.Table,
+				SyncMode: sk.SyncMode,
+				Status:   "skipped",
+				Message:  sk.SkippedReason,
+			})
 		}
 		if len(plans) == 0 {
+			audit.DurationMs = time.Since(jobStart).Milliseconds()
+			rep.SetAuditSummary(&audit)
 			rep.Log("没有可同步的具主键公共表")
 			return nil
 		}
 
-		rep.SetTables(0, len(plans))
-		var totalApplied int64
-
-		// 第 1 阶段：按外键主表优先顺序流式执行 INSERT / UPDATE
-		if req.IncludeInsert || req.IncludeUpdate {
-			for idx, p := range plans {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				rep.SetStage(fmt.Sprintf("同步新增/变更 (%d/%d): %s", idx+1, len(plans), p.tableName))
-				var batch []string
-				flushBatch := func() error {
-					if len(batch) == 0 {
-						return nil
+		// 可选：同步前自动对目标涉及表执行 .dbbak 备份，作为割接回滚保险丝
+		if req.BackupBeforeSync {
+			if s.pipeline == nil {
+				rep.Warn("未注入数据搬运引擎，无法执行同步前自动备份")
+			} else {
+				bakTables := make([]string, 0, len(plans))
+				for _, p := range plans {
+					doIns, doUpd, doDel, isSkip := resolveTableSyncFlags(p.syncMode, req.IncludeInsert, req.IncludeUpdate, req.IncludeDelete)
+					if !isSkip && (doIns || doUpd || doDel) {
+						bakTables = append(bakTables, p.dstSchema.Name)
 					}
-					n, fErr := s.execDMLBatch(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, rep)
-					batch = batch[:0]
-					totalApplied += n
-					rep.SetRows(totalApplied, 0)
-					return fErr
 				}
-
-				var insCnt, updCnt int64
-				mErr := s.streamMergeTableDiff(ctx, srcSess, dstSess, p, func(kind string, srcRow, _ []core.Value, changedIdx []int) error {
-					if ctx.Err() != nil {
-						return ctx.Err()
+				if len(bakTables) > 0 {
+					rep.SetStage(fmt.Sprintf("同步前自动备份目标库 %d 张表 (.dbbak)", len(bakTables)))
+					bakPath, bakName, bErr := s.pipeline.RunBackupToArtifact(ctx, pipeline.BackupRequest{
+						ConnID:             req.Target.ConnID,
+						Database:           req.Target.Database,
+						Schema:             req.Target.Schema,
+						Tables:             bakTables,
+						ConsistentSnapshot: true,
+					}, rep, "pre_sync_backup")
+					if bErr != nil {
+						return core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止同步以保护目标库", bErr)
 					}
-					if kind == "insert" && req.IncludeInsert {
-						batch = append(batch, buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, srcRow))
-						insCnt++
-					} else if kind == "update" && req.IncludeUpdate {
-						batch = append(batch, buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, srcRow))
-						updCnt++
-					}
-					if len(batch) >= 200 {
-						return flushBatch()
-					}
-					return nil
-				})
-				if mErr != nil {
-					return mErr
-				}
-				if err := flushBatch(); err != nil {
-					return err
-				}
-				rep.Log("表 %s：新增 %d 行，更新 %d 行", p.tableName, insCnt, updCnt)
-				if !req.IncludeDelete {
-					rep.SetTables(idx+1, len(plans))
+					audit.BackupArtifact = bakName
+					rep.SetArtifact(bakPath, bakName)
+					rep.Log("已完成同步前目标库备份：%s", bakName)
 				}
 			}
 		}
 
-		// 第 2 阶段：若勾选删除，按外键子表优先（逆序）流式执行 DELETE
-		if req.IncludeDelete {
-			for i := len(plans) - 1; i >= 0; i-- {
-				p := plans[i]
+		// 可选：在目标写入连接上临时关闭外键检查（兼容自引用/循环外键）
+		restoreFK := func() {}
+		if req.DisableFKChecks {
+			_ = s.sessions.WithConn(ctx, writeSess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+				restoreFK = pipeline.ToggleSessionFKChecks(ctx, conn, writeSess.Dialect, true, rep)
+				return nil
+			})
+			defer func() {
+				_ = s.sessions.WithConn(context.Background(), writeSess.SessionID, func(_ driver.Conn, _ session.SessionSummary) error {
+					restoreFK()
+					return nil
+				})
+			}()
+		}
+
+		rep.SetTables(0, len(plans))
+		var totalApplied int64
+		auditByTable := make(map[string]*job.TableSyncAudit, len(plans))
+		for _, p := range plans {
+			mode := p.syncMode
+			if mode == "" {
+				mode = "global"
+			}
+			audit.Tables = append(audit.Tables, job.TableSyncAudit{
+				Table:    p.tableName,
+				SyncMode: mode,
+				Status:   "ok",
+			})
+			auditByTable[strings.ToLower(p.tableName)] = &audit.Tables[len(audit.Tables)-1]
+		}
+
+		// 第 1 阶段：按外键主表优先顺序流式执行 INSERT / UPDATE（同时统计并行期保留的目标独有行）
+		needDeletePlans := make([]tableComparePlan, 0)
+		for idx, p := range plans {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			doIns, doUpd, doDel, isSkip := resolveTableSyncFlags(p.syncMode, req.IncludeInsert, req.IncludeUpdate, req.IncludeDelete)
+			ta := auditByTable[strings.ToLower(p.tableName)]
+			if isSkip || (!doIns && !doUpd && !doDel) {
+				ta.Status = "skipped"
+				ta.Message = "当前表策略未启用任何写入动作"
+				rep.SetTables(idx+1, len(plans))
+				continue
+			}
+			if doDel {
+				needDeletePlans = append(needDeletePlans, p)
+			}
+			if !doIns && !doUpd {
+				continue
+			}
+
+			tStart := time.Now()
+			rep.SetStage(fmt.Sprintf("同步新增/变更 (%d/%d): %s", idx+1, len(plans), p.tableName))
+			var batch []string
+			var deferredSelfFK []string
+			var insCnt, updCnt, retainedCnt, failedCnt int64
+
+			flushBatch := func() error {
+				if len(batch) == 0 {
+					return nil
+				}
+				n, f, retryable, fErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, p.hasSelfFK && !req.DisableFKChecks, rep)
+				batch = batch[:0]
+				totalApplied += n
+				failedCnt += f
+				if len(retryable) > 0 {
+					deferredSelfFK = append(deferredSelfFK, retryable...)
+				}
+				rep.SetRows(totalApplied, 0)
+				return fErr
+			}
+
+			mErr := s.streamMergeTableDiff(ctx, srcSess, dstSess, p, req.Options, func(kind string, srcRow, _ []core.Value, changedIdx []int) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				doneIdx := len(plans) - i
-				rep.SetStage(fmt.Sprintf("同步删除多余行 (%d/%d): %s", doneIdx, len(plans), p.tableName))
+				switch kind {
+				case "insert":
+					if doIns {
+						writeVals := p.applyTransformsForWrite(srcRow, req.Options)
+						batch = append(batch, buildInsertDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, writeVals))
+						insCnt++
+					}
+				case "update":
+					if doUpd {
+						writeVals := p.applyTransformsForWrite(srcRow, req.Options)
+						batch = append(batch, buildUpdateDML(dstSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.commonCols, p.pkCols, p.pkIdxInCols, changedIdx, writeVals))
+						updCnt++
+					}
+				case "delete":
+					if !doDel {
+						retainedCnt++
+					}
+				}
+				if len(batch) >= 200 {
+					return flushBatch()
+				}
+				return nil
+			})
+			if mErr != nil {
+				ta.Status = "failed"
+				ta.Message = mErr.Error()
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				return mErr
+			}
+			if err := flushBatch(); err != nil {
+				ta.Status = "failed"
+				ta.Message = err.Error()
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				return err
+			}
+
+			// 自引用外键多轮收敛重试（例如树形 Department.ParentId -> Department.Id 父子节点乱序插入）
+			if len(deferredSelfFK) > 0 {
+				rep.Log("表 %s 检测到自引用外键约束，启动多轮依赖收敛重试（待重试 %d 条）", p.tableName, len(deferredSelfFK))
+				pending := deferredSelfFK
+				for round := 1; round <= 5 && len(pending) > 0; round++ {
+					n, _, nextPending, rErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, pending, req.SkipErrors, true, rep)
+					totalApplied += n
+					if rErr != nil {
+						return rErr
+					}
+					if len(nextPending) == len(pending) {
+						// 本轮无收敛，按 skipErrors 处理或报错
+						if !req.SkipErrors {
+							return core.NewError(core.CodeDBServer, fmt.Sprintf("表 %s 自引用外键多轮重试仍剩 %d 条无法满足约束（建议开启「临时关闭外键检查」）", p.tableName, len(nextPending)), nil)
+						}
+						failedCnt += int64(len(nextPending))
+						rep.Warn(fmt.Sprintf("表 %s 自引用外键重试未收敛，跳过 %d 条记录", p.tableName, len(nextPending)))
+						break
+					}
+					pending = nextPending
+				}
+			}
+
+			ta.InsertCount = insCnt
+			ta.UpdateCount = updCnt
+			ta.TargetRetained = retainedCnt
+			ta.FailedCount = failedCnt
+			ta.DurationMs += time.Since(tStart).Milliseconds()
+			audit.TotalInserted += insCnt
+			audit.TotalUpdated += updCnt
+			audit.TotalRetained += retainedCnt
+			audit.TotalFailed += failedCnt
+
+			rep.Log("表 %s：新增 %d 行，更新 %d 行，目标独有保留 %d 行（失败 %d 行）", p.tableName, insCnt, updCnt, retainedCnt, failedCnt)
+			if len(needDeletePlans) == 0 {
+				rep.SetTables(idx+1, len(plans))
+			}
+		}
+
+		// 第 2 阶段：对显式允许 DELETE 的表按外键子表优先（逆序）流式执行 DELETE
+		if len(needDeletePlans) > 0 {
+			for i := len(needDeletePlans) - 1; i >= 0; i-- {
+				p := needDeletePlans[i]
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				tStart := time.Now()
+				ta := auditByTable[strings.ToLower(p.tableName)]
+				doneIdx := len(needDeletePlans) - i
+				rep.SetStage(fmt.Sprintf("同步删除多余行 (%d/%d): %s", doneIdx, len(needDeletePlans), p.tableName))
 				var batch []string
+				var delCnt, failedCnt int64
 				flushBatch := func() error {
 					if len(batch) == 0 {
 						return nil
 					}
-					n, fErr := s.execDMLBatch(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, rep)
+					n, f, _, fErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, false, rep)
 					batch = batch[:0]
 					totalApplied += n
+					failedCnt += f
 					rep.SetRows(totalApplied, 0)
 					return fErr
 				}
 
-				var delCnt int64
-				mErr := s.streamMergeTableDiff(ctx, srcSess, dstSess, p, func(kind string, _, dstRow []core.Value, _ []int) error {
+				mErr := s.streamMergeTableDiff(ctx, srcSess, dstSess, p, req.Options, func(kind string, _, dstRow []core.Value, _ []int) error {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -430,48 +632,73 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 					return nil
 				})
 				if mErr != nil {
+					ta.Status = "failed"
+					ta.Message = mErr.Error()
+					audit.DurationMs = time.Since(jobStart).Milliseconds()
+					rep.SetAuditSummary(&audit)
 					return mErr
 				}
 				if err := flushBatch(); err != nil {
+					ta.Status = "failed"
+					ta.Message = err.Error()
+					audit.DurationMs = time.Since(jobStart).Milliseconds()
+					rep.SetAuditSummary(&audit)
 					return err
 				}
+				ta.DeleteCount = delCnt
+				ta.FailedCount += failedCnt
+				ta.DurationMs += time.Since(tStart).Milliseconds()
+				audit.TotalDeleted += delCnt
+				audit.TotalFailed += failedCnt
 				rep.Log("表 %s：删除目标多余 %d 行", p.tableName, delCnt)
-				rep.SetTables(doneIdx, len(plans))
+				rep.SetTables(doneIdx, len(needDeletePlans))
 			}
 		}
 
+		// 第 3 阶段：执行后置 SQL 钩子（如重置序列 setval / VACUUM ANALYZE）
+		if strings.TrimSpace(req.PostSQL) != "" {
+			rep.SetStage("执行后置 SQL 钩子")
+			var postAudits []job.PostSQLAudit
+			pErr := s.sessions.WithConn(ctx, writeSess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+				var e error
+				postAudits, e = pipeline.ExecPostSQLHooks(ctx, conn, req.PostSQL, req.SkipErrors, rep)
+				return e
+			})
+			audit.PostSQL = postAudits
+			if pErr != nil {
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				return pErr
+			}
+		}
+
+		audit.DurationMs = time.Since(jobStart).Milliseconds()
+		rep.SetAuditSummary(&audit)
 		return nil
 	})
 	return rec, nil
 }
 
-func (s *Service) execDMLBatch(
+func (s *Service) execDMLBatchEnhanced(
 	ctx context.Context,
 	sessionID string,
 	dial core.DialectId,
 	stmts []string,
 	skipErrors bool,
+	deferOnSelfFK bool,
 	rep *job.Reporter,
-) (int64, error) {
-	var applied int64
-	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+) (applied int64, failed int64, retryable []string, err error) {
+	err = s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
 		beginSQL := "BEGIN"
 		if dial.Family() == core.FamilyTSQL {
 			beginSQL = "BEGIN TRANSACTION"
 		}
 		inTx := false
-		if _, err := conn.ExecPlain(ctx, beginSQL); err == nil {
+		if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
 			inTx = true
 		}
 		for _, st := range stmts {
 			if _, e := conn.ExecPlain(ctx, st); e != nil {
-				if !skipErrors {
-					if inTx {
-						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-					}
-					return e
-				}
-				rep.Warn(fmt.Sprintf("跳过失败 DML：%v", e))
 				if dial.Family() == core.FamilyPGLike && inTx {
 					_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
 					if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
@@ -480,18 +707,30 @@ func (s *Service) execDMLBatch(
 						inTx = false
 					}
 				}
+				if deferOnSelfFK {
+					retryable = append(retryable, st)
+					continue
+				}
+				if !skipErrors {
+					if inTx {
+						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
+					}
+					return e
+				}
+				failed++
+				rep.Warn(fmt.Sprintf("跳过失败 DML：%v", e))
 				continue
 			}
 			applied++
 		}
 		if inTx {
-			if _, err := conn.ExecPlain(ctx, "COMMIT"); err != nil {
-				return err
+			if _, cErr := conn.ExecPlain(ctx, "COMMIT"); cErr != nil {
+				return cErr
 			}
 		}
 		return nil
 	})
-	return applied, err
+	return applied, failed, retryable, err
 }
 
 func (s *Service) buildDataComparePlans(
@@ -499,6 +738,8 @@ func (s *Service) buildDataComparePlans(
 	srcSess, dstSess session.OpenResult,
 	srcSchema, dstSchema string,
 	requestedTables []string,
+	tableRules []TableSyncRule,
+	transforms []pipeline.ColumnTransformRule,
 ) (plans []tableComparePlan, skipped []DataTableDiff, err error) {
 	srcList, err := s.catalog.ListTables(ctx, srcSess.SessionID, srcSchema)
 	if err != nil {
@@ -508,6 +749,8 @@ func (s *Service) buildDataComparePlans(
 	if err != nil {
 		return nil, nil, err
 	}
+
+	ruleMap := resolveTableRuleMap(tableRules)
 
 	srcMap := make(map[string]string)
 	for _, t := range srcList {
@@ -543,16 +786,46 @@ func (s *Service) buildDataComparePlans(
 
 	for _, name := range targetNames {
 		low := strings.ToLower(name)
+		rule := ruleMap[low]
+		if strings.EqualFold(strings.TrimSpace(rule.SyncMode), "skip") {
+			skipped = append(skipped, DataTableDiff{
+				Table:          name,
+				SyncMode:       "skip",
+				PrimaryKey:     []string{},
+				CommonColumns:  []string{},
+				IgnoredColumns: []string{},
+				SkippedReason:  "已按表策略锁定跳过 (skip)",
+				Diffs:          []DataRowDiff{},
+			})
+			continue
+		}
+
+		// 校验按表增量过滤条件 WHERE 片段（严防分号与注释注入）
+		srcWhere := cleanWherePrefix(rule.SourceWhere)
+		if srcWhere != "" {
+			if vErr := pipeline.ValidateSQLFragment(srcWhere, fmt.Sprintf("表 %s 源端过滤条件", name)); vErr != nil {
+				return nil, nil, vErr
+			}
+		}
+		dstWhere := cleanWherePrefix(rule.TargetWhere)
+		if dstWhere != "" {
+			if vErr := pipeline.ValidateSQLFragment(dstWhere, fmt.Sprintf("表 %s 目标端过滤条件", name)); vErr != nil {
+				return nil, nil, vErr
+			}
+		}
+
 		sName, sOK := srcMap[low]
 		dName, dOK := dstMap[low]
 		if !sOK || !dOK {
 			reason := "仅在一端存在，请先执行结构比对建表后再做数据比对"
 			skipped = append(skipped, DataTableDiff{
-				Table:         name,
-				PrimaryKey:    []string{},
-				CommonColumns: []string{},
-				SkippedReason: reason,
-				Diffs:         []DataRowDiff{},
+				Table:          name,
+				SyncMode:       rule.SyncMode,
+				PrimaryKey:     []string{},
+				CommonColumns:  []string{},
+				IgnoredColumns: []string{},
+				SkippedReason:  reason,
+				Diffs:          []DataRowDiff{},
 			})
 			continue
 		}
@@ -561,11 +834,13 @@ func (s *Service) buildDataComparePlans(
 		dstTS, dErr := s.catalog.IntrospectTable(ctx, dstSess.SessionID, dstSchema, dName)
 		if sErr != nil || dErr != nil {
 			skipped = append(skipped, DataTableDiff{
-				Table:         sName,
-				PrimaryKey:    []string{},
-				CommonColumns: []string{},
-				SkippedReason: "读取表结构失败",
-				Diffs:         []DataRowDiff{},
+				Table:          sName,
+				SyncMode:       rule.SyncMode,
+				PrimaryKey:     []string{},
+				CommonColumns:  []string{},
+				IgnoredColumns: []string{},
+				SkippedReason:  "读取表结构失败",
+				Diffs:          []DataRowDiff{},
 			})
 			continue
 		}
@@ -580,11 +855,13 @@ func (s *Service) buildDataComparePlans(
 		}
 		if len(pkCols) == 0 {
 			skipped = append(skipped, DataTableDiff{
-				Table:         sName,
-				PrimaryKey:    []string{},
-				CommonColumns: []string{},
-				SkippedReason: "表缺少主键约束（为避免全表笛卡尔积内存溢出，数据比对要求具备主键）",
-				Diffs:         []DataRowDiff{},
+				Table:          sName,
+				SyncMode:       rule.SyncMode,
+				PrimaryKey:     []string{},
+				CommonColumns:  []string{},
+				IgnoredColumns: []string{},
+				SkippedReason:  "表缺少主键约束（为避免全表笛卡尔积内存溢出，数据比对要求具备主键）",
+				Diffs:          []DataRowDiff{},
 			})
 			continue
 		}
@@ -594,7 +871,6 @@ func (s *Service) buildDataComparePlans(
 			dstColSet[strings.ToLower(c.Name)] = c.Name
 		}
 
-		// 检查全部主键列在目标表均存在
 		pkValid := true
 		for _, pk := range pkCols {
 			if _, ok := dstColSet[strings.ToLower(pk)]; !ok {
@@ -604,11 +880,13 @@ func (s *Service) buildDataComparePlans(
 		}
 		if !pkValid {
 			skipped = append(skipped, DataTableDiff{
-				Table:         sName,
-				PrimaryKey:    pkCols,
-				CommonColumns: []string{},
-				SkippedReason: "目标表缺少对应主键列，请先完成结构同步",
-				Diffs:         []DataRowDiff{},
+				Table:          sName,
+				SyncMode:       rule.SyncMode,
+				PrimaryKey:     pkCols,
+				CommonColumns:  []string{},
+				IgnoredColumns: []string{},
+				SkippedReason:  "目标表缺少对应主键列，请先完成结构同步",
+				Diffs:          []DataRowDiff{},
 			})
 			continue
 		}
@@ -630,22 +908,54 @@ func (s *Service) buildDataComparePlans(
 			pkIdx[i] = idx
 			pkLookup[idx] = true
 		}
+
+		ignoreSet := make(map[string]bool, len(rule.IgnoreColumns))
+		for _, ic := range rule.IgnoreColumns {
+			if t := strings.ToLower(strings.TrimSpace(ic)); t != "" {
+				ignoreSet[t] = true
+			}
+		}
+		ignoredActual := make([]string, 0, len(ignoreSet))
 		nonPK := make([]int, 0, len(commonCols)-len(pkIdx))
-		for i := range commonCols {
-			if !pkLookup[i] {
-				nonPK = append(nonPK, i)
+		for i, colName := range commonCols {
+			if pkLookup[i] {
+				continue
+			}
+			if ignoreSet[strings.ToLower(colName)] {
+				ignoredActual = append(ignoredActual, colName)
+				continue
+			}
+			nonPK = append(nonPK, i)
+		}
+
+		compiledTx, txErr := pipeline.CompileRowTransforms(sName, commonCols, transforms)
+		if txErr != nil {
+			return nil, nil, txErr
+		}
+
+		hasSelfFK := false
+		for _, fk := range dstTS.ForeignKeys {
+			if strings.EqualFold(fk.RefTable, dstTS.Name) {
+				hasSelfFK = true
+				break
 			}
 		}
 
 		rawSchemas = append(rawSchemas, *srcTS)
 		planByLower[low] = tableComparePlan{
 			tableName:   sName,
+			syncMode:    strings.ToLower(strings.TrimSpace(rule.SyncMode)),
+			sourceWhere: srcWhere,
+			targetWhere: dstWhere,
 			srcSchema:   *srcTS,
 			dstSchema:   *dstTS,
 			pkCols:      pkCols,
 			commonCols:  commonCols,
+			ignoredCols: ignoredActual,
 			pkIdxInCols: pkIdx,
 			nonPKIdx:    nonPK,
+			transforms:  compiledTx,
+			hasSelfFK:   hasSelfFK,
 		}
 	}
 
@@ -658,6 +968,14 @@ func (s *Service) buildDataComparePlans(
 		}
 	}
 	return plans, skipped, nil
+}
+
+func cleanWherePrefix(w string) string {
+	w = strings.TrimSpace(w)
+	if len(w) >= 6 && strings.EqualFold(w[:6], "where ") {
+		w = strings.TrimSpace(w[6:])
+	}
+	return w
 }
 
 // pkStreamReader O(1) 内存流式块读取器，逐行吐出按主键有序排列的游标记录
@@ -691,15 +1009,23 @@ func (r *pkStreamReader) next(ctx context.Context) ([]core.Value, bool, error) {
 	return row, true, nil
 }
 
-// streamMergeTableDiff 双端按主键 ORDER BY 流式归并对比，O(1) 内存复杂度
+// streamMergeTableDiff 双端按主键 ORDER BY 流式归并对比，O(1) 内存复杂度（支持按表 WHERE 窗口、比对前源端列变换与异构语义等价）
 func (s *Service) streamMergeTableDiff(
 	ctx context.Context,
 	srcSess, dstSess session.OpenResult,
 	plan tableComparePlan,
+	opts CompareOptions,
 	emit func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error,
 ) error {
-	srcSQL := buildOrderedSelectSQL(srcSess.Dialect, plan.srcSchema.Schema, plan.srcSchema.Name, plan.commonCols, plan.pkCols)
-	dstSQL := buildOrderedSelectSQL(dstSess.Dialect, plan.dstSchema.Schema, plan.dstSchema.Name, plan.commonCols, plan.pkCols)
+	srcSQL := buildOrderedSelectSQL(srcSess.Dialect, plan.srcSchema.Schema, plan.srcSchema.Name, plan.commonCols, plan.pkCols, plan.sourceWhere)
+	dstSQL := buildOrderedSelectSQL(dstSess.Dialect, plan.dstSchema.Schema, plan.dstSchema.Name, plan.commonCols, plan.pkCols, plan.targetWhere)
+
+	applySrcTransform := func(row []core.Value) []core.Value {
+		if opts.ApplyTransformsBeforeCompare && plan.transforms != nil && plan.transforms.RuleCount() > 0 {
+			return plan.transforms.ApplyRow(row)
+		}
+		return row
+	}
 
 	return s.sessions.WithConn(ctx, srcSess.SessionID, func(srcConn driver.Conn, _ session.SessionSummary) error {
 		srcCur, err := srcConn.Query(ctx, srcSQL)
@@ -722,6 +1048,9 @@ func (s *Service) streamMergeTableDiff(
 			if err != nil {
 				return err
 			}
+			if sHas {
+				sRow = applySrcTransform(sRow)
+			}
 			dRow, dHas, err := dr.next(ctx)
 			if err != nil {
 				return err
@@ -739,6 +1068,9 @@ func (s *Service) streamMergeTableDiff(
 					sRow, sHas, err = sr.next(ctx)
 					if err != nil {
 						return err
+					}
+					if sHas {
+						sRow = applySrcTransform(sRow)
 					}
 				case !sHas && dHas:
 					if err := emit("delete", nil, dRow, nil); err != nil {
@@ -758,6 +1090,9 @@ func (s *Service) streamMergeTableDiff(
 						if err != nil {
 							return err
 						}
+						if sHas {
+							sRow = applySrcTransform(sRow)
+						}
 					} else if cmp > 0 {
 						if err := emit("delete", nil, dRow, nil); err != nil {
 							return err
@@ -769,7 +1104,7 @@ func (s *Service) streamMergeTableDiff(
 					} else {
 						var changed []int
 						for _, ci := range plan.nonPKIdx {
-							if !valuesEqualForDiff(sRow[ci], dRow[ci]) {
+							if !valuesEqualWithOptions(sRow[ci], dRow[ci], opts) {
 								changed = append(changed, ci)
 							}
 						}
@@ -786,6 +1121,9 @@ func (s *Service) streamMergeTableDiff(
 						if err != nil {
 							return err
 						}
+						if sHas {
+							sRow = applySrcTransform(sRow)
+						}
 						dRow, dHas, err = dr.next(ctx)
 						if err != nil {
 							return err
@@ -798,7 +1136,7 @@ func (s *Service) streamMergeTableDiff(
 	})
 }
 
-func buildOrderedSelectSQL(d core.DialectId, schema, table string, cols, pkCols []string) string {
+func buildOrderedSelectSQL(d core.DialectId, schema, table string, cols, pkCols []string, whereClause string) string {
 	tblRef := quoteTableForDialect(schema, table, d)
 	qCols := make([]string, len(cols))
 	for i, c := range cols {
@@ -807,6 +1145,9 @@ func buildOrderedSelectSQL(d core.DialectId, schema, table string, cols, pkCols 
 	qPK := make([]string, len(pkCols))
 	for i, c := range pkCols {
 		qPK[i] = dialect.QuoteIdent(c, d, core.QuoteAuto) + " ASC"
+	}
+	if strings.TrimSpace(whereClause) != "" {
+		return fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s", strings.Join(qCols, ", "), tblRef, whereClause, strings.Join(qPK, ", "))
 	}
 	return fmt.Sprintf("SELECT %s FROM %s ORDER BY %s", strings.Join(qCols, ", "), tblRef, strings.Join(qPK, ", "))
 }
@@ -912,46 +1253,7 @@ func compareSingleValueOrder(a, b core.Value) int {
 }
 
 func valuesEqualForDiff(a, b core.Value) bool {
-	if a.Kind == core.KindNull && b.Kind == core.KindNull {
-		return true
-	}
-	if a.Kind == core.KindNull || b.Kind == core.KindNull {
-		return false
-	}
-	if a.Kind == b.Kind {
-		switch a.Kind {
-		case core.KindBool:
-			return a.Bool == b.Bool
-		case core.KindInt64:
-			return a.I64 == b.I64
-		case core.KindUint64:
-			return a.U64 == b.U64
-		case core.KindFloat64:
-			return math.Abs(a.F64-b.F64) <= 1e-12
-		case core.KindDecimal:
-			return normalizeDecimalString(a.Str) == normalizeDecimalString(b.Str)
-		case core.KindBytes:
-			return bytes.Equal(a.Bytes, b.Bytes)
-		case core.KindTemporal:
-			return a.Temporal.Sentinel == b.Temporal.Sentinel && a.Temporal.Raw == b.Temporal.Raw
-		default:
-			return a.Str == b.Str
-		}
-	}
-	// 跨方言类型兼容比对：布尔 vs 0/1 整数（MySQL TINYINT(1) / SQLite INTEGER vs PG BOOLEAN）
-	if a.Kind == core.KindBool && (b.Kind == core.KindInt64 || b.Kind == core.KindUint64) {
-		return (a.Bool && (b.I64 == 1 || b.U64 == 1)) || (!a.Bool && b.I64 == 0 && b.U64 == 0)
-	}
-	if b.Kind == core.KindBool && (a.Kind == core.KindInt64 || a.Kind == core.KindUint64) {
-		return (b.Bool && (a.I64 == 1 || a.U64 == 1)) || (!b.Bool && a.I64 == 0 && a.U64 == 0)
-	}
-	// 跨方言数值等价：如 Int64(100) vs Decimal("100.00") vs Float64(100)
-	if af, aOK := asNumericFloat(a); aOK {
-		if bf, bOK := asNumericFloat(b); bOK {
-			return math.Abs(af-bf) <= 1e-12
-		}
-	}
-	return pipeline.FormatValuePlainText(a) == pipeline.FormatValuePlainText(b)
+	return valuesEqualWithOptions(a, b, CompareOptions{})
 }
 
 func asNumericFloat(v core.Value) (float64, bool) {

@@ -434,7 +434,25 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
   ).json();
   assert(applySch.failed_count === 0 && applySch.executed_count >= 1, `结构同步应用失败: ${JSON.stringify(applySch)}`);
 
-  // 7.2 数据流式归并比对：源库 departments 只有 id=1，目标库 xferConn 有 id=1,2,3 → 应检出 2 行仅目标多余 (delete)
+  // 7.2 数据流式归并比对 + 差异复核表导出 + SyncProfile CRUD + 带前置 .dbbak 备份与后置 VACUUM 的增量同步审计验证
+  const profSaved = await (
+    await fetch(`${baseUrl}/api/v1/compare/profiles`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: '',
+        name: 'E2E割接方案',
+        description: '自动化验证方案',
+        config_json: JSON.stringify({ table_rules: [{ table: 'departments', sync_mode: 'upsert' }] }),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    })
+  ).json();
+  assert(profSaved.id, `保存 SyncProfile 失败: ${JSON.stringify(profSaved)}`);
+  const profList = await (await fetch(`${baseUrl}/api/v1/compare/profiles`)).json();
+  assert(profList.profiles?.some((p: any) => p.id === profSaved.id), 'SyncProfile 列表未包含刚保存的方案');
+
   const dataDiff1 = await (
     await fetch(`${baseUrl}/api/v1/compare/data`, {
       method: 'POST',
@@ -443,12 +461,28 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
         source: { conn_id: connRes.conn_id },
         target: { conn_id: xferConnRes.conn_id },
         tables: ['departments'],
+        options: { treat_empty_as_null: true, apply_transforms_before_compare: true },
       }),
     })
   ).json();
   assert(dataDiff1.total_delete === 2, `数据比对期望检出 2 行目标多余，实际: ${JSON.stringify(dataDiff1)}`);
 
-  // 提交后台流式同步任务把目标库收敛成与源库完全一致
+  const diffExpJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/export-diff`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { conn_id: connRes.conn_id },
+        target: { conn_id: xferConnRes.conn_id },
+        tables: ['departments'],
+        format: 'xlsx',
+      }),
+    })
+  ).json();
+  const diffExpDone = await waitJobDone(diffExpJob.id);
+  assert(diffExpDone.status === 'completed' && diffExpDone.rows_done === 2, `差异复核表导出失败: ${JSON.stringify(diffExpDone)}`);
+
+  // 提交后台流式同步任务（开启前置 .dbbak 备份 + 后置 VACUUM 钩子 + 结构化审计摘要）把目标库收敛成与源库完全一致
   const syncJob = await (
     await fetch(`${baseUrl}/api/v1/compare/data/apply`, {
       method: 'POST',
@@ -460,11 +494,67 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
         include_insert: true,
         include_update: true,
         include_delete: true,
+        backup_before_sync: true,
+        post_sql: 'VACUUM;',
       }),
     })
   ).json();
   const syncDone = await waitJobDone(syncJob.id);
-  assert(syncDone.status === 'completed' && syncDone.rows_done === 2, `后台数据同步任务失败: ${JSON.stringify(syncDone)}`);
+  assert(
+    syncDone.status === 'completed' &&
+      syncDone.rows_done === 2 &&
+      syncDone.audit_summary?.backup_artifact &&
+      syncDone.audit_summary?.post_sql?.length === 1,
+    `后台数据同步或审计摘要异常: ${JSON.stringify(syncDone)}`,
+  );
+
+  // 7.2b 离线 CSV 冲突 UPSERT + 列级值变换 验证
+  const upsertFd = new FormData();
+  upsertFd.append('file', new Blob(['id,dept_name\n1,架构部\\升级版\n'], { type: 'text/csv' }), 'upsert_dept.csv');
+  const upsertUp = await (await fetch(`${baseUrl}/api/v1/pipeline/upload`, { method: 'POST', body: upsertFd })).json();
+  const upsertJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: upsertUp.upload_id,
+        format: 'csv',
+        conn_id: xferConnRes.conn_id,
+        table: 'departments',
+        conflict_mode: 'upsert',
+        mappings: [
+          { mode: 'column', source_column: 'id', target_column: 'id' },
+          { mode: 'column', source_column: 'dept_name', target_column: 'dept_name' },
+        ],
+        transforms: [{ table: '*', column: 'dept_name', op: 'replace', from: '\\', to: '/' }],
+      }),
+    })
+  ).json();
+  const upsertDone = await waitJobDone(upsertJob.id);
+  assert(upsertDone.status === 'completed' && upsertDone.rows_done === 1, `UPSERT 列变换导入失败: ${JSON.stringify(upsertDone)}`);
+  // 还原 xferConnRes id=1 以便后续 dataDiff2 断言通过
+  const restoreOriginFd = new FormData();
+  restoreOriginFd.append('file', new Blob(['id,dept_name\n1,架构部\n'], { type: 'text/csv' }), 'restore_dept.csv');
+  const restoreOriginUp = await (await fetch(`${baseUrl}/api/v1/pipeline/upload`, { method: 'POST', body: restoreOriginFd })).json();
+  const restoreOriginJob = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: restoreOriginUp.upload_id,
+        format: 'csv',
+        conn_id: xferConnRes.conn_id,
+        table: 'departments',
+        conflict_mode: 'upsert',
+        mappings: [
+          { mode: 'column', source_column: 'id', target_column: 'id' },
+          { mode: 'column', source_column: 'dept_name', target_column: 'dept_name' },
+        ],
+      }),
+    })
+  ).json();
+  assert((await waitJobDone(restoreOriginJob.id)).status === 'completed', '还原部门名称应成功');
+  await fetch(`${baseUrl}/api/v1/compare/profiles/${profSaved.id}`, { method: 'DELETE' });
 
   const dataDiff2 = await (
     await fetch(`${baseUrl}/api/v1/compare/data`, {
@@ -779,14 +869,20 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '关闭任务中心' }).click();
     console.log('  [8/11] 数据搬运全联动下拉 + 部分导出 WHERE + 项目 upload 查找 + 可视化选表 + XLSX 产物验证通过');
 
-    // 9. Phase 6：打开顶栏「双向比对」工作室，在 UI-SQLite 与 T1-SQLite 间执行真实结构比对并验证差异 DDL 预览
+    // 9. Phase 6+：打开顶栏「双向比对」工作室，验证结构比对 + 增量迁移方案栏与逐表策略/列变换/割接保护配置弹窗
     currentStep = 'compare-studio';
     await page.locator('header').getByRole('button', { name: '双向比对' }).click();
     await page.getByRole('button', { name: '开始结构比对' }).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '开始结构比对' }).click();
     await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
     await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
-    console.log('  [9/11] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
+    await page.getByRole('button', { name: '数据比对' }).click();
+    await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: /逐表策略 \/ 列变换 \/ 割接保护/ }).click();
+    const syncCfgDialog = page.getByRole('dialog');
+    await syncCfgDialog.getByText('生产增量迁移与并行割接策略配置').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
+    console.log('  [9/11] 双向比对工作室 + 生产增量迁移方案与逐表策略/列变换/割接配置验证通过');
 
     // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
     currentStep = 'dba-monitor-and-explain';
