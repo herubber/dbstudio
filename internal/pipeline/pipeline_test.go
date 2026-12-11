@@ -186,8 +186,8 @@ func TestPipeline7In1FullFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("暂存 CSV 失败: %v", err)
 	}
-	prev, err := svc.PreviewImport(ctx, csvUpID, "more_cats.csv", "csv", dstConn.ConnID, "", "", "categories")
-	if err != nil || len(prev.AutoMappings) != 2 || prev.EstimatedRows != 2 {
+	prev, err := svc.PreviewImport(ctx, csvUpID, "more_cats.csv", "csv", "", dstConn.ConnID, "", "", "categories")
+	if err != nil || len(prev.AutoMappings) != 2 || prev.EstimatedRows != 2 || len(prev.TargetColumns) != 2 {
 		t.Fatalf("导入预检异常: %+v err=%v", prev, err)
 	}
 	impJob, err := svc.StartImport(ImportRequest{

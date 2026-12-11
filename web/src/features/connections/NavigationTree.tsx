@@ -11,6 +11,7 @@ import {
   Eye,
   FilePlus2,
   Folder,
+  FolderOpen,
   KeyRound,
   Link2,
   Loader2,
@@ -132,13 +133,29 @@ export function NavigationTree() {
     const q = filter.trim().toLowerCase();
     const list = connsQuery.data ?? [];
     if (!q) return list;
-    return list.filter(
-      (c) =>
+    return list.filter((c) => {
+      if (
         c.name.toLowerCase().includes(q) ||
         c.driver.toLowerCase().includes(q) ||
-        (c.group ?? '').toLowerCase().includes(q),
-    );
-  }, [connsQuery.data, filter]);
+        (c.group ?? '').toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      // 若已展开库中存在匹配表名/视图名/函数名，同样保留所属连接
+      const cid = c.conn_id ?? '';
+      const prefix = `${cid}::`;
+      for (const [k, cache] of Object.entries(dbObjects)) {
+        if (!k.startsWith(prefix)) continue;
+        for (const tbls of Object.values(cache.tablesBySchema)) {
+          if (tbls.some((t) => t.name.toLowerCase().includes(q))) return true;
+        }
+        for (const rts of Object.values(cache.routinesBySchema)) {
+          if (rts.some((r) => r.name.toLowerCase().includes(q))) return true;
+        }
+      }
+      return false;
+    });
+  }, [connsQuery.data, filter, dbObjects]);
 
   const groupedConnections = useMemo(() => {
     const groups = new Map<string, ConnectionProfile[]>();
@@ -516,319 +533,539 @@ export function NavigationTree() {
 
   const renderSchemaContent = (conn: ConnectionProfile, dbName: string, dbKey: string, schemaName: string) => {
     const cache = dbObjects[dbKey];
-    const tables = cache?.tablesBySchema[schemaName] ?? [];
-    const routines = cache?.routinesBySchema[schemaName] ?? [];
-    const baseTables = tables.filter((t) => t.kind === 'table');
-    const views = tables.filter((t) => t.kind !== 'table');
+    const allTables = cache?.tablesBySchema[schemaName] ?? [];
+    const allRoutines = cache?.routinesBySchema[schemaName] ?? [];
+
+    // 若用户输入了过滤词且并非专门匹配连接名/分组/方言，则同步按对象名过滤
+    const q = filter.trim().toLowerCase();
+    const connMatchedDirectly =
+      q !== '' &&
+      (conn.name.toLowerCase().includes(q) ||
+        conn.driver.toLowerCase().includes(q) ||
+        (conn.group ?? '').toLowerCase().includes(q));
+    const objQuery = q && !connMatchedDirectly ? q : '';
+
+    const rawBaseTables = allTables.filter((t) => t.kind === 'table');
+    const rawViews = allTables.filter((t) => t.kind !== 'table');
+    const rawFuncs = allRoutines.filter((r) => r.kind !== 'trigger');
+    const rawTriggers = allRoutines.filter((r) => r.kind === 'trigger');
+
+    const baseTables = objQuery
+      ? rawBaseTables.filter((t) => t.name.toLowerCase().includes(objQuery))
+      : rawBaseTables;
+    const views = objQuery
+      ? rawViews.filter((v) => v.name.toLowerCase().includes(objQuery))
+      : rawViews;
+    const funcs = objQuery
+      ? rawFuncs.filter((r) => r.name.toLowerCase().includes(objQuery))
+      : rawFuncs;
+    const triggers = objQuery
+      ? rawTriggers.filter((r) => r.name.toLowerCase().includes(objQuery))
+      : rawTriggers;
+
+    const catPrefix = `cat:${dbKey}:${schemaName}`;
+    const tablesCatKey = `${catPrefix}:tables`;
+    const viewsCatKey = `${catPrefix}:views`;
+    const funcsCatKey = `${catPrefix}:funcs`;
+    const triggersCatKey = `${catPrefix}:triggers`;
+
+    // 推荐折叠策略：表文件夹默认自动展开，其余分类默认折叠；输入对象过滤词命中时自动展开对应文件夹
+    const tablesOpen = objQuery ? baseTables.length > 0 : expanded[tablesCatKey] !== false;
+    const viewsOpen = objQuery ? views.length > 0 : Boolean(expanded[viewsCatKey]);
+    const funcsOpen = objQuery ? funcs.length > 0 : Boolean(expanded[funcsCatKey]);
+    const triggersOpen = objQuery ? triggers.length > 0 : Boolean(expanded[triggersCatKey]);
+
+    const toggleCategory = (key: string, currentOpen: boolean) => {
+      setExpanded((prev) => ({ ...prev, [key]: !currentOpen }));
+    };
 
     return (
-      <div className="pl-3 space-y-0.5">
-        {/* 表 */}
-        {baseTables.map((tbl) => {
-          const tKey = `${dbKey}::${schemaName}::${tbl.name}`;
-          const tNodeKey = `tbl:${tKey}`;
-          const isOpen = Boolean(expanded[tNodeKey]);
-          const ts = tableSchemas[tKey];
-          return (
-            <div key={`t-${tbl.name}`}>
-              <div
-                onClick={() => handleToggleTable(dbKey, schemaName, tbl.name)}
-                onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, tbl.name)}
-                onContextMenu={(e) => {
-                  const opened = openedDatabases[dbKey];
-                  if (!opened) return;
-                  showTreeMenu(e, [
-                    { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
-                    { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
-                    { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'select') },
-                    { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'insert') },
-                    { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'update') },
-                    { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'create') },
-                    { label: '查看原文源码', onClick: () => void handleViewSource(dbKey, 'table', schemaName, tbl.name) },
-                    {
-                      label: '后台流式导出 (Excel/CSV/JSON/SQL)...',
-                      divider: true,
-                      onClick: () =>
-                        openTransferModal({
-                          initialTab: 'export',
-                          connId: conn.conn_id!,
-                          database: dbName,
-                          schema: schemaName,
-                          table: tbl.name,
-                        }),
-                    },
-                    {
-                      label: '导入文件到此表...',
-                      onClick: () =>
-                        openTransferModal({
-                          initialTab: 'import',
-                          connId: conn.conn_id!,
-                          database: dbName,
-                          schema: schemaName,
-                          table: tbl.name,
-                        }),
-                    },
-                    {
-                      label: '复制到新表 / 跨库迁移...',
-                      onClick: () =>
-                        openTransferModal({
-                          initialTab: 'transfer',
-                          connId: conn.conn_id!,
-                          database: dbName,
-                          schema: schemaName,
-                          table: tbl.name,
-                        }),
-                    },
-                    {
-                      label: '单表结构 / 数据比对...',
-                      onClick: () =>
-                        openCompareTab({
-                          mode: 'data',
-                          connId: conn.conn_id!,
-                          connName: conn.name,
-                          driver: conn.driver,
-                          database: dbName,
-                          schema: schemaName,
-                          tableName: tbl.name,
-                        }),
-                    },
-                    {
-                      label: '重命名表...',
-                      divider: true,
-                      onClick: () =>
-                        setOpTarget({
-                          sessionId: opened.sessionId,
-                          driver: conn.driver,
-                          action: 'rename_table',
-                          kind: 'table',
-                          schema: schemaName,
-                          name: tbl.name,
-                          title: `重命名表 ${tbl.name}`,
-                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                        }),
-                    },
-                    {
-                      label: '复制表结构...',
-                      onClick: () =>
-                        setOpTarget({
-                          sessionId: opened.sessionId,
-                          driver: conn.driver,
-                          action: 'duplicate_table_structure',
-                          kind: 'table',
-                          schema: schemaName,
-                          name: tbl.name,
-                          title: `复制表结构 ${tbl.name}`,
-                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                        }),
-                    },
-                    {
-                      label: '清空表数据 (TRUNCATE)',
-                      danger: true,
-                      onClick: () =>
-                        setOpTarget({
-                          sessionId: opened.sessionId,
-                          driver: conn.driver,
-                          action: 'truncate_table',
-                          kind: 'table',
-                          schema: schemaName,
-                          name: tbl.name,
-                          title: `清空表 ${tbl.name}`,
-                          danger: true,
-                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                        }),
-                    },
-                    {
-                      label: '删除表 (DROP TABLE)',
-                      danger: true,
-                      onClick: () =>
-                        setOpTarget({
-                          sessionId: opened.sessionId,
-                          driver: conn.driver,
-                          action: 'drop_object',
-                          kind: 'table',
-                          schema: schemaName,
-                          name: tbl.name,
-                          title: `删除表 ${tbl.name}`,
-                          danger: true,
-                          onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                        }),
-                    },
-                  ]);
-                }}
-                className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                title={tbl.comment ? `${tbl.name} — ${tbl.comment}（右键运维 / 双击看数据）` : `${tbl.name}（右键运维 / 双击查看数据）`}
-              >
-                {loadingKeys[tNodeKey] ? (
-                  <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
-                ) : isOpen ? (
-                  <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                ) : (
-                  <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                )}
-                <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
-                <span className="truncate flex-1 text-xs">{tbl.name}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter');
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                  title="可视化设计表"
-                >
-                  <TableProperties className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openTableDataTab(conn, dbName, schemaName, tbl.name);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                  title="打开表数据"
-                >
-                  <Eye className="w-3 h-3" />
-                </button>
-              </div>
-
-              {isOpen && ts && (
-                <div className="pl-5 py-0.5 space-y-0.5 border-l border-[var(--border-subtle)] ml-2.5 text-[11px] text-[var(--text-secondary)]">
-                  {ts.columns.map((col) => (
-                    <div key={col.name} className="flex items-center gap-1.5 py-0.5 px-1 rounded hover:bg-[var(--bg-hover)]">
-                      {col.is_primary_key ? (
-                        <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />
-                      ) : (
-                        <Columns3 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      )}
-                      <span className="text-[var(--text-primary)] truncate">{col.name}</span>
-                      <span className="text-[10px] text-[var(--text-muted)] font-mono-code truncate ml-auto">
-                        {col.data_type}
-                      </span>
-                    </div>
-                  ))}
-                  {ts.indexes.map((idx) => (
-                    <div key={`idx-${idx.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
-                      <Zap className="w-3 h-3 text-sky-400 shrink-0" />
-                      <span className="truncate">
-                        {idx.unique ? 'UNIQUE ' : 'IDX '}
-                        {idx.name} ({idx.columns.join(', ')})
-                      </span>
-                    </div>
-                  ))}
-                  {ts.foreign_keys.map((fk) => (
-                    <div key={`fk-${fk.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
-                      <Link2 className="w-3 h-3 text-purple-400 shrink-0" />
-                      <span className="truncate">
-                        FK {fk.columns.join(',')} → {fk.ref_table}({fk.ref_columns.join(',')})
-                      </span>
-                    </div>
-                  ))}
-                  {ts.triggers.map((tr) => (
-                    <div key={`tr-${tr.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
-                      <Code2 className="w-3 h-3 text-amber-400 shrink-0" />
-                      <span className="truncate">TRIGGER {tr.name}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        {/* 视图与物化视图 */}
-        {views.map((v) => {
-          const objKind = v.kind === 'mview' ? 'mview' : 'view';
-          return (
-            <div
-              key={`v-${v.name}`}
-              onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
-              onContextMenu={(e) => {
-                const opened = openedDatabases[dbKey];
-                if (!opened) return;
-                showTreeMenu(e, [
-                  { label: '打开视图数据', onClick: () => openTableDataTab(conn, dbName, schemaName, v.name) },
-                  { label: '查看视图源码', onClick: () => void handleViewSource(dbKey, objKind, schemaName, v.name) },
-                  {
-                    label: '删除视图 (DROP)',
-                    danger: true,
-                    divider: true,
-                    onClick: () =>
-                      setOpTarget({
-                        sessionId: opened.sessionId,
-                        driver: conn.driver,
-                        action: 'drop_object',
-                        kind: objKind,
-                        schema: schemaName,
-                        name: v.name,
-                        title: `删除视图 ${v.name}`,
-                        danger: true,
-                        onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                      }),
-                  },
-                ]);
-              }}
-              className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-            >
-              <span className="w-3 shrink-0" />
-              <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="truncate flex-1 text-xs">{v.name}</span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleViewSource(dbKey, objKind, schemaName, v.name);
-                }}
-                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                title="查看视图源码"
-              >
-                <Code2 className="w-3 h-3" />
-              </button>
-            </div>
-          );
-        })}
-
-        {/* 程序体（函数/过程/触发器） */}
-        {routines.map((rt) => (
+      <div className="pl-2.5 space-y-0.5">
+        {/* 分类文件夹 1：表（默认自动展开） */}
+        <div>
           <div
-            key={`r-${rt.kind}-${rt.name}`}
-            onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+            data-testid={`tree-folder-tables-${dbName}`}
+            onClick={() => toggleCategory(tablesCatKey, tablesOpen)}
             onContextMenu={(e) => {
-              const opened = openedDatabases[dbKey];
-              if (!opened) return;
               showTreeMenu(e, [
-                { label: '查看精确源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                { label: '新建表（可视化设计表）', onClick: () => openTableDesignerTab(conn, dbName, schemaName, '', 'create') },
+                { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, dbName, schemaName) },
+                { label: '导出数据字典 (离线 HTML)', divider: true, onClick: () => void handleExportDictionary(dbKey, schemaName, 'html') },
+                { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(dbKey, schemaName, 'markdown') },
                 {
-                  label: `删除 ${rt.kind.toUpperCase()}`,
-                  danger: true,
+                  label: '.dbbak 逻辑备份...',
                   divider: true,
-                  onClick: () =>
-                    setOpTarget({
-                      sessionId: opened.sessionId,
-                      driver: conn.driver,
-                      action: 'drop_object',
-                      kind: rt.kind,
-                      schema: schemaName,
-                      name: rt.name,
-                      title: `删除 ${rt.kind} ${rt.name}`,
-                      danger: true,
-                      onSuccess: () => void openDatabaseNode(conn, dbName, true),
-                    }),
+                  onClick: () => openTransferModal({ initialTab: 'backup', connId: conn.conn_id!, database: dbName, schema: schemaName }),
                 },
+                {
+                  label: '跨库在线传输...',
+                  onClick: () => openTransferModal({ initialTab: 'transfer', connId: conn.conn_id!, database: dbName, schema: schemaName }),
+                },
+                { label: '刷新表目录', divider: true, onClick: () => void openDatabaseNode(conn, dbName, true) },
               ]);
             }}
-            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-            title="双击查看数据库精确原文源码，右键可删除"
+            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
           >
-            <span className="w-3 shrink-0" />
-            <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="truncate flex-1 text-xs">{rt.name}</span>
-            <span className="text-[10px] text-[var(--text-muted)] uppercase">{rt.kind.slice(0, 4)}</span>
+            {tablesOpen ? (
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            )}
+            {tablesOpen ? (
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">表</span>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({baseTables.length})</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openTableDesignerTab(conn, dbName, schemaName, '', 'create');
+              }}
+              className="ml-auto opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              title="新建表"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
           </div>
-        ))}
 
-        {baseTables.length === 0 && views.length === 0 && routines.length === 0 && (
-          <div className="px-4 py-1 text-[11px] text-[var(--text-muted)]">空对象目录</div>
-        )}
+          {tablesOpen && (
+            <div className="pl-3 space-y-0.5 border-l border-[var(--border-subtle)]/60 ml-2.5">
+              {baseTables.length === 0 ? (
+                <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无数据表</div>
+              ) : (
+                baseTables.map((tbl) => {
+                  const tKey = `${dbKey}::${schemaName}::${tbl.name}`;
+                  const tNodeKey = `tbl:${tKey}`;
+                  const isOpen = Boolean(expanded[tNodeKey]);
+                  const ts = tableSchemas[tKey];
+                  return (
+                    <div key={`t-${tbl.name}`}>
+                      <div
+                        onClick={() => handleToggleTable(dbKey, schemaName, tbl.name)}
+                        onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, tbl.name)}
+                        onContextMenu={(e) => {
+                          const opened = openedDatabases[dbKey];
+                          if (!opened) return;
+                          showTreeMenu(e, [
+                            { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
+                            { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
+                            { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'select') },
+                            { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'insert') },
+                            { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'update') },
+                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'create') },
+                            { label: '查看原文源码', onClick: () => void handleViewSource(dbKey, 'table', schemaName, tbl.name) },
+                            {
+                              label: '后台流式导出 (Excel/CSV/JSON/SQL)...',
+                              divider: true,
+                              onClick: () =>
+                                openTransferModal({
+                                  initialTab: 'export',
+                                  connId: conn.conn_id!,
+                                  database: dbName,
+                                  schema: schemaName,
+                                  table: tbl.name,
+                                }),
+                            },
+                            {
+                              label: '导入文件到此表...',
+                              onClick: () =>
+                                openTransferModal({
+                                  initialTab: 'import',
+                                  connId: conn.conn_id!,
+                                  database: dbName,
+                                  schema: schemaName,
+                                  table: tbl.name,
+                                }),
+                            },
+                            {
+                              label: '复制到新表 / 跨库迁移...',
+                              onClick: () =>
+                                openTransferModal({
+                                  initialTab: 'transfer',
+                                  connId: conn.conn_id!,
+                                  database: dbName,
+                                  schema: schemaName,
+                                  table: tbl.name,
+                                }),
+                            },
+                            {
+                              label: '单表结构 / 数据比对...',
+                              onClick: () =>
+                                openCompareTab({
+                                  mode: 'data',
+                                  connId: conn.conn_id!,
+                                  connName: conn.name,
+                                  driver: conn.driver,
+                                  database: dbName,
+                                  schema: schemaName,
+                                  tableName: tbl.name,
+                                }),
+                            },
+                            {
+                              label: '重命名表...',
+                              divider: true,
+                              onClick: () =>
+                                setOpTarget({
+                                  sessionId: opened.sessionId,
+                                  driver: conn.driver,
+                                  action: 'rename_table',
+                                  kind: 'table',
+                                  schema: schemaName,
+                                  name: tbl.name,
+                                  title: `重命名表 ${tbl.name}`,
+                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                }),
+                            },
+                            {
+                              label: '复制表结构...',
+                              onClick: () =>
+                                setOpTarget({
+                                  sessionId: opened.sessionId,
+                                  driver: conn.driver,
+                                  action: 'duplicate_table_structure',
+                                  kind: 'table',
+                                  schema: schemaName,
+                                  name: tbl.name,
+                                  title: `复制表结构 ${tbl.name}`,
+                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                }),
+                            },
+                            {
+                              label: '清空表数据 (TRUNCATE)',
+                              danger: true,
+                              onClick: () =>
+                                setOpTarget({
+                                  sessionId: opened.sessionId,
+                                  driver: conn.driver,
+                                  action: 'truncate_table',
+                                  kind: 'table',
+                                  schema: schemaName,
+                                  name: tbl.name,
+                                  title: `清空表 ${tbl.name}`,
+                                  danger: true,
+                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                }),
+                            },
+                            {
+                              label: '删除表 (DROP TABLE)',
+                              danger: true,
+                              onClick: () =>
+                                setOpTarget({
+                                  sessionId: opened.sessionId,
+                                  driver: conn.driver,
+                                  action: 'drop_object',
+                                  kind: 'table',
+                                  schema: schemaName,
+                                  name: tbl.name,
+                                  title: `删除表 ${tbl.name}`,
+                                  danger: true,
+                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                }),
+                            },
+                          ]);
+                        }}
+                        className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                        title={tbl.comment ? `${tbl.name} — ${tbl.comment}（右键运维 / 双击看数据）` : `${tbl.name}（右键运维 / 双击查看数据）`}
+                      >
+                        {loadingKeys[tNodeKey] ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
+                        ) : isOpen ? (
+                          <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                        )}
+                        <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        <span className="truncate flex-1 text-xs">{tbl.name}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter');
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                          title="可视化设计表"
+                        >
+                          <TableProperties className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTableDataTab(conn, dbName, schemaName, tbl.name);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                          title="打开表数据"
+                        >
+                          <Eye className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {isOpen && ts && (
+                        <div className="pl-5 py-0.5 space-y-0.5 border-l border-[var(--border-subtle)] ml-2.5 text-[11px] text-[var(--text-secondary)]">
+                          {ts.columns.map((col) => (
+                            <div key={col.name} className="flex items-center gap-1.5 py-0.5 px-1 rounded hover:bg-[var(--bg-hover)]">
+                              {col.is_primary_key ? (
+                                <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />
+                              ) : (
+                                <Columns3 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                              )}
+                              <span className="text-[var(--text-primary)] truncate">{col.name}</span>
+                              <span className="text-[10px] text-[var(--text-muted)] font-mono-code truncate ml-auto">
+                                {col.data_type}
+                              </span>
+                            </div>
+                          ))}
+                          {ts.indexes.map((idx) => (
+                            <div key={`idx-${idx.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
+                              <Zap className="w-3 h-3 text-sky-400 shrink-0" />
+                              <span className="truncate">
+                                {idx.unique ? 'UNIQUE ' : 'IDX '}
+                                {idx.name} ({idx.columns.join(', ')})
+                              </span>
+                            </div>
+                          ))}
+                          {ts.foreign_keys.map((fk) => (
+                            <div key={`fk-${fk.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
+                              <Link2 className="w-3 h-3 text-purple-400 shrink-0" />
+                              <span className="truncate">
+                                FK {fk.columns.join(',')} → {fk.ref_table}({fk.ref_columns.join(',')})
+                              </span>
+                            </div>
+                          ))}
+                          {ts.triggers.map((tr) => (
+                            <div key={`tr-${tr.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
+                              <Code2 className="w-3 h-3 text-amber-400 shrink-0" />
+                              <span className="truncate">TRIGGER {tr.name}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 分类文件夹 2：视图与物化视图（默认折叠） */}
+        <div>
+          <div
+            data-testid={`tree-folder-views-${dbName}`}
+            onClick={() => toggleCategory(viewsCatKey, viewsOpen)}
+            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+          >
+            {viewsOpen ? (
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            )}
+            {viewsOpen ? (
+              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">视图</span>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({views.length})</span>
+          </div>
+
+          {viewsOpen && (
+            <div className="pl-3 space-y-0.5 border-l border-[var(--border-subtle)]/60 ml-2.5">
+              {views.length === 0 ? (
+                <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无视图</div>
+              ) : (
+                views.map((v) => {
+                  const objKind = v.kind === 'mview' ? 'mview' : 'view';
+                  return (
+                    <div
+                      key={`v-${v.name}`}
+                      onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
+                      onContextMenu={(e) => {
+                        const opened = openedDatabases[dbKey];
+                        if (!opened) return;
+                        showTreeMenu(e, [
+                          { label: '打开视图数据', onClick: () => openTableDataTab(conn, dbName, schemaName, v.name) },
+                          { label: '查看视图源码', onClick: () => void handleViewSource(dbKey, objKind, schemaName, v.name) },
+                          {
+                            label: '删除视图 (DROP)',
+                            danger: true,
+                            divider: true,
+                            onClick: () =>
+                              setOpTarget({
+                                sessionId: opened.sessionId,
+                                driver: conn.driver,
+                                action: 'drop_object',
+                                kind: objKind,
+                                schema: schemaName,
+                                name: v.name,
+                                title: `删除视图 ${v.name}`,
+                                danger: true,
+                                onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                              }),
+                          },
+                        ]);
+                      }}
+                      className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate flex-1 text-xs">{v.name}</span>
+                      {v.kind === 'mview' && (
+                        <span className="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-400">MV</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleViewSource(dbKey, objKind, schemaName, v.name);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                        title="查看视图源码"
+                      >
+                        <Code2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 分类文件夹 3：函数与存储过程（默认折叠） */}
+        <div>
+          <div
+            data-testid={`tree-folder-routines-${dbName}`}
+            onClick={() => toggleCategory(funcsCatKey, funcsOpen)}
+            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+          >
+            {funcsOpen ? (
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            )}
+            {funcsOpen ? (
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">函数 / 过程</span>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({funcs.length})</span>
+          </div>
+
+          {funcsOpen && (
+            <div className="pl-3 space-y-0.5 border-l border-[var(--border-subtle)]/60 ml-2.5">
+              {funcs.length === 0 ? (
+                <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无函数或存储过程</div>
+              ) : (
+                funcs.map((rt) => (
+                  <div
+                    key={`r-${rt.kind}-${rt.name}`}
+                    onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+                    onContextMenu={(e) => {
+                      const opened = openedDatabases[dbKey];
+                      if (!opened) return;
+                      showTreeMenu(e, [
+                        { label: '查看精确源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                        {
+                          label: `删除 ${rt.kind.toUpperCase()}`,
+                          danger: true,
+                          divider: true,
+                          onClick: () =>
+                            setOpTarget({
+                              sessionId: opened.sessionId,
+                              driver: conn.driver,
+                              action: 'drop_object',
+                              kind: rt.kind,
+                              schema: schemaName,
+                              name: rt.name,
+                              title: `删除 ${rt.kind} ${rt.name}`,
+                              danger: true,
+                              onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                            }),
+                        },
+                      ]);
+                    }}
+                    className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                    title="双击查看数据库精确原文源码，右键可删除"
+                  >
+                    <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate flex-1 text-xs">{rt.name}</span>
+                    <span className="text-[10px] text-[var(--text-muted)] uppercase">{rt.kind.slice(0, 4)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 分类文件夹 4：触发器（默认折叠） */}
+        <div>
+          <div
+            data-testid={`tree-folder-triggers-${dbName}`}
+            onClick={() => toggleCategory(triggersCatKey, triggersOpen)}
+            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+          >
+            {triggersOpen ? (
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            )}
+            {triggersOpen ? (
+              <FolderOpen className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">触发器</span>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({triggers.length})</span>
+          </div>
+
+          {triggersOpen && (
+            <div className="pl-3 space-y-0.5 border-l border-[var(--border-subtle)]/60 ml-2.5">
+              {triggers.length === 0 ? (
+                <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无触发器</div>
+              ) : (
+                triggers.map((rt) => (
+                  <div
+                    key={`tr-${rt.name}`}
+                    onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+                    onContextMenu={(e) => {
+                      const opened = openedDatabases[dbKey];
+                      if (!opened) return;
+                      showTreeMenu(e, [
+                        { label: '查看触发器源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                        {
+                          label: '删除触发器 (DROP TRIGGER)',
+                          danger: true,
+                          divider: true,
+                          onClick: () =>
+                            setOpTarget({
+                              sessionId: opened.sessionId,
+                              driver: conn.driver,
+                              action: 'drop_object',
+                              kind: rt.kind,
+                              schema: schemaName,
+                              name: rt.name,
+                              title: `删除触发器 ${rt.name}`,
+                              danger: true,
+                              onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                            }),
+                        },
+                      ]);
+                    }}
+                    className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                    title="双击查看触发器源码，右键可删除"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    <span className="truncate flex-1 text-xs">{rt.name}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -854,7 +1091,7 @@ export function NavigationTree() {
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤连接 / 分组 / 方言..."
+            placeholder="过滤连接 / 分组 / 方言 / 表与对象名..."
             className="w-full pl-7 pr-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border-subtle)] focus:border-[var(--accent-primary)] focus:outline-none"
           />
         </div>

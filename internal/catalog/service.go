@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"sync"
 
 	"dbstudio/internal/driver"
 	"dbstudio/internal/session"
@@ -10,10 +11,16 @@ import (
 // Service 面向会话层的统一系统目录服务，统一经 SessionManager.WithConn 借出连接直查，绝不另建连接池
 type Service struct {
 	sessions *session.Manager
+
+	browseMu    sync.RWMutex
+	browseCache map[string]browseCacheEntry
 }
 
 func NewService(sessions *session.Manager) *Service {
-	return &Service{sessions: sessions}
+	return &Service{
+		sessions:    sessions,
+		browseCache: make(map[string]browseCacheEntry),
+	}
 }
 
 func (s *Service) ListDatabases(ctx context.Context, sessionID string) ([]DatabaseInfo, error) {

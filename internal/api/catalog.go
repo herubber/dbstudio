@@ -65,7 +65,31 @@ type ObjectSourceResponse struct {
 	}
 }
 
+type BrowseCatalogHTTPRequest struct {
+	Body catalog.BrowseRequest
+}
+
+type BrowseCatalogHTTPResponse struct {
+	Body catalog.BrowseResult
+}
+
 func (s *Server) registerCatalogRoutes() {
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "browseCatalog",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/catalog/browse",
+		Summary:     "按连接 ID 速查库/模式/表/列联动元数据（用于数据搬运、比对等下拉提示）",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *BrowseCatalogHTTPRequest) (*BrowseCatalogHTTPResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		res, err := s.catalog.Browse(ctx, req.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &BrowseCatalogHTTPResponse{Body: res}, nil
+	})
 	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "listDatabases",
 		Method:      http.MethodGet,

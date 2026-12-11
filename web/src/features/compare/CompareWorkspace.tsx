@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
+import { useCatalogBrowse } from '@/shared/api/useCatalogBrowse';
 import {
   extractApiError,
   type DataCompareReport,
@@ -28,6 +29,7 @@ import {
   type SchemaCompareReport,
   type SchemaDiffItem,
 } from '@/shared/api/types';
+import { ComboInput } from '@/shared/ui/ComboInput';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
@@ -105,6 +107,29 @@ export function CompareWorkspace({ tab }: Props) {
   });
 
   const conns = connsQuery.data ?? [];
+
+  const srcBrowse = useCatalogBrowse({
+    connId: srcConnId,
+    database: srcDb,
+    schema: srcSchema,
+    enabled: Boolean(srcConnId),
+  });
+  const dstBrowse = useCatalogBrowse({
+    connId: dstConnId,
+    database: dstDb,
+    schema: dstSchema,
+    enabled: Boolean(dstConnId),
+  });
+
+  useEffect(() => {
+    if (!srcDb && srcBrowse.defaultDatabase) setSrcDb(srcBrowse.defaultDatabase);
+    if (srcBrowse.supportsSchema && !srcSchema && srcBrowse.defaultSchema) setSrcSchema(srcBrowse.defaultSchema);
+  }, [srcDb, srcSchema, srcBrowse.defaultDatabase, srcBrowse.defaultSchema, srcBrowse.supportsSchema]);
+
+  useEffect(() => {
+    if (!dstDb && dstBrowse.defaultDatabase) setDstDb(dstBrowse.defaultDatabase);
+    if (dstBrowse.supportsSchema && !dstSchema && dstBrowse.defaultSchema) setDstSchema(dstBrowse.defaultSchema);
+  }, [dstDb, dstSchema, dstBrowse.defaultDatabase, dstBrowse.defaultSchema, dstBrowse.supportsSchema]);
 
   // 初始化默认源/目标连接（若有两个以上连接，目标自动预选第二个连接，单连接则选同一连接方便跨库比对）
   useEffect(() => {
@@ -492,11 +517,16 @@ export function CompareWorkspace({ tab }: Props) {
           </div>
 
           <div className="flex items-center gap-2">
-            <input
+            <ComboInput
               value={tablesFilter}
-              onChange={(e) => setTablesFilter(e.target.value)}
-              placeholder="指定表名（逗号分隔，留空比对全部表）"
-              className="w-56 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+              onChange={setTablesFilter}
+              options={srcBrowse.tables
+                .filter((t) => t.kind === 'table')
+                .map((t) => ({ value: t.name, sublabel: t.comment || undefined }))}
+              loading={srcBrowse.isFetching}
+              placeholder="指定表名（下拉或逗号分隔，留空全库）"
+              className="w-64"
+              inputClassName="py-1 text-[11px]"
             />
             <button
               type="button"
@@ -525,8 +555,8 @@ export function CompareWorkspace({ tab }: Props) {
               value={srcConnId}
               onChange={(e) => {
                 setSrcConnId(e.target.value);
-                const c = conns.find((x) => x.conn_id === e.target.value);
-                setSrcDb(c?.database ?? '');
+                setSrcDb('');
+                setSrcSchema('');
               }}
               className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
             >
@@ -536,17 +566,27 @@ export function CompareWorkspace({ tab }: Props) {
                 </option>
               ))}
             </select>
-            <input
+            <ComboInput
               value={srcDb}
-              onChange={(e) => setSrcDb(e.target.value)}
+              onChange={(v) => {
+                setSrcDb(v);
+                setSrcSchema('');
+              }}
+              options={srcBrowse.databases.map((d) => ({ value: d.name }))}
+              loading={srcBrowse.isFetching}
               placeholder="源库名"
-              className="w-28 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+              className="w-36"
+              inputClassName="py-1"
             />
-            <input
+            <ComboInput
               value={srcSchema}
-              onChange={(e) => setSrcSchema(e.target.value)}
+              onChange={setSrcSchema}
+              options={srcBrowse.schemas.map((s) => ({ value: s.name }))}
+              disabled={!srcBrowse.supportsSchema && srcBrowse.schemas.length === 0}
+              loading={srcBrowse.isFetching}
               placeholder="模式"
-              className="w-20 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+              className="w-24"
+              inputClassName="py-1"
             />
           </div>
 
@@ -568,8 +608,8 @@ export function CompareWorkspace({ tab }: Props) {
               value={dstConnId}
               onChange={(e) => {
                 setDstConnId(e.target.value);
-                const c = conns.find((x) => x.conn_id === e.target.value);
-                setDstDb(c?.database ?? '');
+                setDstDb('');
+                setDstSchema('');
               }}
               className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)]"
             >
@@ -579,17 +619,27 @@ export function CompareWorkspace({ tab }: Props) {
                 </option>
               ))}
             </select>
-            <input
+            <ComboInput
               value={dstDb}
-              onChange={(e) => setDstDb(e.target.value)}
+              onChange={(v) => {
+                setDstDb(v);
+                setDstSchema('');
+              }}
+              options={dstBrowse.databases.map((d) => ({ value: d.name }))}
+              loading={dstBrowse.isFetching}
               placeholder="目标库名"
-              className="w-28 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+              className="w-36"
+              inputClassName="py-1"
             />
-            <input
+            <ComboInput
               value={dstSchema}
-              onChange={(e) => setDstSchema(e.target.value)}
+              onChange={setDstSchema}
+              options={dstBrowse.schemas.map((s) => ({ value: s.name }))}
+              disabled={!dstBrowse.supportsSchema && dstBrowse.schemas.length === 0}
+              loading={dstBrowse.isFetching}
               placeholder="模式"
-              className="w-20 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+              className="w-24"
+              inputClassName="py-1"
             />
           </div>
         </div>

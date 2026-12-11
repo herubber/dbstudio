@@ -253,21 +253,55 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
     throw new Error(`等待后台任务完成超时: ${jobId}`);
   };
 
-  // 6.1 流式导出原生 Excel (.xlsx) 并校验 ZIP/OOXML 产物头
+  // 6.1 流式部分导出原生 Excel (.xlsx)（列裁剪 + WHERE 过滤 + LIMIT）并校验 ZIP/OOXML 产物头
+  const browseRes = await (
+    await fetch(`${baseUrl}/api/v1/catalog/browse`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id, table: 'employees' }),
+    })
+  ).json();
+  assert(
+    browseRes.tables?.length >= 2 && browseRes.columns?.length === 3,
+    `目录联动速查 /api/v1/catalog/browse 返回异常: ${JSON.stringify(browseRes)}`,
+  );
+
   const expJob = await (
     await fetch(`${baseUrl}/api/v1/pipeline/export`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ conn_id: connRes.conn_id, table: 'employees', format: 'xlsx' }),
+      body: JSON.stringify({
+        conn_id: connRes.conn_id,
+        table: 'employees',
+        columns: ['id', 'emp_name'],
+        where_clause: 'id >= 100',
+        limit: 10,
+        format: 'xlsx',
+      }),
     })
   ).json();
   assert(expJob.id, '导出 XLSX 任务应返回 job id');
   const expDone = await waitJobDone(expJob.id);
-  assert(expDone.status === 'completed' && expDone.rows_done === 1, `XLSX 导出状态异常: ${JSON.stringify(expDone)}`);
+  assert(expDone.status === 'completed' && expDone.rows_done === 1, `XLSX 部分导出状态异常: ${JSON.stringify(expDone)}`);
   const xlsxResp = await fetch(`${baseUrl}/api/v1/jobs/${expJob.id}/artifact`);
   assert(xlsxResp.ok, '下载 XLSX 产物应返回 200');
   const xlsxBytes = new Uint8Array(await xlsxResp.arrayBuffer());
   assert(xlsxBytes.length > 100 && xlsxBytes[0] === 0x50 && xlsxBytes[1] === 0x4b, 'XLSX 产物应为合法 ZIP/OOXML 文件');
+
+  // 6.1b 验证本地 upload 目录扫描 + 多表外键拓扑规划（逆序传参自动纠正为 departments → employees）
+  const localUploadsRes = await (await fetch(`${baseUrl}/api/v1/pipeline/uploads?kind=all`)).json();
+  assert(Array.isArray(localUploadsRes.search_dirs) && localUploadsRes.search_dirs.length >= 1, '扫描 upload 目录应返回 search_dirs');
+  const orderPlan = await (
+    await fetch(`${baseUrl}/api/v1/pipeline/import/plan-order`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id, tables: ['employees', 'departments'] }),
+    })
+  ).json();
+  assert(
+    orderPlan.ordered_tables?.[0] === 'departments' && orderPlan.ordered_tables?.[1] === 'employees',
+    `外键拓扑排序规划异常: ${JSON.stringify(orderPlan)}`,
+  );
 
   // 6.2 .dbbak 一致性快照备份 → 上传 → 预检 → 拓扑恢复到新 SQLite 库并验证外键与数据无损
   const bakJob = await (
@@ -637,8 +671,8 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 3. 展开左侧树 → 点击「建表」打开可视化设计表 → 新增列 → 预览 DDL → 保存应用
     currentStep = 'table-designer';
     await page.locator('aside').getByText('UI-SQLite').click();
-    await page.locator('aside').getByRole('button', { name: '建表' }).waitFor({ timeout: 10_000 });
-    await page.locator('aside').getByRole('button', { name: '建表' }).click();
+    await page.locator('aside').getByRole('button', { name: '建表', exact: true }).waitFor({ timeout: 10_000 });
+    await page.locator('aside').getByRole('button', { name: '建表', exact: true }).click();
     await page.getByLabel('表名').waitFor({ timeout: 10_000 });
     await page.getByLabel('表名').fill('e2e_products');
     await page.getByRole('button', { name: '添加字段列' }).click();
@@ -646,8 +680,13 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByText('CREATE TABLE e2e_products', { exact: false }).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '保存并应用' }).click();
     await page.getByText('建表「e2e_products」成功').waitFor({ timeout: 10_000 });
+    // 验证 Navicat 分类文件夹：表默认自动展开可见 e2e_products，同时视图/函数/触发器文件夹就绪
+    await page.getByTestId('tree-folder-tables-main').waitFor({ timeout: 10_000 });
+    await page.getByTestId('tree-folder-views-main').waitFor({ timeout: 10_000 });
+    await page.getByTestId('tree-folder-routines-main').waitFor({ timeout: 10_000 });
+    await page.getByTestId('tree-folder-triggers-main').waitFor({ timeout: 10_000 });
     await page.locator('aside').getByText('e2e_products').waitFor({ timeout: 10_000 });
-    console.log('  [3/11] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
+    console.log('  [3/11] 可视化设计表建表 + Navicat 对象树分类文件夹自动展开验证通过');
 
     // 4. 打开新建查询 → 输入 SQL → 一键格式化 → 按 Ctrl+R 运行并验证左侧树未刷新/未折叠！
     currentStep = 'query-ctrl-r';
@@ -703,12 +742,30 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '关闭历史抽屉' }).click();
     console.log('  [7/11] SQL 执行历史与收藏夹抽屉验证通过');
 
-    // 8. Phase 5：打开「数据搬运」导出 e2e_products 为原生 Excel (.xlsx)，在 Job Center 经 WS 实时看到完成与产物下载按钮
+    // 8. Phase 5+：打开「数据搬运」验证全链路联动下拉、部分导出 WHERE 过滤、项目 upload 目录查找与可视化备份选表
     currentStep = 'pipeline-job-center';
     await page.locator('header').getByRole('button', { name: '数据搬运' }).click();
     const xferDialog = page.getByRole('dialog');
     await xferDialog.waitFor({ timeout: 10_000 });
-    await xferDialog.getByPlaceholder('如 users').fill('e2e_products');
+    // 验证源表 ComboInput 联动下拉可以直接点选 e2e_products
+    const srcTableInput = xferDialog.getByPlaceholder('下拉选择或输入表名');
+    await srcTableInput.click();
+    await xferDialog.getByRole('button', { name: /e2e_products/ }).first().waitFor({ timeout: 10_000 });
+    await xferDialog.getByRole('button', { name: /e2e_products/ }).first().click();
+    // 验证部分导出 WHERE 过滤与实时 SQL 预览
+    await xferDialog.getByPlaceholder(/status = 1/i).fill('id = 1');
+    await xferDialog.getByText('WHERE id = 1', { exact: false }).waitFor({ timeout: 5_000 });
+    // 验证切到「文件导入」可见「从项目 upload 目录查找」与「多表 / 多 Sheet 批量导入」模式
+    await xferDialog.getByRole('button', { name: '文件导入' }).click();
+    await xferDialog.getByRole('button', { name: '从项目 upload 目录查找' }).click();
+    await xferDialog.getByPlaceholder(/搜索项目 upload/i).waitFor({ timeout: 5_000 });
+    await xferDialog.getByRole('button', { name: /多表 \/ 多 Sheet 批量导入/ }).click();
+    // 验证切到「.dbbak 备份」可见可视化多选表选择器
+    await xferDialog.getByRole('button', { name: '.dbbak 备份' }).click();
+    await xferDialog.getByText('仅备份勾选表').click();
+    await xferDialog.getByText('e2e_products').first().waitFor({ timeout: 10_000 });
+    // 切回「大表导出」启动带 WHERE 过滤的原生 Excel (.xlsx) 后台流式导出任务
+    await xferDialog.getByRole('button', { name: '大表导出' }).click();
     await xferDialog.getByRole('button', { name: '启动后台任务' }).click();
     await page.getByText('后台任务中心 (Job Center)').waitFor({ timeout: 10_000 });
     const downloadLink = page.locator('a[download$=".xlsx"]').first();
@@ -720,7 +777,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     const dlBuf = new Uint8Array(await dlRes.arrayBuffer());
     assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'UI 导出的 XLSX 产物应为有效 ZIP/OOXML');
     await page.getByRole('button', { name: '关闭任务中心' }).click();
-    console.log('  [8/11] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
+    console.log('  [8/11] 数据搬运全联动下拉 + 部分导出 WHERE + 项目 upload 查找 + 可视化选表 + XLSX 产物验证通过');
 
     // 9. Phase 6：打开顶栏「双向比对」工作室，在 UI-SQLite 与 T1-SQLite 间执行真实结构比对并验证差异 DDL 预览
     currentStep = 'compare-studio';

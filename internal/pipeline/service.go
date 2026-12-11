@@ -24,45 +24,61 @@ import (
 	"dbstudio/internal/session"
 )
 
-// ExportRequest 大表或自定义 SQL 流式导出请求（支持 csv / json / ndjson / sql / xlsx）
+// ExportRequest 大表或自定义 SQL 流式导出请求（支持 csv / json / ndjson / sql / xlsx 及列裁剪与 WHERE 条件过滤）
 type ExportRequest struct {
-	ConnID   string `json:"conn_id"`
-	Database string `json:"database,omitempty"`
-	Schema   string `json:"schema,omitempty"`
-	Table    string `json:"table,omitempty"`
-	SQL      string `json:"sql,omitempty"`
-	Format   string `json:"format" enum:"csv,json,ndjson,sql,xlsx"`
+	ConnID      string   `json:"conn_id"`
+	Database    string   `json:"database,omitempty"`
+	Schema      string   `json:"schema,omitempty"`
+	Table       string   `json:"table,omitempty"`
+	Columns     []string `json:"columns,omitempty"`
+	WhereClause string   `json:"where_clause,omitempty"`
+	OrderBy     string   `json:"order_by,omitempty"`
+	Limit       int64    `json:"limit,omitempty"`
+	SQL         string   `json:"sql,omitempty"`
+	Format      string   `json:"format" enum:"csv,json,ndjson,sql,xlsx"`
 }
 
-// ColumnMapping 导入源列 → 目标表列映射关系
+// ColumnMapping 导入源列 → 目标表列映射关系（支持源列映射、固定常量值、跳过及空串转 NULL）
 type ColumnMapping struct {
-	SourceColumn string `json:"source_column"`
-	TargetColumn string `json:"target_column"`
+	Mode          string `json:"mode,omitempty" enum:"column,constant,skip,"`
+	SourceColumn  string `json:"source_column"`
+	TargetColumn  string `json:"target_column"`
+	ConstantValue string `json:"constant_value,omitempty"`
+	NullIfEmpty   bool   `json:"null_if_empty,omitempty"`
 }
 
-// ImportPreviewResult 上传文件导入前的预检结果（列名探测、样本预览、自动列映射、风险提示）
+// ImportPreviewResult 上传文件导入前的预检结果（列名探测、多 Sheet 识别、样本预览、目标列元数据、自动列映射、风险提示）
 type ImportPreviewResult struct {
-	UploadID       string          `json:"upload_id"`
-	Filename       string          `json:"filename"`
-	Format         string          `json:"format"`
-	SourceColumns  []string        `json:"source_columns" nullable:"false"`
-	SampleRows     [][]string      `json:"sample_rows" nullable:"false"`
-	AutoMappings   []ColumnMapping `json:"auto_mappings" nullable:"false"`
-	Warnings       []string        `json:"warnings" nullable:"false"`
-	EstimatedRows  int64           `json:"estimated_rows"`
+	UploadID      string              `json:"upload_id"`
+	Filename      string              `json:"filename"`
+	Format        string              `json:"format"`
+	Sheets        []string            `json:"sheets" nullable:"false"`
+	SelectedSheet string              `json:"selected_sheet,omitempty"`
+	SourceColumns []string            `json:"source_columns" nullable:"false"`
+	TargetColumns []catalog.ColumnDef `json:"target_columns" nullable:"false"`
+	SampleRows    [][]string          `json:"sample_rows" nullable:"false"`
+	AutoMappings  []ColumnMapping     `json:"auto_mappings" nullable:"false"`
+	Warnings      []string            `json:"warnings" nullable:"false"`
+	EstimatedRows int64               `json:"estimated_rows"`
 }
 
-// ImportRequest 流式导入请求
+// ImportRequest 流式导入请求（支持部分行范围、条件筛选、高级列映射、Excel Sheet 及外键控制）
 type ImportRequest struct {
-	UploadID      string          `json:"upload_id"`
-	Format        string          `json:"format" enum:"csv,tsv,json,ndjson"`
-	ConnID        string          `json:"conn_id"`
-	Database      string          `json:"database,omitempty"`
-	Schema        string          `json:"schema,omitempty"`
-	Table         string          `json:"table"`
-	Mappings      []ColumnMapping `json:"mappings"`
-	TruncateFirst bool            `json:"truncate_first,omitempty"`
-	SkipErrors    bool            `json:"skip_errors,omitempty"`
+	UploadID        string            `json:"upload_id"`
+	Format          string            `json:"format" enum:"csv,tsv,json,ndjson,xlsx"`
+	Sheet           string            `json:"sheet,omitempty"`
+	ConnID          string            `json:"conn_id"`
+	Database        string            `json:"database,omitempty"`
+	Schema          string            `json:"schema,omitempty"`
+	Table           string            `json:"table"`
+	Mappings        []ColumnMapping   `json:"mappings"`
+	StartRow        int64             `json:"start_row,omitempty"`
+	MaxRows         int64             `json:"max_rows,omitempty"`
+	FilterLogic     string            `json:"filter_logic,omitempty" enum:"and,or,"`
+	Filters         []ImportRowFilter `json:"filters,omitempty"`
+	TruncateFirst   bool              `json:"truncate_first,omitempty"`
+	SkipErrors      bool              `json:"skip_errors,omitempty"`
+	DisableFKChecks bool              `json:"disable_fk_checks,omitempty"`
 }
 
 // TableCopyRequest 同库/跨库/异构表复制请求
@@ -160,6 +176,9 @@ func (s *Service) SaveUpload(filename string, r io.Reader) (uploadID string, sav
 }
 
 func (s *Service) resolveUploadPath(uploadID string) (string, error) {
+	if strings.HasPrefix(uploadID, "local:") {
+		return s.resolveLocalUploadID(uploadID)
+	}
 	if strings.Contains(uploadID, "/") || strings.Contains(uploadID, "\\") || strings.Contains(uploadID, "..") {
 		return "", core.NewError(core.CodeBadRequest, "非法的 upload_id", nil)
 	}
@@ -195,6 +214,12 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 	if strings.TrimSpace(req.Table) == "" && strings.TrimSpace(req.SQL) == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "导出必须提供 table 或 sql", nil)
 	}
+	// 提前校验 WHERE / ORDER BY 片段合法性，非法片段同步报错而非进后台才失败
+	if strings.TrimSpace(req.SQL) == "" {
+		if _, vErr := BuildExportSQL(req, core.DialectSQLite); vErr != nil {
+			return job.Record{}, vErr
+		}
+	}
 	fmtLower := strings.ToLower(strings.TrimSpace(req.Format))
 	if fmtLower == "" {
 		fmtLower = "csv"
@@ -213,13 +238,9 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 		}
 		defer closeSess()
 
-		querySQL := strings.TrimSpace(req.SQL)
-		if querySQL == "" {
-			tblRef := dialect.QuoteQualified(req.Schema, req.Table, "", sess.Dialect, core.QuoteAuto)
-			if sess.Dialect.Family() == core.FamilySQLite {
-				tblRef = dialect.QuoteIdent(req.Table, sess.Dialect, core.QuoteAuto)
-			}
-			querySQL = "SELECT * FROM " + tblRef
+		querySQL, buildErr := BuildExportSQL(req, sess.Dialect)
+		if buildErr != nil {
+			return buildErr
 		}
 
 		artDir, err := s.jobs.ArtifactDir(rep.JobID())
@@ -407,11 +428,14 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 
 func (s *Service) PreviewImport(
 	ctx context.Context,
-	uploadID, filename, format, connID, database, schema, table string,
+	uploadID, filename, format, sheet, connID, database, schema, table string,
 ) (ImportPreviewResult, error) {
 	filePath, err := s.resolveUploadPath(uploadID)
 	if err != nil {
 		return ImportPreviewResult{}, err
+	}
+	if strings.TrimSpace(filename) == "" {
+		filename = filepath.Base(filePath)
 	}
 	fmtLower := strings.ToLower(strings.TrimSpace(format))
 	if fmtLower == "" {
@@ -419,10 +443,16 @@ func (s *Service) PreviewImport(
 		if ext == "" {
 			ext = strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
 		}
+		if ext == "jsonl" {
+			ext = "ndjson"
+		}
+		if ext == "txt" {
+			ext = "csv"
+		}
 		fmtLower = ext
 	}
 
-	srcCols, samples, estRows, err := readImportSample(filePath, fmtLower, 10)
+	srcCols, samples, estRows, sheets, selectedSheet, err := readImportSample(filePath, fmtLower, sheet, 10)
 	if err != nil {
 		return ImportPreviewResult{}, err
 	}
@@ -431,31 +461,28 @@ func (s *Service) PreviewImport(
 		UploadID:      uploadID,
 		Filename:      filename,
 		Format:        fmtLower,
+		Sheets:        sheets,
+		SelectedSheet: selectedSheet,
 		SourceColumns: srcCols,
+		TargetColumns: []catalog.ColumnDef{},
 		SampleRows:    samples,
 		AutoMappings:  []ColumnMapping{},
 		Warnings:      []string{},
 		EstimatedRows: estRows,
 	}
 
-	// 若指定了目标表，自动自省真实表结构并生成智能列映射 + 必填列缺失预警
+	// 若指定了目标表，自动自省真实表结构并生成智能列映射 + 返回目标表列元数据 + 必填列缺失预警
 	if connID != "" && table != "" {
 		sess, closeSess, oErr := s.openDedicatedSession(ctx, connID, database)
 		if oErr == nil {
 			defer closeSess()
 			if ts, iErr := s.catalog.IntrospectTable(ctx, sess.SessionID, schema, table); iErr == nil && ts != nil {
-				targetByLower := make(map[string]catalog.ColumnDef, len(ts.Columns))
-				for _, c := range ts.Columns {
-					targetByLower[strings.ToLower(c.Name)] = c
-				}
+				res.TargetColumns = ts.Columns
+				res.AutoMappings = buildAutoMappings(srcCols, ts.Columns)
 				mappedTargets := make(map[string]bool)
-				for _, sc := range srcCols {
-					if tc, ok := targetByLower[strings.ToLower(strings.TrimSpace(sc))]; ok {
-						res.AutoMappings = append(res.AutoMappings, ColumnMapping{
-							SourceColumn: sc,
-							TargetColumn: tc.Name,
-						})
-						mappedTargets[strings.ToLower(tc.Name)] = true
+				for _, m := range res.AutoMappings {
+					if m.Mode != "skip" && m.TargetColumn != "" {
+						mappedTargets[strings.ToLower(m.TargetColumn)] = true
 					}
 				}
 				for _, tc := range ts.Columns {
@@ -467,11 +494,84 @@ func (s *Service) PreviewImport(
 		}
 	}
 	if len(res.AutoMappings) == 0 {
-		for _, sc := range srcCols {
-			res.AutoMappings = append(res.AutoMappings, ColumnMapping{SourceColumn: sc, TargetColumn: sc})
-		}
+		res.AutoMappings = buildAutoMappings(srcCols, nil)
 	}
 	return res, nil
+}
+
+// buildAutoMappings 根据源列名与目标列元数据生成智能映射：同名列自动匹配，未匹配源列标记为 skip 供界面微调
+func buildAutoMappings(srcCols []string, targetCols []catalog.ColumnDef) []ColumnMapping {
+	if len(targetCols) == 0 {
+		out := make([]ColumnMapping, 0, len(srcCols))
+		for _, sc := range srcCols {
+			out = append(out, ColumnMapping{
+				Mode:         "column",
+				SourceColumn: sc,
+				TargetColumn: sc,
+				NullIfEmpty:  true,
+			})
+		}
+		return out
+	}
+	targetByLower := make(map[string]catalog.ColumnDef, len(targetCols))
+	for _, c := range targetCols {
+		targetByLower[strings.ToLower(c.Name)] = c
+	}
+	usedTarget := make(map[string]bool)
+	out := make([]ColumnMapping, 0, len(srcCols))
+	for _, sc := range srcCols {
+		key := strings.ToLower(strings.TrimSpace(sc))
+		if tc, ok := targetByLower[key]; ok && !usedTarget[key] {
+			usedTarget[key] = true
+			out = append(out, ColumnMapping{
+				Mode:         "column",
+				SourceColumn: sc,
+				TargetColumn: tc.Name,
+				NullIfEmpty:  true,
+			})
+		} else {
+			out = append(out, ColumnMapping{
+				Mode:         "skip",
+				SourceColumn: sc,
+				TargetColumn: "",
+				NullIfEmpty:  true,
+			})
+		}
+	}
+	return out
+}
+
+type singleImportStats struct {
+	ReadRows     int64
+	FilteredRows int64
+	WrittenRows  int64
+	FailedRows   int64
+}
+
+func normalizeActiveMappings(mappings []ColumnMapping) []ColumnMapping {
+	out := make([]ColumnMapping, 0, len(mappings))
+	for _, m := range mappings {
+		mode := strings.ToLower(strings.TrimSpace(m.Mode))
+		if mode == "skip" {
+			continue
+		}
+		if strings.TrimSpace(m.TargetColumn) == "" {
+			continue
+		}
+		if mode == "" {
+			if strings.TrimSpace(m.SourceColumn) != "" {
+				mode = "column"
+			} else {
+				continue
+			}
+		}
+		if mode == "column" && strings.TrimSpace(m.SourceColumn) == "" {
+			continue
+		}
+		m.Mode = mode
+		out = append(out, m)
+	}
+	return out
 }
 
 func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
@@ -482,9 +582,11 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 	if req.ConnID == "" || strings.TrimSpace(req.Table) == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "导入必须指定目标连接与目标表", nil)
 	}
-	if len(req.Mappings) == 0 {
-		return job.Record{}, core.NewError(core.CodeBadRequest, "请至少映射一列", nil)
+	activeMappings := normalizeActiveMappings(req.Mappings)
+	if len(activeMappings) == 0 {
+		return job.Record{}, core.NewError(core.CodeBadRequest, "请至少映射一个有效的目标列（非跳过）", nil)
 	}
+	req.Mappings = activeMappings
 
 	title := fmt.Sprintf("导入数据 → %s (%s)", req.Table, strings.ToUpper(req.Format))
 	rec := s.jobs.Submit(job.KindImport, title, func(ctx context.Context, rep *job.Reporter) error {
@@ -499,19 +601,12 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 		if err != nil {
 			return err
 		}
-		colDefByLower := make(map[string]catalog.ColumnDef, len(ts.Columns))
-		for _, c := range ts.Columns {
-			colDefByLower[strings.ToLower(c.Name)] = c
-		}
-
-		targetCols := make([]string, len(req.Mappings))
-		targetDefs := make([]catalog.ColumnDef, len(req.Mappings))
-		for i, m := range req.Mappings {
-			targetCols[i] = m.TargetColumn
-			targetDefs[i] = colDefByLower[strings.ToLower(m.TargetColumn)]
-		}
 
 		return s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+			if req.DisableFKChecks {
+				restoreFK := toggleSessionFKChecks(ctx, conn, sess.Dialect, true, rep)
+				defer restoreFK()
+			}
 			if req.TruncateFirst {
 				rep.SetStage("清空目标表既有数据")
 				for _, st := range schemaops.EmitTruncateTable(req.Schema, req.Table, schemaops.EmitOptions{Dialect: sess.Dialect}) {
@@ -522,39 +617,81 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 			}
 
 			rep.SetStage("流式解析并批量写入")
-			bw := newBatchTableWriter(conn, sess.Dialect, req.Schema, req.Table, targetCols, req.SkipErrors, rep.Warn)
-			var total int64
-
-			err := streamImportRecords(filePath, req.Format, req.Mappings, targetDefs, func(vals []core.Value) error {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if err := bw.AddRow(ctx, vals); err != nil {
-					return err
-				}
-				total++
-				if total%200 == 0 {
-					rep.SetRows(total, 0)
-				}
-				return nil
-			})
-			if err != nil {
-				bw.rollbackQuiet(ctx)
-				return err
+			var totalWritten int64
+			stats, impErr := executeSingleTableImport(ctx, conn, sess.Dialect, filePath, ts, req, rep, &totalWritten)
+			if impErr != nil {
+				return impErr
 			}
-			if err := bw.Close(ctx); err != nil {
-				return err
-			}
-			rep.SetRows(bw.written, bw.written)
-			if bw.failed > 0 {
-				rep.Log("导入完成：成功写入 %d 行，跳过失败 %d 行", bw.written, bw.failed)
+			rep.SetRows(stats.WrittenRows, stats.WrittenRows)
+			if stats.FilteredRows > 0 || stats.FailedRows > 0 {
+				rep.Log("导入完成：读取 %d 行，条件/范围跳过 %d 行，成功写入 %d 行，失败跳过 %d 行",
+					stats.ReadRows, stats.FilteredRows, stats.WrittenRows, stats.FailedRows)
 			} else {
-				rep.Log("导入完成：共写入 %d 行", bw.written)
+				rep.Log("导入完成：共写入 %d 行", stats.WrittenRows)
 			}
 			return nil
 		})
 	})
 	return rec, nil
+}
+
+func executeSingleTableImport(
+	ctx context.Context,
+	conn driver.Conn,
+	d core.DialectId,
+	filePath string,
+	ts *catalog.TableSchema,
+	req ImportRequest,
+	rep *job.Reporter,
+	totalWritten *int64,
+) (singleImportStats, error) {
+	activeMappings := normalizeActiveMappings(req.Mappings)
+	if len(activeMappings) == 0 {
+		return singleImportStats{}, core.NewError(core.CodeBadRequest, fmt.Sprintf("表 %q 没有有效的列映射", req.Table), nil)
+	}
+	colDefByLower := make(map[string]catalog.ColumnDef, len(ts.Columns))
+	for _, c := range ts.Columns {
+		colDefByLower[strings.ToLower(c.Name)] = c
+	}
+
+	targetCols := make([]string, len(activeMappings))
+	targetDefs := make([]catalog.ColumnDef, len(activeMappings))
+	for i, m := range activeMappings {
+		targetCols[i] = m.TargetColumn
+		targetDefs[i] = colDefByLower[strings.ToLower(m.TargetColumn)]
+	}
+
+	bw := newBatchTableWriter(conn, d, req.Schema, req.Table, targetCols, req.SkipErrors, rep.Warn)
+	var stats singleImportStats
+
+	streamErr := streamImportRecords(filePath, req.Format, req.Sheet, activeMappings, targetDefs, importStreamOptions{
+		StartRow:    req.StartRow,
+		MaxRows:     req.MaxRows,
+		FilterLogic: req.FilterLogic,
+		Filters:     req.Filters,
+	}, &stats, func(vals []core.Value) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := bw.AddRow(ctx, vals); err != nil {
+			return err
+		}
+		*totalWritten++
+		if *totalWritten%200 == 0 {
+			rep.SetRows(*totalWritten, 0)
+		}
+		return nil
+	})
+	if streamErr != nil {
+		bw.rollbackQuiet(ctx)
+		return stats, streamErr
+	}
+	if err := bw.Close(ctx); err != nil {
+		return stats, err
+	}
+	stats.WrittenRows = bw.written
+	stats.FailedRows = bw.failed
+	return stats, nil
 }
 
 // ---- 3. 同/异构表复制 (StartTableCopy) ----
@@ -887,6 +1024,19 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 
 		var doneRows int64
 		return s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+			// 若勾选恢复前删表，先按「子表 → 父表（逆序）」删除，避免目标库既有外键阻止删除父表
+			if req.DropIfExists {
+				rep.SetStage("按外键逆序清理目标旧表")
+				for i := len(orderedSchemas) - 1; i >= 0; i-- {
+					ts := orderedSchemas[i]
+					tblRef := dialect.QuoteQualified(req.TargetSchema, ts.Name, "", dstSess.Dialect, core.QuoteAuto)
+					if dstSess.Dialect.Family() == core.FamilySQLite {
+						tblRef = dialect.QuoteIdent(ts.Name, dstSess.Dialect, core.QuoteAuto)
+					}
+					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+				}
+			}
+
 			// 第一阶段：逐表建表（若遇循环外键则先剔除外键稍后补加）+ 回灌强语义 9 态数据
 			var deferredFKSQL []string
 			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect}
@@ -901,14 +1051,6 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 				dstTS, warns := TranslateTableSchema(srcTS, manifest.SourceDialect, dstSess.Dialect, req.TargetSchema, srcTS.Name)
 				for _, w := range warns {
 					rep.Warn(w)
-				}
-
-				if req.DropIfExists {
-					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
-					if dstSess.Dialect.Family() == core.FamilySQLite {
-						tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
-					}
-					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
 				}
 
 				// 除 SQLite 外，把外键延后到所有表数据灌完后统一施加，彻底避开外键循环与导入性能损耗
@@ -1042,9 +1184,27 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 			schemas = append(schemas, *ts)
 		}
 
-		ordered, _ := TopoSortTables(schemas)
+		ordered, hasCycle := TopoSortTables(schemas)
+		if hasCycle {
+			rep.Warn("检测到循环外键引用，传输将采用「先建表灌数、后补施外键」策略")
+		}
 		rep.SetTables(0, len(ordered))
 		var totalRows int64
+		var deferredFKSQL []string
+
+		// 若勾选覆盖目标表，先按「子表 → 父表（逆序）」清理旧表，避免外键约束阻断删除父表
+		if req.DropIfExists {
+			_ = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+				for i := len(ordered) - 1; i >= 0; i-- {
+					tblRef := dialect.QuoteQualified(req.TargetSchema, ordered[i].Name, "", dstSess.Dialect, core.QuoteAuto)
+					if dstSess.Dialect.Family() == core.FamilySQLite {
+						tblRef = dialect.QuoteIdent(ordered[i].Name, dstSess.Dialect, core.QuoteAuto)
+					}
+					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+				}
+				return nil
+			})
+		}
 
 		for idx, srcTS := range ordered {
 			if ctx.Err() != nil {
@@ -1056,15 +1216,34 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 				rep.Warn(w)
 			}
 
+			// 除 SQLite 外将外键延后到所有表数据灌完后统一施加，彻底避开外键循环并提升大表写入吞吐
+			if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
+				fks := dstTS.ForeignKeys
+				dstTS.ForeignKeys = nil
+				tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+				for _, fk := range fks {
+					if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
+						continue
+					}
+					refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
+					qSrcCols := make([]string, len(fk.Columns))
+					for i, c := range fk.Columns {
+						qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+					}
+					qRefCols := make([]string, len(fk.RefColumns))
+					for i, c := range fk.RefColumns {
+						qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+					}
+					deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
+						"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
+						tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
+						strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
+					))
+				}
+			}
+
 			// 目标库建表
 			err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-				if req.DropIfExists {
-					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
-					if dstSess.Dialect.Family() == core.FamilySQLite {
-						tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
-					}
-					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
-				}
 				plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect})
 				for _, st := range plan.Statements {
 					if _, eErr := dstConn.ExecPlain(ctx, st); eErr != nil {
@@ -1087,6 +1266,18 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 				}
 			}
 			rep.SetTables(idx+1, len(ordered))
+		}
+
+		if len(deferredFKSQL) > 0 {
+			rep.SetStage("补建外键约束")
+			_ = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+				for _, st := range deferredFKSQL {
+					if _, fkErr := dstConn.ExecPlain(ctx, st); fkErr != nil {
+						rep.Warn(fmt.Sprintf("补建外键提示：%v", fkErr))
+					}
+				}
+				return nil
+			})
 		}
 		return nil
 	})
@@ -1158,10 +1349,55 @@ func (s *Service) streamCopySingleTable(
 
 // ---- 导入文件采样与流式解析 ----
 
-func readImportSample(filePath, format string, maxSamples int) (cols []string, samples [][]string, estRows int64, err error) {
+type importStreamOptions struct {
+	StartRow    int64
+	MaxRows     int64
+	FilterLogic string
+	Filters     []ImportRowFilter
+}
+
+var errStopImportStream = fmt.Errorf("stop_import_stream")
+
+func readImportSample(
+	filePath, format, sheet string,
+	maxSamples int,
+) (cols []string, samples [][]string, estRows int64, sheets []string, selectedSheet string, err error) {
+	sheets = []string{}
+	if format == "xlsx" {
+		wb, oErr := OpenXLSX(filePath)
+		if oErr != nil {
+			return nil, nil, 0, sheets, "", oErr
+		}
+		defer func() { _ = wb.Close() }()
+		sheets = wb.SheetNames()
+		first := true
+		sel, sErr := wb.StreamSheet(sheet, func(row []string) error {
+			if first {
+				first = false
+				cols = row
+				return nil
+			}
+			estRows++
+			if len(samples) < maxSamples {
+				// 对齐表头长度，防止界面表格错位
+				padded := make([]string, len(cols))
+				copy(padded, row)
+				samples = append(samples, padded)
+			}
+			return nil
+		})
+		if sErr != nil {
+			return nil, nil, 0, sheets, sel, sErr
+		}
+		if len(cols) == 0 {
+			return nil, nil, 0, sheets, sel, core.NewError(core.CodeBadRequest, "所选 Excel 工作表为空，未读取到表头行", nil)
+		}
+		return cols, samples, estRows, sheets, sel, nil
+	}
+
 	f, err := os.Open(filePath)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, sheets, "", err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -1180,7 +1416,7 @@ func readImportSample(filePath, format string, maxSamples int) (cols []string, s
 		}
 		header, hErr := r.Read()
 		if hErr != nil {
-			return nil, nil, 0, core.NewError(core.CodeBadRequest, "读取 CSV/TSV 表头失败", hErr)
+			return nil, nil, 0, sheets, "", core.NewError(core.CodeBadRequest, "读取 CSV/TSV 表头失败", hErr)
 		}
 		cols = header
 		for {
@@ -1196,12 +1432,12 @@ func readImportSample(filePath, format string, maxSamples int) (cols []string, s
 				samples = append(samples, rec)
 			}
 		}
-		return cols, samples, estRows, nil
+		return cols, samples, estRows, sheets, "", nil
 
 	case "json":
 		var list []map[string]any
 		if err := json.NewDecoder(br).Decode(&list); err != nil {
-			return nil, nil, 0, core.NewError(core.CodeBadRequest, "解析 JSON 数组失败（需为 [{...}, ...] 结构）", err)
+			return nil, nil, 0, sheets, "", core.NewError(core.CodeBadRequest, "解析 JSON 数组失败（需为 [{...}, ...] 结构）", err)
 		}
 		colSeen := make(map[string]bool)
 		for _, obj := range list {
@@ -1222,7 +1458,7 @@ func readImportSample(filePath, format string, maxSamples int) (cols []string, s
 			}
 			samples = append(samples, row)
 		}
-		return cols, samples, estRows, nil
+		return cols, samples, estRows, sheets, "", nil
 
 	case "ndjson":
 		colSeen := make(map[string]bool)
@@ -1258,20 +1494,116 @@ func readImportSample(filePath, format string, maxSamples int) (cols []string, s
 			}
 			samples = append(samples, row)
 		}
-		return cols, samples, estRows, nil
+		return cols, samples, estRows, sheets, "", nil
 
 	default:
-		return nil, nil, 0, core.NewError(core.CodeBadRequest, "不支持的导入文件格式: "+format, nil)
+		return nil, nil, 0, sheets, "", core.NewError(core.CodeBadRequest, "不支持的导入文件格式: "+format, nil)
 	}
 }
 
 func streamImportRecords(
 	filePath string,
 	format string,
+	sheet string,
 	mappings []ColumnMapping,
 	targetDefs []catalog.ColumnDef,
+	opts importStreamOptions,
+	stats *singleImportStats,
 	onRow func([]core.Value) error,
 ) error {
+	hasFilters := len(opts.Filters) > 0
+	var matchedCount int64
+
+	// 统一处理「行号范围 + 条件筛选 + 提前达到 MaxRows 截断」的表格类（CSV/TSV/XLSX）记录消费器
+	processTabularRow := func(headerLower []string, srcIndices []int, rec []string) error {
+		stats.ReadRows++
+		if opts.StartRow > 1 && stats.ReadRows < opts.StartRow {
+			stats.FilteredRows++
+			return nil
+		}
+		if hasFilters {
+			rowMap := make(map[string]string, len(headerLower))
+			for i, h := range headerLower {
+				if i < len(rec) {
+					rowMap[h] = rec[i]
+				} else {
+					rowMap[h] = ""
+				}
+			}
+			if !MatchesImportFilters(rowMap, opts.Filters, opts.FilterLogic) {
+				stats.FilteredRows++
+				return nil
+			}
+		}
+		vals := make([]core.Value, len(mappings))
+		for i, m := range mappings {
+			if m.Mode == "constant" {
+				vals[i] = coerceTextToValue(m.ConstantValue, targetDefs[i], m.NullIfEmpty)
+				continue
+			}
+			srcPos := srcIndices[i]
+			if srcPos < 0 || srcPos >= len(rec) {
+				vals[i] = core.NullValue()
+			} else {
+				vals[i] = coerceTextToValue(rec[srcPos], targetDefs[i], m.NullIfEmpty)
+			}
+		}
+		if err := onRow(vals); err != nil {
+			return err
+		}
+		matchedCount++
+		if opts.MaxRows > 0 && matchedCount >= opts.MaxRows {
+			return errStopImportStream
+		}
+		return nil
+	}
+
+	buildHeaderIndex := func(header []string) ([]string, []int) {
+		headerLower := make([]string, len(header))
+		idxByName := make(map[string]int, len(header))
+		for i, h := range header {
+			low := strings.ToLower(strings.TrimSpace(h))
+			headerLower[i] = low
+			idxByName[low] = i
+		}
+		srcIndices := make([]int, len(mappings))
+		for i, m := range mappings {
+			if m.Mode == "constant" {
+				srcIndices[i] = -1
+				continue
+			}
+			if pos, ok := idxByName[strings.ToLower(strings.TrimSpace(m.SourceColumn))]; ok {
+				srcIndices[i] = pos
+			} else {
+				srcIndices[i] = -1
+			}
+		}
+		return headerLower, srcIndices
+	}
+
+	if format == "xlsx" {
+		wb, err := OpenXLSX(filePath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = wb.Close() }()
+		first := true
+		var headerLower []string
+		var srcIndices []int
+		_, err = wb.StreamSheet(sheet, func(row []string) error {
+			if first {
+				first = false
+				headerLower, srcIndices = buildHeaderIndex(row)
+				return nil
+			}
+			return processTabularRow(headerLower, srcIndices, row)
+		})
+		if err == errStopImportStream {
+			return nil
+		}
+		return err
+	}
+
 	f, err := os.Open(filePath)
 	if err != nil {
 		return err
@@ -1281,6 +1613,37 @@ func streamImportRecords(
 	br := bufio.NewReaderSize(f, 64*1024)
 	if bom, _ := br.Peek(3); len(bom) == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
 		_, _ = br.Discard(3)
+	}
+
+	processObjectRow := func(obj map[string]any) error {
+		stats.ReadRows++
+		if opts.StartRow > 1 && stats.ReadRows < opts.StartRow {
+			stats.FilteredRows++
+			return nil
+		}
+		if hasFilters {
+			rowMap := make(map[string]string, len(obj))
+			for k, v := range obj {
+				if v == nil {
+					rowMap[strings.ToLower(strings.TrimSpace(k))] = ""
+				} else {
+					rowMap[strings.ToLower(strings.TrimSpace(k))] = fmt.Sprint(v)
+				}
+			}
+			if !MatchesImportFilters(rowMap, opts.Filters, opts.FilterLogic) {
+				stats.FilteredRows++
+				return nil
+			}
+		}
+		vals := mapObjectToValues(obj, mappings, targetDefs)
+		if err := onRow(vals); err != nil {
+			return err
+		}
+		matchedCount++
+		if opts.MaxRows > 0 && matchedCount >= opts.MaxRows {
+			return errStopImportStream
+		}
+		return nil
 	}
 
 	switch format {
@@ -1294,18 +1657,7 @@ func streamImportRecords(
 		if err != nil {
 			return err
 		}
-		idxByName := make(map[string]int, len(header))
-		for i, h := range header {
-			idxByName[strings.ToLower(strings.TrimSpace(h))] = i
-		}
-		srcIndices := make([]int, len(mappings))
-		for i, m := range mappings {
-			if pos, ok := idxByName[strings.ToLower(strings.TrimSpace(m.SourceColumn))]; ok {
-				srcIndices[i] = pos
-			} else {
-				srcIndices[i] = -1
-			}
-		}
+		headerLower, srcIndices := buildHeaderIndex(header)
 
 		for {
 			rec, rErr := r.Read()
@@ -1315,16 +1667,11 @@ func streamImportRecords(
 			if rErr != nil {
 				return rErr
 			}
-			vals := make([]core.Value, len(mappings))
-			for i, srcPos := range srcIndices {
-				if srcPos < 0 || srcPos >= len(rec) {
-					vals[i] = core.NullValue()
-				} else {
-					vals[i] = coerceTextToValue(rec[srcPos], targetDefs[i])
+			if pErr := processTabularRow(headerLower, srcIndices, rec); pErr != nil {
+				if pErr == errStopImportStream {
+					return nil
 				}
-			}
-			if err := onRow(vals); err != nil {
-				return err
+				return pErr
 			}
 		}
 		return nil
@@ -1335,9 +1682,11 @@ func streamImportRecords(
 			return err
 		}
 		for _, obj := range list {
-			vals := mapObjectToValues(obj, mappings, targetDefs)
-			if err := onRow(vals); err != nil {
-				return err
+			if pErr := processObjectRow(obj); pErr != nil {
+				if pErr == errStopImportStream {
+					return nil
+				}
+				return pErr
 			}
 		}
 		return nil
@@ -1354,9 +1703,11 @@ func streamImportRecords(
 			if err := json.Unmarshal([]byte(line), &obj); err != nil {
 				return err
 			}
-			vals := mapObjectToValues(obj, mappings, targetDefs)
-			if err := onRow(vals); err != nil {
-				return err
+			if pErr := processObjectRow(obj); pErr != nil {
+				if pErr == errStopImportStream {
+					return nil
+				}
+				return pErr
 			}
 		}
 		return sc.Err()
@@ -1367,9 +1718,21 @@ func streamImportRecords(
 }
 
 func mapObjectToValues(obj map[string]any, mappings []ColumnMapping, defs []catalog.ColumnDef) []core.Value {
+	// 大小写不敏感索引，兼容 JSON 键大小写与列映射微调
+	byLower := make(map[string]any, len(obj))
+	for k, v := range obj {
+		byLower[strings.ToLower(strings.TrimSpace(k))] = v
+	}
 	vals := make([]core.Value, len(mappings))
 	for i, m := range mappings {
+		if m.Mode == "constant" {
+			vals[i] = coerceTextToValue(m.ConstantValue, defs[i], m.NullIfEmpty)
+			continue
+		}
 		raw, ok := obj[m.SourceColumn]
+		if !ok {
+			raw, ok = byLower[strings.ToLower(strings.TrimSpace(m.SourceColumn))]
+		}
 		if !ok || raw == nil {
 			vals[i] = core.NullValue()
 			continue
@@ -1384,7 +1747,7 @@ func mapObjectToValues(obj map[string]any, mappings []ColumnMapping, defs []cata
 				vals[i] = core.Float64Value(v)
 			}
 		case string:
-			vals[i] = coerceTextToValue(v, defs[i])
+			vals[i] = coerceTextToValue(v, defs[i], m.NullIfEmpty)
 		default:
 			b, _ := json.Marshal(v)
 			vals[i] = core.TextValue(string(b))
@@ -1393,12 +1756,12 @@ func mapObjectToValues(obj map[string]any, mappings []ColumnMapping, defs []cata
 	return vals
 }
 
-func coerceTextToValue(raw string, def catalog.ColumnDef) core.Value {
+func coerceTextToValue(raw string, def catalog.ColumnDef, nullIfEmpty bool) core.Value {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" && def.Nullable {
+	if trimmed == "" && (nullIfEmpty || def.Nullable) {
 		return core.NullValue()
 	}
-	if strings.EqualFold(trimmed, "NULL") && def.Nullable {
+	if strings.EqualFold(trimmed, "NULL") && (nullIfEmpty || def.Nullable) {
 		return core.NullValue()
 	}
 	norm := canonicalFromNormalized(def.DataType)

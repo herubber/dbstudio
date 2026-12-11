@@ -387,6 +387,189 @@
         ],
         "type": "object"
       },
+      "BatchImportItem": {
+        "additionalProperties": false,
+        "properties": {
+          "filter_logic": {
+            "enum": [
+              "and",
+              "or",
+              ""
+            ],
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRowFilter"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "format": {
+            "enum": [
+              "csv",
+              "tsv",
+              "json",
+              "ndjson",
+              "xlsx"
+            ],
+            "type": "string"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMapping"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "max_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "start_row": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "format",
+          "table"
+        ],
+        "type": "object"
+      },
+      "BatchImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_order_fk": {
+            "type": "boolean"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "disable_fk_checks": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchImportItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "truncate_first": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "conn_id",
+          "items"
+        ],
+        "type": "object"
+      },
+      "BrowseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "description": "连接配置 ID",
+            "type": "string"
+          },
+          "database": {
+            "description": "可选数据库名（留空时仅返回库列表或默认库元数据）",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "是否跳过缓存强制刷新",
+            "type": "boolean"
+          },
+          "schema": {
+            "description": "可选模式名（PG/Kingbase/MSSQL/Oracle 等）",
+            "type": "string"
+          },
+          "table": {
+            "description": "可选表名（填写时一并返回权威列元数据）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conn_id"
+        ],
+        "type": "object"
+      },
+      "BrowseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnDef"
+            },
+            "type": "array"
+          },
+          "databases": {
+            "items": {
+              "$ref": "#/components/schemas/DatabaseInfo"
+            },
+            "type": "array"
+          },
+          "default_database": {
+            "type": "string"
+          },
+          "default_schema": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "schemas": {
+            "items": {
+              "$ref": "#/components/schemas/SchemaInfo"
+            },
+            "type": "array"
+          },
+          "supports_schema": {
+            "type": "boolean"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/TableSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "supports_schema",
+          "databases",
+          "schemas",
+          "tables",
+          "columns"
+        ],
+        "type": "object"
+      },
       "BuildInfo": {
         "additionalProperties": false,
         "properties": {
@@ -725,6 +908,21 @@
       "ColumnMapping": {
         "additionalProperties": false,
         "properties": {
+          "constant_value": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "column",
+              "constant",
+              "skip",
+              ""
+            ],
+            "type": "string"
+          },
+          "null_if_empty": {
+            "type": "boolean"
+          },
           "source_column": {
             "type": "string"
           },
@@ -1993,6 +2191,15 @@
       "ExportRequest": {
         "additionalProperties": false,
         "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "conn_id": {
             "type": "string"
           },
@@ -2009,6 +2216,13 @@
             ],
             "type": "string"
           },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "order_by": {
+            "type": "string"
+          },
           "schema": {
             "type": "string"
           },
@@ -2016,6 +2230,9 @@
             "type": "string"
           },
           "table": {
+            "type": "string"
+          },
+          "where_clause": {
             "type": "string"
           }
         },
@@ -2131,6 +2348,86 @@
         ],
         "type": "object"
       },
+      "ImportOrderEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "constraint_name": {
+            "type": "string"
+          },
+          "ref_table": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "ref_table"
+        ],
+        "type": "object"
+      },
+      "ImportOrderPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ImportOrderEdge"
+            },
+            "type": "array"
+          },
+          "has_cycle": {
+            "type": "boolean"
+          },
+          "ordered_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ordered_tables",
+          "has_cycle",
+          "edges",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "ImportOrderPlanHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "conn_id",
+          "tables"
+        ],
+        "type": "object"
+      },
       "ImportPreviewHTTPRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2147,6 +2444,9 @@
             "type": "string"
           },
           "schema": {
+            "type": "string"
+          },
+          "sheet": {
             "type": "string"
           },
           "table": {
@@ -2192,9 +2492,24 @@
             },
             "type": "array"
           },
+          "selected_sheet": {
+            "type": "string"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "source_columns": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "target_columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnDef"
             },
             "type": "array"
           },
@@ -2212,7 +2527,9 @@
           "upload_id",
           "filename",
           "format",
+          "sheets",
           "source_columns",
+          "target_columns",
           "sample_rows",
           "auto_mappings",
           "warnings",
@@ -2229,12 +2546,33 @@
           "database": {
             "type": "string"
           },
+          "disable_fk_checks": {
+            "type": "boolean"
+          },
+          "filter_logic": {
+            "enum": [
+              "and",
+              "or",
+              ""
+            ],
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRowFilter"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "format": {
             "enum": [
               "csv",
               "tsv",
               "json",
-              "ndjson"
+              "ndjson",
+              "xlsx"
             ],
             "type": "string"
           },
@@ -2247,11 +2585,22 @@
               "null"
             ]
           },
+          "max_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
           "schema": {
+            "type": "string"
+          },
+          "sheet": {
             "type": "string"
           },
           "skip_errors": {
             "type": "boolean"
+          },
+          "start_row": {
+            "format": "int64",
+            "type": "integer"
           },
           "table": {
             "type": "string"
@@ -2269,6 +2618,37 @@
           "conn_id",
           "table",
           "mappings"
+        ],
+        "type": "object"
+      },
+      "ImportRowFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "enum": [
+              "eq",
+              "neq",
+              "contains",
+              "not_contains",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "is_empty",
+              "not_empty"
+            ],
+            "type": "string"
+          },
+          "source_column": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_column",
+          "operator"
         ],
         "type": "object"
       },
@@ -2368,6 +2748,69 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "LocalUploadFile": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mod_time": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "filename",
+          "rel_path",
+          "source_label",
+          "format",
+          "kind",
+          "size_bytes",
+          "mod_time"
+        ],
+        "type": "object"
+      },
+      "LocalUploadsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LocalUploadFile"
+            },
+            "type": "array"
+          },
+          "search_dirs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "search_dirs",
+          "files"
         ],
         "type": "object"
       },
@@ -4933,6 +5376,47 @@
         ]
       }
     },
+    "/api/v1/catalog/browse": {
+      "post": {
+        "operationId": "browseCatalog",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowseResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "按连接 ID 速查库/模式/表/列联动元数据（用于数据搬运、比对等下拉提示）",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
     "/api/v1/compare/capabilities": {
       "get": {
         "operationId": "compare-capabilities",
@@ -6117,7 +6601,89 @@
             "description": "Error"
           }
         },
-        "summary": "提交流式文件导入任务",
+        "summary": "提交流式文件导入任务（支持 CSV/TSV/JSON/NDJSON/Excel XLSX、行范围与条件筛选及高级列映射）",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/import/batch": {
+      "post": {
+        "operationId": "startBatchImportJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "提交多表/多 Sheet 批量流式导入任务（自动按目标库外键依赖拓扑排序，逆序清空、正序灌入）",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/import/plan-order": {
+      "post": {
+        "operationId": "planImportOrder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportOrderPlanHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportOrderPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "分析多张目标表之间的外键依赖并返回父表优先的推荐导入顺序",
         "tags": [
           "Pipeline"
         ]
@@ -6158,7 +6724,7 @@
             "description": "Error"
           }
         },
-        "summary": "预检已上传导入文件：采样前 10 行、自动列映射与非空约束预警",
+        "summary": "预检已上传或本地项目目录中的导入文件：探测 Excel 多 Sheet、采样前 10 行、返回目标表列元数据与智能列映射",
         "tags": [
           "Pipeline"
         ]
@@ -6241,6 +6807,55 @@
           }
         },
         "summary": "提交跨库/跨方言多表在线流式直传任务",
+        "tags": [
+          "Pipeline"
+        ]
+      }
+    },
+    "/api/v1/pipeline/uploads": {
+      "get": {
+        "operationId": "listLocalUploads",
+        "parameters": [
+          {
+            "description": "文件类型筛选（import=导入文件 / backup=.dbbak 备份 / all=全部）",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "文件类型筛选（import=导入文件 / backup=.dbbak 备份 / all=全部）",
+              "enum": [
+                "all",
+                "import",
+                "backup",
+                ""
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalUploadsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "扫描当前项目 upload/uploads 目录与服务端暂存区中可直接选择的导入或备份文件",
         "tags": [
           "Pipeline"
         ]

@@ -49,6 +49,7 @@ type ImportPreviewHTTPRequest struct {
 		UploadID string `json:"upload_id"`
 		Filename string `json:"filename,omitempty"`
 		Format   string `json:"format,omitempty"`
+		Sheet    string `json:"sheet,omitempty"`
 		ConnID   string `json:"conn_id,omitempty"`
 		Database string `json:"database,omitempty"`
 		Schema   string `json:"schema,omitempty"`
@@ -62,6 +63,31 @@ type ImportPreviewHTTPResponse struct {
 
 type ImportHTTPRequest struct {
 	Body pipeline.ImportRequest
+}
+
+type BatchImportHTTPRequest struct {
+	Body pipeline.BatchImportRequest
+}
+
+type ImportOrderPlanHTTPRequest struct {
+	Body struct {
+		ConnID   string   `json:"conn_id"`
+		Database string   `json:"database,omitempty"`
+		Schema   string   `json:"schema,omitempty"`
+		Tables   []string `json:"tables"`
+	}
+}
+
+type ImportOrderPlanHTTPResponse struct {
+	Body pipeline.ImportOrderPlan
+}
+
+type LocalUploadsQuery struct {
+	Kind string `query:"kind" enum:"all,import,backup," doc:"文件类型筛选（import=导入文件 / backup=.dbbak 备份 / all=全部）"`
+}
+
+type LocalUploadsHTTPResponse struct {
+	Body pipeline.LocalUploadsResult
 }
 
 type TableCopyHTTPRequest struct {
@@ -174,17 +200,30 @@ func (s *Server) registerPipelineRoutes() {
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listLocalUploads",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/pipeline/uploads",
+		Summary:     "扫描当前项目 upload/uploads 目录与服务端暂存区中可直接选择的导入或备份文件",
+		Tags:        []string{"Pipeline"},
+	}, func(_ context.Context, req *LocalUploadsQuery) (*LocalUploadsHTTPResponse, error) {
+		if s.pipeline == nil {
+			return &LocalUploadsHTTPResponse{Body: pipeline.LocalUploadsResult{SearchDirs: []string{}, Files: []pipeline.LocalUploadFile{}}}, nil
+		}
+		return &LocalUploadsHTTPResponse{Body: s.pipeline.ListLocalUploads(req.Kind)}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "previewImport",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/pipeline/import/preview",
-		Summary:     "预检已上传导入文件：采样前 10 行、自动列映射与非空约束预警",
+		Summary:     "预检已上传或本地项目目录中的导入文件：探测 Excel 多 Sheet、采样前 10 行、返回目标表列元数据与智能列映射",
 		Tags:        []string{"Pipeline"},
 	}, func(ctx context.Context, req *ImportPreviewHTTPRequest) (*ImportPreviewHTTPResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
 		res, err := s.pipeline.PreviewImport(
-			ctx, req.Body.UploadID, req.Body.Filename, req.Body.Format,
+			ctx, req.Body.UploadID, req.Body.Filename, req.Body.Format, req.Body.Sheet,
 			req.Body.ConnID, req.Body.Database, req.Body.Schema, req.Body.Table,
 		)
 		if err != nil {
@@ -194,16 +233,50 @@ func (s *Server) registerPipelineRoutes() {
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "planImportOrder",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/pipeline/import/plan-order",
+		Summary:     "分析多张目标表之间的外键依赖并返回父表优先的推荐导入顺序",
+		Tags:        []string{"Pipeline"},
+	}, func(ctx context.Context, req *ImportOrderPlanHTTPRequest) (*ImportOrderPlanHTTPResponse, error) {
+		if s.pipeline == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
+		}
+		plan, err := s.pipeline.PlanImportOrder(ctx, req.Body.ConnID, req.Body.Database, req.Body.Schema, req.Body.Tables)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &ImportOrderPlanHTTPResponse{Body: plan}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "startImportJob",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/pipeline/import",
-		Summary:     "提交流式文件导入任务",
+		Summary:     "提交流式文件导入任务（支持 CSV/TSV/JSON/NDJSON/Excel XLSX、行范围与条件筛选及高级列映射）",
 		Tags:        []string{"Pipeline"},
 	}, func(_ context.Context, req *ImportHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
 		rec, err := s.pipeline.StartImport(req.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "startBatchImportJob",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/pipeline/import/batch",
+		Summary:     "提交多表/多 Sheet 批量流式导入任务（自动按目标库外键依赖拓扑排序，逆序清空、正序灌入）",
+		Tags:        []string{"Pipeline"},
+	}, func(_ context.Context, req *BatchImportHTTPRequest) (*JobRecordResponse, error) {
+		if s.pipeline == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
+		}
+		rec, err := s.pipeline.StartBatchImport(req.Body)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}

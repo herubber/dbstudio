@@ -141,6 +141,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按连接 ID 速查库/模式/表/列联动元数据（用于数据搬运、比对等下拉提示） */
+        post: operations["browseCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/capabilities": {
         parameters: {
             query?: never;
@@ -595,8 +612,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 提交流式文件导入任务 */
+        /** 提交流式文件导入任务（支持 CSV/TSV/JSON/NDJSON/Excel XLSX、行范围与条件筛选及高级列映射） */
         post: operations["startImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/import/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 提交多表/多 Sheet 批量流式导入任务（自动按目标库外键依赖拓扑排序，逆序清空、正序灌入） */
+        post: operations["startBatchImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/import/plan-order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 分析多张目标表之间的外键依赖并返回父表优先的推荐导入顺序 */
+        post: operations["planImportOrder"];
         delete?: never;
         options?: never;
         head?: never;
@@ -612,7 +663,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 预检已上传导入文件：采样前 10 行、自动列映射与非空约束预警 */
+        /** 预检已上传或本地项目目录中的导入文件：探测 Excel 多 Sheet、采样前 10 行、返回目标表列元数据与智能列映射 */
         post: operations["previewImport"];
         delete?: never;
         options?: never;
@@ -648,6 +699,23 @@ export interface paths {
         put?: never;
         /** 提交跨库/跨方言多表在线流式直传任务 */
         post: operations["startTransferJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 扫描当前项目 upload/uploads 目录与服务端暂存区中可直接选择的导入或备份文件 */
+        get: operations["listLocalUploads"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1395,6 +1463,53 @@ export interface components {
             row_count: number;
             schema?: string;
         };
+        BatchImportItem: {
+            /** @enum {string} */
+            filter_logic?: "and" | "or" | "";
+            filters?: components["schemas"]["ImportRowFilter"][] | null;
+            /** @enum {string} */
+            format: "csv" | "tsv" | "json" | "ndjson" | "xlsx";
+            mappings?: components["schemas"]["ColumnMapping"][] | null;
+            /** Format: int64 */
+            max_rows?: number;
+            sheet?: string;
+            /** Format: int64 */
+            start_row?: number;
+            table: string;
+            upload_id: string;
+        };
+        BatchImportRequest: {
+            auto_order_fk?: boolean;
+            conn_id: string;
+            database?: string;
+            disable_fk_checks?: boolean;
+            items: components["schemas"]["BatchImportItem"][] | null;
+            schema?: string;
+            skip_errors?: boolean;
+            truncate_first?: boolean;
+        };
+        BrowseRequest: {
+            /** @description 连接配置 ID */
+            conn_id: string;
+            /** @description 可选数据库名（留空时仅返回库列表或默认库元数据） */
+            database?: string;
+            /** @description 是否跳过缓存强制刷新 */
+            refresh?: boolean;
+            /** @description 可选模式名（PG/Kingbase/MSSQL/Oracle 等） */
+            schema?: string;
+            /** @description 可选表名（填写时一并返回权威列元数据） */
+            table?: string;
+        };
+        BrowseResult: {
+            columns: components["schemas"]["ColumnDef"][];
+            databases: components["schemas"]["DatabaseInfo"][];
+            default_database?: string;
+            default_schema?: string;
+            dialect: string;
+            schemas: components["schemas"]["SchemaInfo"][];
+            supports_schema: boolean;
+            tables: components["schemas"]["TableSummary"][];
+        };
         BuildInfo: {
             /** @description CPU 架构（amd64/arm64/loong64 等） */
             arch: string;
@@ -1499,6 +1614,10 @@ export interface components {
             ordinal: number;
         };
         ColumnMapping: {
+            constant_value?: string;
+            /** @enum {string} */
+            mode?: "column" | "constant" | "skip" | "";
+            null_if_empty?: boolean;
             source_column: string;
             target_column: string;
         };
@@ -1880,13 +1999,18 @@ export interface components {
             sql: string;
         };
         ExportRequest: {
+            columns?: string[] | null;
             conn_id: string;
             database?: string;
             /** @enum {string} */
             format: "csv" | "json" | "ndjson" | "sql" | "xlsx";
+            /** Format: int64 */
+            limit?: number;
+            order_by?: string;
             schema?: string;
             sql?: string;
             table?: string;
+            where_clause?: string;
         };
         ForeignKeyDef: {
             columns: string[];
@@ -1919,12 +2043,30 @@ export interface components {
             imported: components["schemas"]["ConnectionProfile"][];
             skipped: string[];
         };
+        ImportOrderEdge: {
+            constraint_name?: string;
+            ref_table: string;
+            table: string;
+        };
+        ImportOrderPlan: {
+            edges: components["schemas"]["ImportOrderEdge"][];
+            has_cycle: boolean;
+            ordered_tables: string[];
+            warnings: string[];
+        };
+        ImportOrderPlanHTTPRequestBody: {
+            conn_id: string;
+            database?: string;
+            schema?: string;
+            tables: string[] | null;
+        };
         ImportPreviewHTTPRequestBody: {
             conn_id?: string;
             database?: string;
             filename?: string;
             format?: string;
             schema?: string;
+            sheet?: string;
             table?: string;
             upload_id: string;
         };
@@ -1935,21 +2077,39 @@ export interface components {
             filename: string;
             format: string;
             sample_rows: (string[] | null)[];
+            selected_sheet?: string;
+            sheets: string[];
             source_columns: string[];
+            target_columns: components["schemas"]["ColumnDef"][];
             upload_id: string;
             warnings: string[];
         };
         ImportRequest: {
             conn_id: string;
             database?: string;
+            disable_fk_checks?: boolean;
             /** @enum {string} */
-            format: "csv" | "tsv" | "json" | "ndjson";
+            filter_logic?: "and" | "or" | "";
+            filters?: components["schemas"]["ImportRowFilter"][] | null;
+            /** @enum {string} */
+            format: "csv" | "tsv" | "json" | "ndjson" | "xlsx";
             mappings: components["schemas"]["ColumnMapping"][] | null;
+            /** Format: int64 */
+            max_rows?: number;
             schema?: string;
+            sheet?: string;
             skip_errors?: boolean;
+            /** Format: int64 */
+            start_row?: number;
             table: string;
             truncate_first?: boolean;
             upload_id: string;
+        };
+        ImportRowFilter: {
+            /** @enum {string} */
+            operator: "eq" | "neq" | "contains" | "not_contains" | "gt" | "gte" | "lt" | "lte" | "is_empty" | "not_empty";
+            source_column: string;
+            value?: string;
         };
         IndexDef: {
             columns: string[];
@@ -1972,6 +2132,21 @@ export interface components {
         };
         ListSnippetsResponseBody: {
             items: components["schemas"]["SQLSnippet"][];
+        };
+        LocalUploadFile: {
+            filename: string;
+            format: string;
+            kind: string;
+            mod_time: string;
+            rel_path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            source_label: string;
+            upload_id: string;
+        };
+        LocalUploadsResult: {
+            files: components["schemas"]["LocalUploadFile"][];
+            search_dirs: string[];
         };
         LockEntry: {
             blocked_pid: string;
@@ -2901,6 +3076,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    browseCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowseRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowseResult"];
+                };
             };
             /** @description Error */
             default: {
@@ -3875,6 +4083,72 @@ export interface operations {
             };
         };
     };
+    startBatchImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchImportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    planImportOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportOrderPlanHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportOrderPlan"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     previewImport: {
         parameters: {
             query?: never;
@@ -3961,6 +4235,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listLocalUploads: {
+        parameters: {
+            query?: {
+                /** @description 文件类型筛选（import=导入文件 / backup=.dbbak 备份 / all=全部） */
+                kind?: "all" | "import" | "backup" | "";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalUploadsResult"];
                 };
             };
             /** @description Error */
