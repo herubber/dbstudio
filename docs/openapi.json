@@ -1,6 +1,83 @@
 {
   "components": {
     "schemas": {
+      "ActivitySession": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked_by": {
+            "type": "string"
+          },
+          "client_addr": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "duration_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pid": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          },
+          "wait_event": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pid",
+          "user",
+          "database",
+          "client_addr",
+          "state",
+          "duration_sec",
+          "query"
+        ],
+        "type": "object"
+      },
+      "ActivitySnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "locks": {
+            "items": {
+              "$ref": "#/components/schemas/LockEntry"
+            },
+            "type": "array"
+          },
+          "note": {
+            "type": "string"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/ActivitySession"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "sessions",
+          "locks",
+          "collected_at_ms"
+        ],
+        "type": "object"
+      },
       "ApplyDDLRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -682,6 +759,43 @@
         },
         "required": [
           "connections"
+        ],
+        "type": "object"
+      },
+      "CronValidationResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "next_runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "next_runs"
+        ],
+        "type": "object"
+      },
+      "DBATargetBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conn_id"
         ],
         "type": "object"
       },
@@ -1536,6 +1650,76 @@
         },
         "type": "object"
       },
+      "ExplainReport": {
+        "additionalProperties": false,
+        "properties": {
+          "analyze": {
+            "type": "boolean"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/PlanDiagnostic"
+            },
+            "type": "array"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_output": {
+            "type": "string"
+          },
+          "root": {
+            "$ref": "#/components/schemas/PlanNode"
+          },
+          "total_cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_time_ms": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "dialect",
+          "analyze",
+          "total_cost",
+          "total_time_ms",
+          "root",
+          "diagnostics",
+          "raw_output",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "ExplainRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "analyze": {
+            "type": "boolean"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "type": "object"
+      },
       "ExportRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1917,6 +2101,36 @@
         ],
         "type": "object"
       },
+      "LockEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked_pid": {
+            "type": "string"
+          },
+          "blocking_pid": {
+            "type": "string"
+          },
+          "granted": {
+            "type": "boolean"
+          },
+          "lock_type": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "relation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "blocked_pid",
+          "blocking_pid",
+          "lock_type",
+          "granted"
+        ],
+        "type": "object"
+      },
       "ObjectOpPreviewRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2145,6 +2359,116 @@
           "has_more",
           "query_ms",
           "fetch_ms"
+        ],
+        "type": "object"
+      },
+      "PlanDiagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "relation": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail",
+          "suggestion"
+        ],
+        "type": "object"
+      },
+      "PlanNode": {
+        "additionalProperties": false,
+        "properties": {
+          "actual_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "actual_time_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/PlanNode"
+            },
+            "type": "array"
+          },
+          "cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "extra": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "index_name": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "relation": {
+            "type": "string"
+          },
+          "risk_level": {
+            "enum": [
+              "",
+              "high",
+              "medium",
+              "low"
+            ],
+            "type": "string"
+          },
+          "time_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "operation",
+          "cost",
+          "cost_pct",
+          "actual_time_ms",
+          "time_pct",
+          "estimated_rows",
+          "actual_rows",
+          "children"
         ],
         "type": "object"
       },
@@ -2611,6 +2935,70 @@
         },
         "type": "object"
       },
+      "ScheduledTask": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "cron_expr": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "backup",
+              "sql_script"
+            ],
+            "type": "string"
+          },
+          "last_message": {
+            "type": "string"
+          },
+          "last_run_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TaskPayload"
+          },
+          "retention_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "cron_expr",
+          "enabled",
+          "conn_id",
+          "payload",
+          "retention_count"
+        ],
+        "type": "object"
+      },
       "SchemaCompareReport": {
         "additionalProperties": false,
         "properties": {
@@ -2891,6 +3279,47 @@
         },
         "required": [
           "schemas"
+        ],
+        "type": "object"
+      },
+      "ServerVariable": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ServerVariablesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/ServerVariable"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "variables"
         ],
         "type": "object"
       },
@@ -3414,6 +3843,158 @@
         ],
         "type": "object"
       },
+      "TaskPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "consistent_snapshot": {
+            "type": "boolean"
+          },
+          "include_routines": {
+            "type": "boolean"
+          },
+          "include_views": {
+            "type": "boolean"
+          },
+          "output_dir": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TaskRunRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_path": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "task_name": {
+            "type": "string"
+          },
+          "trigger_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "task_name",
+          "trigger_by",
+          "status",
+          "started_at_ms",
+          "finished_at_ms",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "TaskRunsListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/TaskRunRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "TasksListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduledTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "TerminateSessionHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "cancel",
+              "terminate"
+            ],
+            "type": "string"
+          },
+          "pid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conn_id",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "TerminateSessionHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
       "TransferRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3520,6 +4101,107 @@
           "autocommit",
           "pending_ops",
           "savepoints"
+        ],
+        "type": "object"
+      },
+      "UserPrivilegeMatrix": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/UserRoleEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "users"
+        ],
+        "type": "object"
+      },
+      "UserRoleEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "can_login": {
+            "type": "boolean"
+          },
+          "conn_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "create_db": {
+            "type": "boolean"
+          },
+          "create_role": {
+            "type": "boolean"
+          },
+          "extra": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "host": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "privileges": {
+            "type": "string"
+          },
+          "superuser": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "superuser",
+          "can_login",
+          "create_db",
+          "create_role",
+          "locked",
+          "conn_limit"
+        ],
+        "type": "object"
+      },
+      "ValidateCronHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cron_expr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cron_expr"
+        ],
+        "type": "object"
+      },
+      "VariablesHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "search": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conn_id"
         ],
         "type": "object"
       }
@@ -4013,6 +4695,211 @@
         "summary": "克隆连接配置（含加密凭据）",
         "tags": [
           "Connections"
+        ]
+      }
+    },
+    "/api/v1/dba/activity": {
+      "post": {
+        "operationId": "dba-activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DBATargetBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySnapshot"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "实时查询数据库活跃会话与锁等待链",
+        "tags": [
+          "dba"
+        ]
+      }
+    },
+    "/api/v1/dba/activity/terminate": {
+      "post": {
+        "operationId": "dba-activity-terminate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TerminateSessionHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminateSessionHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "取消指定会话查询或终止阻塞会话",
+        "tags": [
+          "dba"
+        ]
+      }
+    },
+    "/api/v1/dba/explain": {
+      "post": {
+        "operationId": "dba-explain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplainReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "多方言执行计划分析（归一化树 + 火焰占比 + 静态反模式规则诊断）",
+        "tags": [
+          "dba"
+        ]
+      }
+    },
+    "/api/v1/dba/users": {
+      "post": {
+        "operationId": "dba-users",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DBATargetBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPrivilegeMatrix"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询数据库用户/角色与权限矩阵",
+        "tags": [
+          "dba"
+        ]
+      }
+    },
+    "/api/v1/dba/variables": {
+      "post": {
+        "operationId": "dba-variables",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariablesHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerVariablesResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "检索数据库服务器运行参数与系统变量",
+        "tags": [
+          "dba"
         ]
       }
     },
@@ -6110,6 +6997,242 @@
         "summary": "获取系统版本、平台架构与能力清单",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/v1/tasks": {
+      "get": {
+        "operationId": "tasks-list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasksListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出全部定期任务与备份计划",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "post": {
+        "operationId": "tasks-save",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledTask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledTask"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建或更新定期任务（.dbbak 备份计划 / 定时 SQL）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/validate-cron": {
+      "post": {
+        "operationId": "tasks-validate-cron",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateCronHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronValidationResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "校验 5 段标准 Cron 表达式并预测未来 5 次触发时刻",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}": {
+      "delete": {
+        "operationId": "tasks-delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除定期任务及其历史记录",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/run": {
+      "post": {
+        "operationId": "tasks-run-now",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRunRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "立即触发执行一次定期任务并记录结果",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/runs": {
+      "get": {
+        "operationId": "tasks-runs-list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRunsListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询指定定期任务的历史运行记录",
+        "tags": [
+          "tasks"
         ]
       }
     }

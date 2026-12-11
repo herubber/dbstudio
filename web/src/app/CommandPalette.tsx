@@ -10,6 +10,7 @@ import {
   PanelLeft,
   Plus,
   Search,
+  Server,
   Sun,
   Terminal,
   X,
@@ -18,7 +19,7 @@ import { apiClient } from '@/shared/api/client';
 import { extractApiError } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { closeWorkbenchTab, openCompareTab, openNewQueryTab } from '@/features/connections/sessionActions';
+import { closeWorkbenchTab, openCompareTab, openDBAMonitorTab, openNewQueryTab } from '@/features/connections/sessionActions';
 
 interface PaletteAction {
   id: string;
@@ -26,7 +27,7 @@ interface PaletteAction {
   label: string;
   subtitle?: string;
   driver?: string;
-  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare';
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare' | 'dba';
   run: () => void;
 }
 
@@ -73,6 +74,22 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-dba-activity',
+        group: 'DBA 运维',
+        label: '打开服务器实时监控（会话与锁 / 用户权限 / 系统参数）',
+        subtitle: '定位慢查询与锁等待阻塞链、支持取消/强杀会话与参数检索',
+        icon: 'dba',
+        run: () => openDBAMonitorTab({ initialTab: 'activity' }),
+      },
+      {
+        id: 'open-dba-tasks',
+        group: 'DBA 运维',
+        label: '打开定期任务与自动备份计划管理器',
+        subtitle: '内置 Cron 调度、.dbbak 滚动保留策略、支持系统 Crontab 无常驻触发',
+        icon: 'dba',
+        run: () => openDBAMonitorTab({ initialTab: 'tasks' }),
       },
       {
         id: 'open-schema-compare',
@@ -272,6 +289,8 @@ export function CommandPalette() {
                     <PanelLeft className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                   ) : item.icon === 'close' ? (
                     <X className="w-4 h-4 text-[var(--accent-danger)] shrink-0" />
+                  ) : item.icon === 'dba' ? (
+                    <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                   ) : item.icon === 'compare' ? (
                     <GitCompareArrows className="w-4 h-4 text-purple-400 shrink-0" />
                   ) : item.icon === 'transfer' ? (

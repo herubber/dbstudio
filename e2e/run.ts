@@ -445,8 +445,85 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string) 
   ).json();
   assert(dataDiff2.total_insert === 0 && dataDiff2.total_update === 0 && dataDiff2.total_delete === 0, `数据同步后未完全收敛: ${JSON.stringify(dataDiff2)}`);
 
+  // 8. Phase 7：执行计划静态诊断 + DBA 监控/权限/变量 + Cron 校验 + 真单二进制 CLI `task-trigger` 触发定期备份
+  const expRep = await (
+    await fetch(`${baseUrl}/api/v1/dba/explain`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, sql: "SELECT * FROM employees WHERE emp_name LIKE '%工' ORDER BY id DESC", analyze: true }),
+    })
+  ).json();
+  assert(
+    expRep.diagnostics?.some((d: any) => d.code === 'FULL_TABLE_SCAN') &&
+      expRep.diagnostics?.some((d: any) => d.code === 'LEADING_WILDCARD'),
+    `执行计划静态诊断未命中预期规则: ${JSON.stringify(expRep)}`,
+  );
+
+  const actSnap = await (
+    await fetch(`${baseUrl}/api/v1/dba/activity`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id }),
+    })
+  ).json();
+  assert(actSnap.sessions?.length >= 1, `会话监控返回异常: ${JSON.stringify(actSnap)}`);
+
+  const usrRes = await (
+    await fetch(`${baseUrl}/api/v1/dba/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id }),
+    })
+  ).json();
+  assert(usrRes.users?.length >= 1, '用户权限矩阵应有返回');
+
+  const varRes = await (
+    await fetch(`${baseUrl}/api/v1/dba/variables`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conn_id: connRes.conn_id, search: 'journal' }),
+    })
+  ).json();
+  assert(varRes.variables?.some((v: any) => v.name === 'journal_mode'), `变量检索异常: ${JSON.stringify(varRes)}`);
+
+  const cronChk = await (
+    await fetch(`${baseUrl}/api/v1/tasks/validate-cron`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cron_expr: '0 2 * * *' }),
+    })
+  ).json();
+  assert(cronChk.valid && cronChk.next_runs?.length === 5, `Cron 校验失败: ${JSON.stringify(cronChk)}`);
+
+  const taskBakDir = path.join(tmpDir, 'sched-baks');
+  const savedTask = await (
+    await fetch(`${baseUrl}/api/v1/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'E2E 每日自动备份',
+        kind: 'backup',
+        cron_expr: '0 2 * * *',
+        enabled: true,
+        conn_id: connRes.conn_id,
+        retention_count: 3,
+        payload: { output_dir: taskBakDir, consistent_snapshot: true },
+      }),
+    })
+  ).json();
+  assert(savedTask.id, `创建定期任务失败: ${JSON.stringify(savedTask)}`);
+
+  // 通过真单二进制 CLI `dbstudio task-trigger` 验证系统 Crontab 无常驻触发链路
+  const cliProc = Bun.spawnSync([BIN_PATH, 'task-trigger', '--data-dir', tmpDir, '--task-id', savedTask.id]);
+  assert(cliProc.exitCode === 0, `CLI task-trigger 失败 (code=${cliProc.exitCode}): ${cliProc.stderr.toString()}`);
+  const runsList = await (await fetch(`${baseUrl}/api/v1/tasks/${savedTask.id}/runs`)).json();
+  assert(
+    runsList.runs?.length === 1 && runsList.runs[0].trigger_by === 'cli-crontab' && runsList.runs[0].status === 'completed',
+    `CLI 触发运行历史异常: ${JSON.stringify(runsList)}`,
+  );
+
   ws.close();
-  console.log('PASS [Tier 1]: Phase 1~6 全链路（建表/流式查询/补全/ER/字典/历史/XLSX/.dbbak/导入/直传/结构&数据双向比对同步）全通！');
+  console.log('PASS [Tier 1]: Phase 1~7 全链路（含执行计划诊断 / 会话权限变量 / 定期任务 & CLI task-trigger）全通！');
 }
 
 async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
@@ -486,7 +563,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.getByText('欢迎使用 DBStudio').waitFor({ timeout: 10_000 });
     await page.getByText('WS 已连接').waitFor({ timeout: 10_000 });
-    console.log('  [1/9] 首页加载与 WS 握手就绪');
+    console.log('  [1/10] 首页加载与 WS 握手就绪');
 
     // 2. 通过 UI 新建一个 SQLite 连接（测试连通 + 保存）
     currentStep = 'create-connection';
@@ -501,7 +578,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await dialog.getByText('SQLite', { exact: false }).nth(1).waitFor({ timeout: 10_000 });
     await dialog.getByRole('button', { name: '保存连接' }).click();
     await page.locator('aside').getByText('UI-SQLite').waitFor({ timeout: 10_000 });
-    console.log('  [2/9] UI 新建、测试并加密保存 SQLite 连接成功');
+    console.log('  [2/10] UI 新建、测试并加密保存 SQLite 连接成功');
 
     // 3. 展开左侧树 → 点击「建表」打开可视化设计表 → 新增列 → 预览 DDL → 保存应用
     currentStep = 'table-designer';
@@ -516,7 +593,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '保存并应用' }).click();
     await page.getByText('建表「e2e_products」成功').waitFor({ timeout: 10_000 });
     await page.locator('aside').getByText('e2e_products').waitFor({ timeout: 10_000 });
-    console.log('  [3/9] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
+    console.log('  [3/10] 可视化设计表建表、DDL 预览与对象树自动刷新通过');
 
     // 4. 打开新建查询 → 输入 SQL → 一键格式化 → 按 Ctrl+R 运行并验证左侧树未刷新/未折叠！
     currentStep = 'query-ctrl-r';
@@ -541,7 +618,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
       await page.locator('aside').getByText('e2e_products').isVisible(),
       '按 Ctrl+R 运行 SQL 后左侧对象树不得刷新或折叠',
     );
-    console.log('  [4/9] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
+    console.log('  [4/10] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
 
     // 5. 测试三视图切换（网格 → 表单 → JSON）与「导出 → 编辑器」打开独立文本页签
     currentStep = 'grid-form-json-export';
@@ -555,7 +632,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 在 JSON 行点击「编辑器」按钮发送到独立文本页签
     await page.getByTitle('将 JSON 打开到新编辑器页签（剪贴板受限时可用）').click();
     await page.getByRole('button', { name: '复制全文' }).waitFor({ timeout: 5_000 });
-    console.log('  [5/9] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
+    console.log('  [5/10] 网格 / 表单 / 虚拟化 JSON 三视图切换 + 导出到编辑器页签通过');
 
     // 6. 点击左侧树「ER图」打开离线 React Flow ER 关系图，断言实体节点渲染
     currentStep = 'er-diagram';
@@ -563,14 +640,14 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.locator('.react-flow__node').first().waitFor({ timeout: 10_000 });
     const nodeText = await page.locator('.react-flow__node').first().innerText();
     assert(nodeText.includes('e2e_products'), `ER 节点应包含 e2e_products，实际: ${nodeText}`);
-    console.log('  [6/9] 离线 React Flow ER 关系图渲染与实体节点验证通过');
+    console.log('  [6/10] 离线 React Flow ER 关系图渲染与实体节点验证通过');
 
     // 7. 打开顶栏「历史 / 收藏」抽屉，断言执行历史自动留痕后关闭
     currentStep = 'history-drawer';
     await page.getByRole('button', { name: '历史 / 收藏' }).click();
     await page.getByText('SELECT id, name', { exact: false }).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '关闭历史抽屉' }).click();
-    console.log('  [7/9] SQL 执行历史与收藏夹抽屉验证通过');
+    console.log('  [7/10] SQL 执行历史与收藏夹抽屉验证通过');
 
     // 8. Phase 5：打开「数据搬运」导出 e2e_products 为原生 Excel (.xlsx)，在 Job Center 经 WS 实时看到完成与产物下载按钮
     currentStep = 'pipeline-job-center';
@@ -589,7 +666,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     const dlBuf = new Uint8Array(await dlRes.arrayBuffer());
     assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'UI 导出的 XLSX 产物应为有效 ZIP/OOXML');
     await page.getByRole('button', { name: '关闭任务中心' }).click();
-    console.log('  [8/9] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
+    console.log('  [8/10] 数据搬运导出 XLSX + WS 实时 Job Center 推流与产物下载验证通过');
 
     // 9. Phase 6：打开顶栏「双向比对」工作室，在 UI-SQLite 与 T1-SQLite 间执行真实结构比对并验证差异 DDL 预览
     currentStep = 'compare-studio';
@@ -598,7 +675,26 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '开始结构比对' }).click();
     await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
     await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
-    console.log('  [9/9] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
+    console.log('  [9/10] 双向比对工作室结构比对、差异清单与目标 DDL 预览验证通过');
+
+    // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
+    currentStep = 'dba-monitor-and-explain';
+    await page.locator('header').getByRole('button', { name: 'DBA 运维' }).click();
+    await page.getByText('当前会话：', { exact: false }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: '参数与变量' }).click();
+    await page.getByText('journal_mode').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: '定期任务 / 备份计划' }).click();
+    await page.getByText('E2E 每日自动备份').waitFor({ timeout: 10_000 });
+
+    // 切回查询页签点击「执行计划」分析当前查询并断言可视化节点与诊断呈现
+    await page.locator('header').getByRole('button', { name: '新建查询' }).click();
+    const expEditor = page.locator('.cm-content');
+    await expEditor.waitFor({ timeout: 10_000 });
+    await expEditor.click();
+    await page.keyboard.type('SELECT * FROM e2e_products ORDER BY name DESC', { delay: 2 });
+    await page.getByTitle('可视化分析当前或已选中 SQL 的执行计划、火焰成本占比与索引优化建议').click();
+    await page.getByText('检测到全表扫描', { exact: false }).waitFor({ timeout: 10_000 });
+    console.log('  [10/10] DBA 运维仪表盘（会话/变量/定期任务）与可视化执行计划诊断全绿通过');
 
     // 强制硬红线审计：真浏览器零外网 CDN 请求、零运行时 JS 错误
     assert(
@@ -608,7 +704,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(pageErrors.length === 0, `检测到页面未捕获 JS 异常: ${pageErrors.join(' | ')}`);
     assert(consoleErrors.length === 0, `检测到控制台报错: ${consoleErrors.join(' | ')}`);
 
-    console.log('PASS [Tier 2]: 真浏览器 9 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
+    console.log('PASS [Tier 2]: 真浏览器 10 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
   } catch (err) {
     fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const shotPath = path.join(ARTIFACTS_DIR, `fail-${currentStep}.png`);

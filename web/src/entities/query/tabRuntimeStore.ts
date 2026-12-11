@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ColumnMeta, EditPlanResult, RowChange } from '@/shared/api/types';
+import type { ColumnMeta, EditPlanResult, ExplainReport, RowChange } from '@/shared/api/types';
 
 export interface QuerySummaryRow {
   queryId: string;
@@ -26,7 +26,8 @@ export interface TabRuntimeData {
   hasMorePage: boolean;
   summaries: QuerySummaryRow[];
   messages: string[];
-  activeBottomTab: 'result' | 'summary' | 'messages';
+  activeBottomTab: 'result' | 'summary' | 'messages' | 'explain';
+  explainReport: ExplainReport | null;
 
   /** 网格编辑态（按 tabId 隔离持久化，切页签永不丢失） */
   editMode: boolean;
@@ -51,6 +52,7 @@ function createEmptyRuntime(): TabRuntimeData {
     summaries: [],
     messages: [],
     activeBottomTab: 'result',
+    explainReport: null,
     editMode: false,
     editPlan: null,
     dirtyCells: {},

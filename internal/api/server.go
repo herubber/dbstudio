@@ -13,6 +13,7 @@ import (
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/compare"
 	"dbstudio/internal/core"
+	"dbstudio/internal/dba"
 	"dbstudio/internal/driver"
 	"dbstudio/internal/job"
 	"dbstudio/internal/pipeline"
@@ -38,6 +39,7 @@ type ServerConfig struct {
 	Jobs      *job.Manager       // 可选：统一后台任务中心
 	Pipeline  *pipeline.Service  // 可选：7 合 1 数据搬运引擎
 	Compare   *compare.Service   // 可选：双向结构与数据比对引擎
+	DBA       *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -54,6 +56,7 @@ type Server struct {
 	jobs      *job.Manager
 	pipeline  *pipeline.Service
 	compare   *compare.Service
+	dba       *dba.Service
 	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
@@ -94,6 +97,7 @@ func NewServer(cfg ServerConfig) *Server {
 	jobMgr := cfg.Jobs
 	pipeSvc := cfg.Pipeline
 	cmpSvc := cfg.Compare
+	dbaSvc := cfg.DBA
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
@@ -123,6 +127,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if cmpSvc == nil {
 			cmpSvc = compare.NewService(cfg.Sessions, catSvc, jobMgr)
 		}
+		if dbaSvc == nil {
+			dbaSvc = dba.NewService(cfg.Store, cfg.Sessions, jobMgr, pipeSvc, dataDir)
+		}
 	}
 
 	wsHub := newWSBroadcastHub()
@@ -145,6 +152,7 @@ func NewServer(cfg ServerConfig) *Server {
 		jobs:      jobMgr,
 		pipeline:  pipeSvc,
 		compare:   cmpSvc,
+		dba:       dbaSvc,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
@@ -159,6 +167,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerHistoryRoutes()
 	s.registerPipelineRoutes()
 	s.registerCompareRoutes()
+	s.registerDBARoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
 	s.registerStaticFallback()
 
@@ -169,6 +178,11 @@ func NewServer(cfg ServerConfig) *Server {
 // Handler 返回可直接交给 http.Server 的最终处理器
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// DBAService 返回内部 DBA 运维与定期任务调度服务（供 serve 启动后台 Cron 调度协程）
+func (s *Server) DBAService() *dba.Service {
+	return s.dba
 }
 
 // OpenAPIJSON 导出格式化后的 OpenAPI 3.1 JSON 契约字节流

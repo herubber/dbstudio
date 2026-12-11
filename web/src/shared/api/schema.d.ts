@@ -192,6 +192,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dba/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 实时查询数据库活跃会话与锁等待链 */
+        post: operations["dba-activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dba/activity/terminate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 取消指定会话查询或终止阻塞会话 */
+        post: operations["dba-activity-terminate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dba/explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 多方言执行计划分析（归一化树 + 火焰占比 + 静态反模式规则诊断） */
+        post: operations["dba-explain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dba/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 查询数据库用户/角色与权限矩阵 */
+        post: operations["dba-users"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dba/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 检索数据库服务器运行参数与系统变量 */
+        post: operations["dba-variables"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dialects": {
         parameters: {
             query?: never;
@@ -977,10 +1062,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出全部定期任务与备份计划 */
+        get: operations["tasks-list"];
+        put?: never;
+        /** 新建或更新定期任务（.dbbak 备份计划 / 定时 SQL） */
+        post: operations["tasks-save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/validate-cron": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 校验 5 段标准 Cron 表达式并预测未来 5 次触发时刻 */
+        post: operations["tasks-validate-cron"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除定期任务及其历史记录 */
+        delete: operations["tasks-delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{task_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 立即触发执行一次定期任务并记录结果 */
+        post: operations["tasks-run-now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{task_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询指定定期任务的历史运行记录 */
+        get: operations["tasks-runs-list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ActivitySession: {
+            blocked_by?: string;
+            client_addr: string;
+            database: string;
+            /** Format: int64 */
+            duration_sec: number;
+            pid: string;
+            query: string;
+            state: string;
+            user: string;
+            wait_event?: string;
+        };
+        ActivitySnapshot: {
+            /** Format: int64 */
+            collected_at_ms: number;
+            dialect: string;
+            locks: components["schemas"]["LockEntry"][];
+            note?: string;
+            sessions: components["schemas"]["ActivitySession"][];
+        };
         ApplyDDLRequestBody: {
             session_id: string;
             statements: string[] | null;
@@ -1213,6 +1404,15 @@ export interface components {
         ConnectionsListResponseBody: {
             /** @description 已保存的连接列表（已脱敏） */
             connections: components["schemas"]["ConnectionProfile"][];
+        };
+        CronValidationResult: {
+            error?: string;
+            next_runs: string[];
+            valid: boolean;
+        };
+        DBATargetBody: {
+            conn_id: string;
+            database?: string;
         };
         DDLPlan: {
             requires_rebuild: boolean;
@@ -1448,6 +1648,26 @@ export interface components {
              */
             type: string;
         };
+        ExplainReport: {
+            analyze: boolean;
+            diagnostics: components["schemas"]["PlanDiagnostic"][];
+            dialect: string;
+            /** Format: int64 */
+            duration_ms: number;
+            raw_output: string;
+            root: components["schemas"]["PlanNode"];
+            /** Format: double */
+            total_cost: number;
+            /** Format: double */
+            total_time_ms: number;
+        };
+        ExplainRequest: {
+            analyze?: boolean;
+            conn_id?: string;
+            database?: string;
+            session_id?: string;
+            sql: string;
+        };
         ExportRequest: {
             conn_id: string;
             database?: string;
@@ -1542,6 +1762,14 @@ export interface components {
         ListSnippetsResponseBody: {
             items: components["schemas"]["SQLSnippet"][];
         };
+        LockEntry: {
+            blocked_pid: string;
+            blocking_pid: string;
+            granted: boolean;
+            lock_type: string;
+            mode?: string;
+            relation?: string;
+        };
         ObjectOpPreviewRequestBody: {
             /** @enum {string} */
             action: "create_database" | "drop_database" | "create_schema" | "drop_schema" | "rename_table" | "truncate_table" | "duplicate_table_structure" | "drop_object";
@@ -1611,6 +1839,38 @@ export interface components {
             /** Format: int64 */
             query_ms: number;
             rows: (unknown[] | null)[];
+        };
+        PlanDiagnostic: {
+            code: string;
+            detail: string;
+            relation?: string;
+            /** @enum {string} */
+            severity: "high" | "medium" | "low";
+            suggestion: string;
+            title: string;
+        };
+        PlanNode: {
+            /** Format: int64 */
+            actual_rows: number;
+            /** Format: double */
+            actual_time_ms: number;
+            children: components["schemas"]["PlanNode"][];
+            /** Format: double */
+            cost: number;
+            /** Format: double */
+            cost_pct: number;
+            /** Format: int64 */
+            estimated_rows: number;
+            extra?: string;
+            filter?: string;
+            id: string;
+            index_name?: string;
+            operation: string;
+            relation?: string;
+            /** @enum {string} */
+            risk_level?: "" | "high" | "medium" | "low";
+            /** Format: double */
+            time_pct: number;
         };
         QuickSQLRequestBody: {
             schema?: string;
@@ -1764,6 +2024,26 @@ export interface components {
             /** @description 保存点名称（留空则自动生成 sp_N） */
             name?: string;
         };
+        ScheduledTask: {
+            conn_id: string;
+            cron_expr: string;
+            database?: string;
+            enabled: boolean;
+            id?: string;
+            /** @enum {string} */
+            kind: "backup" | "sql_script";
+            last_message?: string;
+            /** Format: int64 */
+            last_run_at_ms?: number;
+            last_status?: string;
+            name: string;
+            payload: components["schemas"]["TaskPayload"];
+            /** Format: int64 */
+            retention_count: number;
+            schema?: string;
+            /** Format: int64 */
+            updated_at_ms?: number;
+        };
         SchemaCompareReport: {
             /** Format: int64 */
             duration_ms: number;
@@ -1834,6 +2114,16 @@ export interface components {
         };
         SchemasResponseBody: {
             schemas: components["schemas"]["SchemaInfo"][];
+        };
+        ServerVariable: {
+            category?: string;
+            description?: string;
+            name: string;
+            value: string;
+        };
+        ServerVariablesResult: {
+            dialect: string;
+            variables: components["schemas"]["ServerVariable"][];
         };
         SessionSummary: {
             conn_id?: string;
@@ -1983,6 +2273,46 @@ export interface components {
         TablesResponseBody: {
             tables: components["schemas"]["TableSummary"][];
         };
+        TaskPayload: {
+            consistent_snapshot?: boolean;
+            include_routines?: boolean;
+            include_views?: boolean;
+            output_dir?: string;
+            sql?: string;
+            tables?: string[] | null;
+        };
+        TaskRunRecord: {
+            artifact_path?: string;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            finished_at_ms: number;
+            id: string;
+            message?: string;
+            /** Format: int64 */
+            started_at_ms: number;
+            /** @enum {string} */
+            status: "running" | "completed" | "failed";
+            task_id: string;
+            task_name: string;
+            trigger_by: string;
+        };
+        TaskRunsListResponseBody: {
+            runs: components["schemas"]["TaskRunRecord"][];
+        };
+        TasksListResponseBody: {
+            tasks: components["schemas"]["ScheduledTask"][];
+        };
+        TerminateSessionHTTPRequestBody: {
+            conn_id: string;
+            database?: string;
+            /** @enum {string} */
+            mode?: "cancel" | "terminate";
+            pid: string;
+        };
+        TerminateSessionHTTPResponseBody: {
+            ok: boolean;
+        };
         TransferRequest: {
             consistent_snapshot?: boolean;
             drop_if_exists?: boolean;
@@ -2017,6 +2347,34 @@ export interface components {
              * @enum {string}
              */
             state: "idle" | "active" | "aborted";
+        };
+        UserPrivilegeMatrix: {
+            dialect: string;
+            note?: string;
+            users: components["schemas"]["UserRoleEntry"][];
+        };
+        UserRoleEntry: {
+            can_login: boolean;
+            /** Format: int64 */
+            conn_limit: number;
+            create_db: boolean;
+            create_role: boolean;
+            extra?: {
+                [key: string]: string;
+            };
+            host?: string;
+            locked: boolean;
+            name: string;
+            privileges?: string;
+            superuser: boolean;
+        };
+        ValidateCronHTTPRequestBody: {
+            cron_expr: string;
+        };
+        VariablesHTTPRequestBody: {
+            conn_id: string;
+            database?: string;
+            search?: string;
         };
     };
     responses: never;
@@ -2404,6 +2762,171 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dba-activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DBATargetBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivitySnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dba-activity-terminate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TerminateSessionHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TerminateSessionHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dba-explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplainRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplainReport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dba-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DBATargetBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPrivilegeMatrix"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dba-variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VariablesHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerVariablesResult"];
                 };
             };
             /** @description Error */
@@ -4004,6 +4527,194 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfoResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TasksListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduledTask"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduledTask"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-validate-cron": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateCronHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CronValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-run-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRunRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "tasks-runs-list": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRunsListResponseBody"];
                 };
             };
             /** @description Error */

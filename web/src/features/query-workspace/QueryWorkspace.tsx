@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Database,
+  GitFork,
   Loader2,
   Play,
   PlugZap,
@@ -21,6 +22,7 @@ import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store
 import { tabRuntime, useTabRuntime } from '@/entities/query/tabRuntimeStore';
 import { ensureTabSession } from '@/features/connections/sessionActions';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
+import { ExplainPanel } from '@/features/dba/ExplainPanel';
 import { ParamPromptDialog } from './ParamPromptDialog';
 import { SqlEditor, type EditorSelectionSnapshot } from './SqlEditor';
 import { formatSQLText } from './sqlFormatter';
@@ -66,6 +68,8 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   } | null>(null);
   const [lastParamValues, setLastParamValues] = useState<Record<string, string>>({});
   const [rebinding, setRebinding] = useState(false);
+  const [explainBusy, setExplainBusy] = useState(false);
+  const [explainAnalyze, setExplainAnalyze] = useState(false);
 
   // 查询当前会话可用数据库列表，供顶部库切换下拉使用
   const dbListQuery = useQuery({
@@ -212,6 +216,44 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     toast.success('已完成 SQL 格式化排版');
   };
 
+  const handleExplainSQL = async () => {
+    if (explainBusy) return;
+    const sqlText = (selectionRef.current.selectedText || tab.sql).trim();
+    if (!sqlText) {
+      toast.info('请先输入或选中要分析执行计划的 SQL');
+      return;
+    }
+    const sid = await ensureTabSession(tab.id);
+    if (!sid) return;
+    setExplainBusy(true);
+    tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: 'explain' }));
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/dba/explain', {
+        body: {
+          session_id: sid,
+          sql: sqlText,
+          analyze: explainAnalyze,
+        },
+      });
+      if (error || !data) {
+        toast.error('执行计划分析失败', extractApiError(error));
+        return;
+      }
+      tabRuntime.update(tab.id, (prev) => ({
+        ...prev,
+        explainReport: data,
+        activeBottomTab: 'explain',
+      }));
+      toast.success(
+        `执行计划分析完成 (${data.duration_ms}ms)${
+          data.diagnostics.length > 0 ? `，检出 ${data.diagnostics.length} 项优化建议` : ''
+        }`,
+      );
+    } finally {
+      setExplainBusy(false);
+    }
+  };
+
   return (
     <div className="h-full flex flex-col bg-[var(--bg-canvas)] min-w-0">
       {/* 页签主工具条 */}
@@ -249,6 +291,33 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                 <Sparkles className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
                 格式化
               </button>
+              <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
+                <button
+                  type="button"
+                  disabled={explainBusy || tab.sessionStatus === 'connecting'}
+                  onClick={() => void handleExplainSQL()}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
+                  title="可视化分析当前或已选中 SQL 的执行计划、火焰成本占比与索引优化建议"
+                >
+                  {explainBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+                  ) : (
+                    <GitFork className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  执行计划
+                </button>
+                <label
+                  className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[10px] text-[var(--text-secondary)] cursor-pointer"
+                  title="开启 EXPLAIN ANALYZE 真实执行耗时采样（注意：写语句会产生副作用）"
+                >
+                  <input
+                    type="checkbox"
+                    checked={explainAnalyze}
+                    onChange={(e) => setExplainAnalyze(e.target.checked)}
+                  />
+                  Analyze
+                </label>
+              </div>
             </>
           ) : (
             <button
@@ -410,6 +479,10 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                   { id: 'result', label: `结果${rt.rows.length > 0 ? ` (${rt.rows.length})` : ''}` },
                   { id: 'summary', label: `摘要${rt.summaries.length > 0 ? ` (${rt.summaries.length})` : ''}` },
                   { id: 'messages', label: `消息${rt.messages.length > 0 ? ` (${rt.messages.length})` : ''}` },
+                  {
+                    id: 'explain',
+                    label: `执行计划${rt.explainReport ? ` (${rt.explainReport.diagnostics.length} 建议)` : ''}`,
+                  },
                 ] as const
               ).map((bt) => (
                 <button
@@ -545,6 +618,10 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                   ))
                 )}
               </div>
+            )}
+
+            {rt.activeBottomTab === 'explain' && (
+              <ExplainPanel report={rt.explainReport} loading={explainBusy} />
             )}
           </div>
         </div>

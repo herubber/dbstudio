@@ -14,8 +14,12 @@ import (
 	"time"
 
 	"dbstudio/internal/api"
+	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
+	"dbstudio/internal/dba"
 	"dbstudio/internal/driver"
+	"dbstudio/internal/job"
+	"dbstudio/internal/pipeline"
 	"dbstudio/internal/session"
 	"dbstudio/internal/storage"
 )
@@ -41,8 +45,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "DBStudio TUI 模式将在 Phase 10 接入，当前请使用 `dbstudio serve` 启动 Web 工作台。")
 		exitCode = 0
 	case "task-trigger":
-		fmt.Fprintln(os.Stderr, "定期任务触发器将在 Phase 7 接入。")
-		exitCode = 0
+		exitCode = runTaskTrigger(args)
 	case "version", "--version", "-v":
 		info := core.GetBuildInfo()
 		fmt.Printf("%s %s (%s, %s, %s/%s, %s)\n",
@@ -97,6 +100,9 @@ func runServe(args []string) int {
 		Drivers:  drivers,
 		Sessions: sessions,
 	})
+	if dbaSvc := srv.DBAService(); dbaSvc != nil {
+		dbaSvc.StartScheduler(ctx)
+	}
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
@@ -154,6 +160,70 @@ func runOpenAPI(args []string) int {
 	return 0
 }
 
+func runTaskTrigger(args []string) int {
+	fs := flag.NewFlagSet("task-trigger", flag.ExitOnError)
+	defaultDataDir := storage.DefaultDataDir()
+	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	taskID := fs.String("task-id", "", "要触发执行的定期任务 ID")
+	listOnly := fs.Bool("list", false, "列出全部已配置的定期任务及对应 Crontab 命令")
+	_ = fs.Parse(args)
+
+	store, err := storage.Open(*dataDir, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "打开本地配置库失败: %v\n", err)
+		return 1
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	if *listOnly || *taskID == "" {
+		tasks, lErr := store.ListScheduledTasks(ctx)
+		if lErr != nil {
+			fmt.Fprintf(os.Stderr, "读取任务列表失败: %v\n", lErr)
+			return 1
+		}
+		if len(tasks) == 0 {
+			fmt.Println("当前未配置任何定期任务。请通过 Web 工作台「DBA 运维 → 定期任务」创建。")
+			return 0
+		}
+		exe, _ := os.Executable()
+		if exe == "" {
+			exe = "dbstudio"
+		}
+		for _, t := range tasks {
+			state := "启用"
+			if !t.Enabled {
+				state = "停用"
+			}
+			fmt.Printf("[%s] %s (%s) | Cron: %s | 状态: %s\n", t.ID, t.Name, t.Kind, t.CronExpr, state)
+			fmt.Printf("  Crontab 示例: %s %s task-trigger --data-dir %q --task-id %s\n", t.CronExpr, exe, *dataDir, t.ID)
+		}
+		if *taskID == "" && !*listOnly {
+			fmt.Fprintln(os.Stderr, "\n提示：请通过 --task-id <id> 指定要触发执行的任务。")
+			return 2
+		}
+		return 0
+	}
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, -1)
+	defer sessions.CloseAll(context.Background())
+
+	cat := catalog.NewService(sessions)
+	jobMgr := job.NewManager(*dataDir)
+	defer jobMgr.Shutdown()
+	pipe := pipeline.NewService(sessions, cat, jobMgr, *dataDir)
+	dbaSvc := dba.NewService(store, sessions, jobMgr, pipe, *dataDir)
+
+	rec, runErr := dbaSvc.TriggerTask(ctx, *taskID, "cli-crontab")
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "[FAIL] 任务 %s 执行失败（耗时 %dms）：%v\n", *taskID, rec.DurationMs, runErr)
+		return 1
+	}
+	fmt.Printf("[OK] 任务 %s (%s) 执行成功，耗时 %dms：%s\n", rec.TaskID, rec.TaskName, rec.DurationMs, rec.Message)
+	return 0
+}
+
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -170,7 +240,7 @@ func printUsage() {
 子命令:
   serve         启动 Web 服务端（默认，监听 127.0.0.1:8520）
   tui           启动终端 TUI 客户端（Phase 10 接入）
-  task-trigger  定期任务触发器（Phase 7 接入）
+  task-trigger  定期任务单次触发器（供系统 crontab / systemd timer 无常驻调用）
   openapi       导出 OpenAPI 3.1 JSON 契约
   version       打印版本与平台信息`)
 }

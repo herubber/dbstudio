@@ -142,6 +142,35 @@ func (s *Store) migrate() error {
 			description TEXT NOT NULL DEFAULT '',
 			updated_at  INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS scheduled_tasks (
+			id              TEXT PRIMARY KEY,
+			name            TEXT NOT NULL,
+			kind            TEXT NOT NULL,
+			cron_expr       TEXT NOT NULL,
+			enabled         INTEGER NOT NULL DEFAULT 1,
+			conn_id         TEXT NOT NULL,
+			database_name   TEXT NOT NULL DEFAULT '',
+			schema_name     TEXT NOT NULL DEFAULT '',
+			payload_json    TEXT NOT NULL DEFAULT '{}',
+			retention_count INTEGER NOT NULL DEFAULT 7,
+			last_run_at     INTEGER NOT NULL DEFAULT 0,
+			last_status     TEXT NOT NULL DEFAULT '',
+			last_message    TEXT NOT NULL DEFAULT '',
+			updated_at      INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS task_runs (
+			id            TEXT PRIMARY KEY,
+			task_id       TEXT NOT NULL,
+			task_name     TEXT NOT NULL DEFAULT '',
+			trigger_by    TEXT NOT NULL DEFAULT 'scheduler',
+			status        TEXT NOT NULL,
+			started_at    INTEGER NOT NULL,
+			finished_at   INTEGER NOT NULL DEFAULT 0,
+			duration_ms   INTEGER NOT NULL DEFAULT 0,
+			artifact_path TEXT NOT NULL DEFAULT '',
+			message       TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_task_runs_task_time ON task_runs(task_id, started_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

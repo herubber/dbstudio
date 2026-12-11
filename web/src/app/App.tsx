@@ -13,6 +13,7 @@ import {
   Network,
   PanelLeft,
   Plus,
+  Server,
   Sparkles,
   Sun,
   Table2,
@@ -30,6 +31,7 @@ import { SourceViewerDialog } from '@/features/connections/SourceViewerDialog';
 import {
   closeWorkbenchTab,
   openCompareTab,
+  openDBAMonitorTab,
   openNewQueryTab,
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
@@ -42,6 +44,7 @@ import { JobCenterDrawer } from '@/features/jobs/JobCenterDrawer';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { DataTransferModal } from '@/features/pipeline/DataTransferModal';
 import { CompareWorkspace } from '@/features/compare/CompareWorkspace';
+import { ServerMonitorWorkspace } from '@/features/dba/ServerMonitorWorkspace';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -209,6 +212,24 @@ export function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() =>
+              openDBAMonitorTab({
+                initialTab: 'activity',
+                connId: activeTab?.connId,
+                connName: activeTab?.connName,
+                driver: activeTab?.driver,
+                database: activeTab?.database,
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开深度 DBA 运维与定期任务（会话锁监控 / 用户权限 / 服务器参数 / 备份计划）"
+          >
+            <Server className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden sm:inline">DBA 运维</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openCompareTab({ mode: 'schema', connId: activeTab?.connId, database: activeTab?.database, schema: activeTab?.schema })}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             title="打开双向比对工作室（结构两步制比对 / 主键流式数据比对）"
@@ -328,6 +349,8 @@ export function App() {
                       <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     ) : t.kind === 'compare' ? (
                       <GitCompareArrows className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    ) : t.kind === 'dba-monitor' ? (
+                      <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     ) : (
                       <DialectBadge driver={t.driver} size="xs" />
                     )}
@@ -341,7 +364,7 @@ export function App() {
                         title="此页签有未提交事务"
                       />
                     )}
-                    {t.kind !== 'text' && t.kind !== 'compare' && t.sessionStatus === 'disconnected' && (
+                    {t.kind !== 'text' && t.kind !== 'compare' && t.kind !== 'dba-monitor' && t.sessionStatus === 'disconnected' && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
                         title="已断开"
@@ -375,6 +398,8 @@ export function App() {
                 <ERDiagramWorkspace key={activeTab.id} tab={activeTab} />
               ) : activeTab.kind === 'compare' ? (
                 <CompareWorkspace key={activeTab.id} tab={activeTab} />
+              ) : activeTab.kind === 'dba-monitor' ? (
+                <ServerMonitorWorkspace key={activeTab.id} tab={activeTab} />
               ) : (
                 <QueryWorkspace key={activeTab.id} tab={activeTab} />
               )

@@ -45,6 +45,17 @@ export type SchemaDiffItem = components['schemas']['SchemaDiffItem'];
 export type DataCompareReport = components['schemas']['DataCompareReport'];
 export type DataTableDiff = components['schemas']['DataTableDiff'];
 export type DataRowDiff = components['schemas']['DataRowDiff'];
+export type ExplainReport = components['schemas']['ExplainReport'];
+export type PlanNode = components['schemas']['PlanNode'];
+export type PlanDiagnostic = components['schemas']['PlanDiagnostic'];
+export type ActivitySnapshot = components['schemas']['ActivitySnapshot'];
+export type ActivitySession = components['schemas']['ActivitySession'];
+export type LockEntry = components['schemas']['LockEntry'];
+export type UserPrivilegeMatrix = components['schemas']['UserPrivilegeMatrix'];
+export type ServerVariablesResult = components['schemas']['ServerVariablesResult'];
+export type ScheduledTask = components['schemas']['ScheduledTask'];
+export type TaskRunRecord = components['schemas']['TaskRunRecord'];
+export type CronValidationResult = components['schemas']['CronValidationResult'];
 
 export interface WireBytes {
   $bytes: string;

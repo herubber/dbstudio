@@ -3,7 +3,7 @@ import type { Capabilities, TxSnapshot } from '@/shared/api/types';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
-export type TabKind = 'query' | 'table-data' | 'text' | 'table-designer' | 'er-diagram' | 'compare';
+export type TabKind = 'query' | 'table-data' | 'text' | 'table-designer' | 'er-diagram' | 'compare' | 'dba-monitor';
 
 export interface WorkbenchTab {
   id: string;
@@ -19,6 +19,8 @@ export interface WorkbenchTab {
   designerMode?: 'create' | 'alter';
   /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
   compareMode?: 'schema' | 'data';
+  /** DBA 运维仪表盘初始子页签 */
+  dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
@@ -56,6 +58,8 @@ interface PersistedTabSnapshot {
   designerMode?: 'create' | 'alter';
   /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
   compareMode?: 'schema' | 'data';
+  /** DBA 运维仪表盘初始子页签 */
+  dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
   sql: string;
@@ -113,6 +117,7 @@ function saveTabSnapshot(tabs: WorkbenchTab[], activeTabId: string | null): void
       tableName: t.tableName,
       designerMode: t.designerMode,
       compareMode: t.compareMode,
+      dbaInitialTab: t.dbaInitialTab,
       textFormat: t.textFormat,
       sql: t.sql,
       sessionId: t.sessionId,

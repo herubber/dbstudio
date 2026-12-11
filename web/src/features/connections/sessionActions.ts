@@ -307,11 +307,49 @@ export function openCompareTab(opts?: {
   return tabId;
 }
 
+/** 打开深度 DBA 运维与定期任务页签（会话与锁 / 用户权限 / 服务器变量 / 定期任务） */
+export function openDBAMonitorTab(opts?: {
+  initialTab?: 'activity' | 'users' | 'variables' | 'tasks';
+  connId?: string;
+  connName?: string;
+  driver?: string;
+  database?: string;
+}): string {
+  const initialTab = opts?.initialTab ?? 'activity';
+  const tabId = newId('dba');
+  const labelMap = {
+    activity: '会话与锁',
+    users: '用户权限',
+    variables: '参数变量',
+    tasks: '定期任务',
+  } as const;
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'dba-monitor',
+    dbaInitialTab: initialTab,
+    title: `DBA ${labelMap[initialTab]}${opts?.connName ? ` · ${opts.connName}` : ''}`,
+    connId: opts?.connId ?? '',
+    connName: opts?.connName ?? 'DBA 运维',
+    driver: opts?.driver ?? 'dba',
+    database: opts?.database ?? '',
+    schema: '',
+    sql: '',
+    sessionId: '',
+    sessionStatus: 'disconnected',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
+  return tabId;
+}
+
 /** 刷新或 WS 重连后，自动重新连接所有非主动断开的页签（宽限期内同 ID 零感收养） */
 export async function restoreTabsAfterReconnect(): Promise<void> {
   const tabs = useWorkbenchStore.getState().tabs;
   for (const t of tabs) {
-    if (t.kind === 'text' || t.kind === 'compare') continue;
+    if (t.kind === 'text' || t.kind === 'compare' || t.kind === 'dba-monitor') continue;
     if (t.sessionStatus !== 'disconnected' && t.sessionStatus !== 'open') {
       await ensureTabSession(t.id);
     }

@@ -46,6 +46,7 @@ import {
   closeConnectionScope,
   closeDatabaseScope,
   openCompareTab,
+  openDBAMonitorTab,
   openERDiagramTab,
   openNewQueryTab,
   openTableDataTab,
@@ -959,6 +960,29 @@ export function NavigationTree() {
                         });
                       }
                       items.push(
+                        {
+                          label: '服务器会话监控 / 权限 / 参数...',
+                          divider: true,
+                          onClick: () =>
+                            openDBAMonitorTab({
+                              initialTab: 'activity',
+                              connId,
+                              connName: conn.name,
+                              driver: conn.driver,
+                              database: conn.database || '',
+                            }),
+                        },
+                        {
+                          label: '定期备份计划 / 定时 SQL...',
+                          onClick: () =>
+                            openDBAMonitorTab({
+                              initialTab: 'tasks',
+                              connId,
+                              connName: conn.name,
+                              driver: conn.driver,
+                              database: conn.database || '',
+                            }),
+                        },
                         { label: '编辑连接配置', divider: true, onClick: () => openConnectionDialog(connId) },
                         { label: '克隆连接', onClick: () => void handleCloneConn(conn) },
                       );
