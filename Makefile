@@ -1,4 +1,4 @@
-.PHONY: help gen-api dev-backend dev-web build-web build build-all test e2e lint clean upgrade-go
+.PHONY: help gen-api dev-backend dev-web build-web build build-all package test e2e lint clean upgrade-go
 
 GO := /mnt/sdb/sdk/go/bin/go
 ifeq ($(wildcard $(GO)),)
@@ -24,6 +24,7 @@ help:
 	@echo "  make e2e          启动单二进制运行双层自动化 E2E（API+WS 与真浏览器 Playwright）"
 	@echo "  make build        编译前端并生成内嵌前端的静态单二进制 bin/dbstudio"
 	@echo "  make build-all    静态交叉编译 Linux(amd64/arm64/loong64) + Windows + macOS"
+	@echo "  make package      启动交互式编译打包向导（生成含启停脚本与systemd的离线生产交付包）"
 	@echo "  make upgrade-go   升级本机 Go 工具链至官方最新稳定版"
 
 gen-api:
@@ -75,3 +76,6 @@ clean:
 
 upgrade-go:
 	bash scripts/upgrade-go.sh
+
+package:
+	bash scripts/package.sh
