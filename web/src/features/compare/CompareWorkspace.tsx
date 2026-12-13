@@ -71,6 +71,7 @@ import {
 import {
   exportCompareSnapshotFile,
   parseCompareSnapshotFile,
+  type SnapshotEndpointInfo,
 } from './compareSnapshot';
 import { PatchActionModal, type PatchActionSource } from './PatchActionModal';
 
@@ -200,8 +201,15 @@ export function CompareWorkspace({ tab }: Props) {
     capturedAt: string;
     sourceLabel: string;
     targetLabel: string;
+    sourceDialect?: string;
+    targetDialect?: string;
+    endpoints?: {
+      source?: SnapshotEndpointInfo;
+      target?: SnapshotEndpointInfo;
+    };
     filename?: string;
   } | null>(null);
+  const [confirmMismatchAck, setConfirmMismatchAck] = useState(false);
   const [selectedDataTables, setSelectedDataTables] = useState<Record<string, boolean>>({});
   const [activeDataTable, setActiveDataTable] = useState<string | null>(null);
   const [rowFilter, setRowFilter] = useState<DataRowFilter>('all');
@@ -347,22 +355,68 @@ export function CompareWorkspace({ tab }: Props) {
     }
   }, [dstEp.kind, dstEp.database, dstEp.schema, dstBrowse.defaultDatabase, dstBrowse.defaultSchema, dstBrowse.supportsSchema]);
 
-  // 初始化默认源/目标连接
+  // 初始化默认源/目标连接：优先恢复上次在比对工作室使用的连接/库/模式（避免刷新页面后退回默认第 1/2 个不通或错误连接）
+  const COMPARE_LAST_ENDPOINTS_KEY = 'dbstudio.compare.lastEndpoints.v1';
   useEffect(() => {
     if (conns.length === 0) return;
+    let saved: {
+      src?: { connId: string; database: string; schema: string };
+      dst?: { connId: string; database: string; schema: string };
+    } | null = null;
+    try {
+      const raw = window.localStorage.getItem(COMPARE_LAST_ENDPOINTS_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch {
+      saved = null;
+    }
+
+    const savedSrcValid = saved?.src?.connId ? conns.find((c) => c.conn_id === saved!.src!.connId) : undefined;
+    const savedDstValid = saved?.dst?.connId ? conns.find((c) => c.conn_id === saved!.dst!.connId) : undefined;
+
     setSrcEp((prev) => {
       if (prev.connId) return prev;
+      if (savedSrcValid) {
+        return {
+          ...prev,
+          connId: savedSrcValid.conn_id!,
+          database: saved!.src!.database || savedSrcValid.database || '',
+          schema: saved!.src!.schema || '',
+        };
+      }
       const first = conns[0]!;
       return { ...prev, connId: first.conn_id!, database: prev.database || first.database || '' };
     });
     setDstEp((prev) => {
       if (prev.connId) return prev;
-      const srcId = srcEp.connId || conns[0]!.conn_id!;
+      if (savedDstValid) {
+        return {
+          ...prev,
+          connId: savedDstValid.conn_id!,
+          database: saved!.dst!.database || savedDstValid.database || '',
+          schema: saved!.dst!.schema || '',
+        };
+      }
+      const srcId = srcEp.connId || savedSrcValid?.conn_id || conns[0]!.conn_id!;
       const preferred = conns.find((c) => c.conn_id !== srcId) ?? conns[0]!;
       return { ...prev, connId: preferred.conn_id!, database: prev.database || preferred.database || '' };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conns]);
+
+  // 持久化最近一次选用的数据库源/目标连接，刷新浏览器后原样恢复
+  useEffect(() => {
+    if (srcEp.kind !== 'database' && dstEp.kind !== 'database') return;
+    if (!srcEp.connId && !dstEp.connId) return;
+    try {
+      const payload = {
+        src: srcEp.kind === 'database' && srcEp.connId ? { connId: srcEp.connId, database: srcEp.database, schema: srcEp.schema } : undefined,
+        dst: dstEp.kind === 'database' && dstEp.connId ? { connId: dstEp.connId, database: dstEp.database, schema: dstEp.schema } : undefined,
+      };
+      window.localStorage.setItem(COMPARE_LAST_ENDPOINTS_KEY, JSON.stringify(payload));
+    } catch {
+      // 忽略浏览器隐私模式存储限制
+    }
+  }, [srcEp.kind, srcEp.connId, srcEp.database, srcEp.schema, dstEp.kind, dstEp.connId, dstEp.database, dstEp.schema]);
 
   // 切换到结构比对时若两端处于文件/备份模式，自动切回数据库端点
   useEffect(() => {
@@ -372,7 +426,7 @@ export function CompareWorkspace({ tab }: Props) {
     }
   }, [mode, srcEp.kind, dstEp.kind]);
 
-  // 切换源/目标端点关键标识时自动清空旧比对报告，避免误看其他库/文件的残留结果
+  // 切换源/目标端点关键标识时自动清空旧比对报告；但在「快照审阅模式」下允许用户先对齐顶部源/目标连接而不丢弃已导入的快照！
   const updateSrcEp = (next: EndpointUIState) => {
     const endpointChanged =
       next.kind !== srcEp.kind ||
@@ -381,7 +435,7 @@ export function CompareWorkspace({ tab }: Props) {
       next.schema !== srcEp.schema ||
       next.uploadId !== srcEp.uploadId;
     setSrcEp(next);
-    if (endpointChanged) {
+    if (endpointChanged && !snapshotMeta) {
       setDataReport(null);
       setSchemaReport(null);
       setLastSyncJob(null);
@@ -396,12 +450,79 @@ export function CompareWorkspace({ tab }: Props) {
       next.schema !== dstEp.schema ||
       next.uploadId !== dstEp.uploadId;
     setDstEp(next);
-    if (endpointChanged) {
+    if (endpointChanged && !snapshotMeta) {
       setDataReport(null);
       setSchemaReport(null);
       setLastSyncJob(null);
     }
   };
+
+  // 检测当前顶部源/目标端点是否与已导入快照的采集库不一致（防误写护栏，兼容新旧两代快照）
+  const snapshotEndpointCheck = useMemo(() => {
+    if (!snapshotMeta) return { mismatch: false, reasons: [] as string[] };
+    const reasons: string[] = [];
+    const curSrcConn = srcEp.kind === 'database' ? conns.find((c) => c.conn_id === srcEp.connId) : undefined;
+    const curDstConn = dstEp.kind === 'database' ? conns.find((c) => c.conn_id === dstEp.connId) : undefined;
+    const epSrc = snapshotMeta.endpoints?.source;
+    const epDst = snapshotMeta.endpoints?.target;
+
+    const normDialect = (d?: string) => (d || '').trim().toLowerCase();
+    const normStr = (s?: string) => (s || '').trim().toLowerCase();
+
+    if (epSrc && epSrc.kind === 'database') {
+      if (srcEp.kind !== 'database') {
+        reasons.push(`源端类型不符（快照为数据库 ${epSrc.conn_name || epSrc.database || ''}）`);
+      } else {
+        if (epSrc.conn_id && srcEp.connId !== epSrc.conn_id) {
+          reasons.push(`源连接不同（快照：${epSrc.conn_name || epSrc.conn_id}，当前：${curSrcConn?.name || srcEp.connId || '未选'}）`);
+        }
+        if (epSrc.database && normStr(srcEp.database) !== normStr(epSrc.database)) {
+          reasons.push(`源数据库不同（快照：${epSrc.database}，当前：${srcEp.database || '未选'}）`);
+        }
+      }
+    } else if (snapshotMeta.sourceDialect && srcEp.kind === 'database') {
+      const wantD = normDialect(snapshotMeta.sourceDialect);
+      const curD = normDialect(curSrcConn?.driver);
+      if (wantD && curD && wantD !== curD) {
+        reasons.push(`源方言不同（快照：${snapshotMeta.sourceDialect} / ${snapshotMeta.sourceLabel}，当前：${curSrcConn?.driver}）`);
+      } else if (
+        snapshotMeta.sourceLabel &&
+        normStr(snapshotMeta.sourceLabel) !== wantD &&
+        normStr(srcEp.database) &&
+        normStr(srcEp.database) !== normStr(snapshotMeta.sourceLabel)
+      ) {
+        reasons.push(`源数据库不同（快照：${snapshotMeta.sourceLabel}，当前：${srcEp.database}）`);
+      }
+    }
+
+    if (epDst && epDst.kind === 'database') {
+      if (dstEp.kind !== 'database') {
+        reasons.push(`目标端类型不符（快照为数据库 ${epDst.conn_name || epDst.database || ''}）`);
+      } else {
+        if (epDst.conn_id && dstEp.connId !== epDst.conn_id) {
+          reasons.push(`目标连接不同（快照：${epDst.conn_name || epDst.conn_id}，当前：${curDstConn?.name || dstEp.connId || '未选'}）`);
+        }
+        if (epDst.database && normStr(dstEp.database) !== normStr(epDst.database)) {
+          reasons.push(`目标数据库不同（快照：${epDst.database}，当前：${dstEp.database || '未选'}）`);
+        }
+      }
+    } else if (snapshotMeta.targetDialect && dstEp.kind === 'database') {
+      const wantD = normDialect(snapshotMeta.targetDialect);
+      const curD = normDialect(curDstConn?.driver);
+      if (wantD && curD && wantD !== curD) {
+        reasons.push(`目标方言不同（快照：${snapshotMeta.targetDialect} / ${snapshotMeta.targetLabel}，当前：${curDstConn?.driver}）`);
+      } else if (
+        snapshotMeta.targetLabel &&
+        normStr(snapshotMeta.targetLabel) !== wantD &&
+        normStr(dstEp.database) &&
+        normStr(dstEp.database) !== normStr(snapshotMeta.targetLabel)
+      ) {
+        reasons.push(`目标数据库不同（快照：${snapshotMeta.targetLabel}，当前：${dstEp.database}）`);
+      }
+    }
+
+    return { mismatch: reasons.length > 0, reasons };
+  }, [snapshotMeta, srcEp, dstEp, conns]);
 
   // 将 UI 端点状态转为 OpenAPI EndpointRef
   const buildEndpointRef = (ep: EndpointUIState): EndpointRef => {
@@ -1361,11 +1482,13 @@ export function CompareWorkspace({ tab }: Props) {
     void handleRerunTables(diffNames);
   };
 
-  // ---- 比对结果快照导出 / 导入（.dbdiff.json.gz / .json，完整保存报告 + 规则 + 逐行审核进度） ----
+  // ---- 比对结果快照导出 / 导入（.dbdiff.json.gz / .json，完整保存端点 + 报告 + 规则 + 逐行审核进度） ----
   const handleExportCompareSnapshot = async () => {
     if (!dataReport) return;
     try {
       const reviewState = reviewStateGetterRef.current?.();
+      const srcConn = srcEp.kind === 'database' ? conns.find((c) => c.conn_id === srcEp.connId) : undefined;
+      const dstConn = dstEp.kind === 'database' ? conns.find((c) => c.conn_id === dstEp.connId) : undefined;
       const srcLabel = srcEp.database || srcEp.filename || srcEp.kind || dataReport.source_dialect;
       const dstLabel = dstEp.database || dstEp.filename || dstEp.kind || dataReport.target_dialect;
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
@@ -1376,6 +1499,25 @@ export function CompareWorkspace({ tab }: Props) {
           captured_at: new Date().toISOString(),
           source_label: srcLabel,
           target_label: dstLabel,
+          endpoints: {
+            source: {
+              kind: srcEp.kind,
+              conn_id: srcEp.kind === 'database' ? srcEp.connId : undefined,
+              conn_name: srcConn?.name,
+              driver: srcConn?.driver || dataReport.source_dialect,
+              database: srcEp.database || undefined,
+              schema: srcEp.schema || undefined,
+              target_table: srcEp.targetTable || undefined,
+            },
+            target: {
+              kind: dstEp.kind,
+              conn_id: dstEp.kind === 'database' ? dstEp.connId : undefined,
+              conn_name: dstConn?.name,
+              driver: dstConn?.driver || dataReport.target_dialect,
+              database: dstEp.database || undefined,
+              schema: dstEp.schema || undefined,
+            },
+          },
           report: dataReport,
           rules: {
             options: compareOpts,
@@ -1409,6 +1551,34 @@ export function CompareWorkspace({ tab }: Props) {
     try {
       const snap = await parseCompareSnapshotFile(file);
       setMode('data');
+
+      // 优先自动恢复快照采集时的源/目标数据库连接、库与模式，避免误连默认连接！
+      const restoredLabels: string[] = [];
+      const tryRestoreDbEndpoint = (
+        epInfo: SnapshotEndpointInfo | undefined,
+        setter: React.Dispatch<React.SetStateAction<EndpointUIState>>,
+        sideName: string,
+      ) => {
+        if (!epInfo || epInfo.kind !== 'database') return;
+        const matched =
+          (epInfo.conn_id ? conns.find((c) => c.conn_id === epInfo.conn_id) : undefined) ??
+          (epInfo.conn_name
+            ? conns.find((c) => c.name === epInfo.conn_name && (!epInfo.driver || c.driver === epInfo.driver))
+            : undefined);
+        if (matched?.conn_id) {
+          setter(
+            createInitialEndpointState(
+              matched.conn_id,
+              epInfo.database || matched.database || '',
+              epInfo.schema || '',
+            ),
+          );
+          restoredLabels.push(`${sideName}:${matched.name}/${epInfo.database || matched.database || ''}`);
+        }
+      };
+      tryRestoreDbEndpoint(snap.endpoints?.source, setSrcEp, '源');
+      tryRestoreDbEndpoint(snap.endpoints?.target, setDstEp, '目标');
+
       if (snap.rules) {
         if (snap.rules.options) {
           setCompareOpts({
@@ -1437,6 +1607,9 @@ export function CompareWorkspace({ tab }: Props) {
         capturedAt: snap.captured_at,
         sourceLabel: snap.source_label || snap.report.source_dialect,
         targetLabel: snap.target_label || snap.report.target_dialect,
+        sourceDialect: snap.report.source_dialect,
+        targetDialect: snap.report.target_dialect,
+        endpoints: snap.endpoints,
         filename: file.name,
       });
 
@@ -1471,6 +1644,9 @@ export function CompareWorkspace({ tab }: Props) {
 
       toast.success(
         `已秒开比对快照「${file.name}」（共 ${snap.report.tables.length} 表 · +${snap.report.total_insert} / ~${snap.report.total_update} / 保留 ${snap.report.total_delete}）`,
+        restoredLabels.length > 0
+          ? `已自动还原连接：${restoredLabels.join(' → ')}`
+          : '提示：旧版快照未内置连接 ID，同步前请在顶部核对源/目标连接与库名',
       );
     } catch (e) {
       toast.error('导入比对快照失败', extractApiError(e));
@@ -1636,6 +1812,7 @@ export function CompareWorkspace({ tab }: Props) {
     }
     const { missingParentFKs, selfFKTables } = analyzeFKWarningsForTables(tableNames);
 
+    setConfirmMismatchAck(false);
     setPendingSyncConfirm({
       kind: 'row_patch',
       patches,
@@ -1871,6 +2048,7 @@ export function CompareWorkspace({ tab }: Props) {
     }
     const { missingParentFKs, selfFKTables } = analyzeFKWarningsForTables(checkedDataTableNames);
 
+    setConfirmMismatchAck(false);
     setPendingSyncConfirm({
       kind: 'stream_sync',
       overrides,
@@ -2798,21 +2976,36 @@ export function CompareWorkspace({ tab }: Props) {
             </div>
           )}
 
-          {/* 快照审阅模式横幅 */}
+          {/* 快照审阅模式横幅（若顶部连接/库与快照采集对象不一致，立即高亮告警防误写） */}
           {snapshotMeta && dataReport && (
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-sky-500/12 border-b border-sky-500/35 text-[11px] text-sky-200">
-              <span>
-                📦 <strong>快照审阅模式</strong>
-                {snapshotMeta.filename ? ` · ${snapshotMeta.filename}` : ''} · 采集于{' '}
-                <span className="font-mono-code">
-                  {formatLocalTimestamp(Date.parse(snapshotMeta.capturedAt)) || snapshotMeta.capturedAt}
-                </span>{' '}
-                ({snapshotMeta.sourceLabel} → {snapshotMeta.targetLabel}) — 支持继续勾选/改值/试算规则，也可点击表旁 ↻ 刷新实时库数据
+            <div
+              className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b text-[11px] ${
+                snapshotEndpointCheck.mismatch
+                  ? 'bg-amber-500/18 border-amber-500/50 text-amber-200'
+                  : 'bg-sky-500/12 border-sky-500/35 text-sky-200'
+              }`}
+            >
+              <span className="space-y-0.5">
+                <div>
+                  {snapshotEndpointCheck.mismatch ? '⚠️ ' : '📦 '}
+                  <strong>快照审阅模式</strong>
+                  {snapshotMeta.filename ? ` · ${snapshotMeta.filename}` : ''} · 采集于{' '}
+                  <span className="font-mono-code">
+                    {formatLocalTimestamp(Date.parse(snapshotMeta.capturedAt)) || snapshotMeta.capturedAt}
+                  </span>{' '}
+                  ({snapshotMeta.sourceLabel} → {snapshotMeta.targetLabel})
+                  {!snapshotEndpointCheck.mismatch && ' — 支持继续勾选/改值/试算规则，也可点击表旁 ↻ 刷新实时库数据'}
+                </div>
+                {snapshotEndpointCheck.mismatch && (
+                  <div className="text-[10px] text-amber-300 font-medium">
+                    当前顶部选中的连接/库与本快照采集对象不一致（{snapshotEndpointCheck.reasons.join('；')}）—— 请先在顶部切回正确的源/目标连接与数据库（切换不会清空当前快照审阅内容）后再同步！
+                  </div>
+                )}
               </span>
               <button
                 type="button"
                 onClick={() => setSnapshotMeta(null)}
-                className="text-[10px] text-sky-300 hover:text-white cursor-pointer"
+                className="text-[10px] opacity-80 hover:opacity-100 cursor-pointer shrink-0"
               >
                 隐藏提示
               </button>
@@ -2965,8 +3158,56 @@ export function CompareWorkspace({ tab }: Props) {
         description="将以异步可取消任务在目标库按外键拓扑顺序分批提交（Multi-Row 批插提速 + 200 条/批事务），并将已真实提交记录流式归档为紧凑分片 .dbpatch 变更包供一键回滚与重放"
         widthClass="max-w-xl"
       >
-        {pendingSyncConfirm && (
+        {pendingSyncConfirm && (() => {
+          const curSrcConn = srcEp.kind === 'database' ? conns.find((c) => c.conn_id === srcEp.connId) : undefined;
+          const curDstConn = dstEp.kind === 'database' ? conns.find((c) => c.conn_id === dstEp.connId) : undefined;
+          const srcDesc =
+            srcEp.kind === 'database'
+              ? `${curSrcConn?.name || srcEp.connId || '未选连接'} (${curSrcConn?.host ? `${curSrcConn.host}:${curSrcConn.port} · ` : ''}${srcEp.database || '-'}${srcEp.schema ? `.${srcEp.schema}` : ''})`
+              : `${srcEp.kind.toUpperCase()}: ${srcEp.filename || srcEp.uploadId || '-'}`;
+          const dstDesc =
+            dstEp.kind === 'database'
+              ? `${curDstConn?.name || dstEp.connId || '未选连接'} (${curDstConn?.host ? `${curDstConn.host}:${curDstConn.port} · ` : ''}${dstEp.database || '-'}${dstEp.schema ? `.${dstEp.schema}` : ''})`
+              : `${dstEp.kind.toUpperCase()}: ${dstEp.filename || '-'}`;
+          return (
           <div className="space-y-3 text-xs">
+            {/* 显式展示本次真实将要写入的源/目标连接与主机库名，杜绝盲写 */}
+            <div className="p-2.5 rounded-lg border border-sky-500/35 bg-sky-500/10 text-[11px] space-y-1">
+              <div className="text-[10px] text-[var(--text-muted)]">本次实际执行方向（请务必核对目标主机与库名）：</div>
+              <div className="font-mono-code text-[11px] flex flex-wrap items-center gap-1.5">
+                <span className="text-[var(--text-secondary)]">{srcDesc}</span>
+                <span className="text-sky-400 font-bold">→</span>
+                <strong className="text-emerald-300">{dstDesc}</strong>
+              </div>
+            </div>
+
+            {snapshotEndpointCheck.mismatch && (
+              <div className="p-2.5 rounded-lg border border-red-500/60 bg-red-500/15 text-[11px] text-red-200 space-y-1.5">
+                <div className="flex items-start gap-2 font-semibold">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                  <span>
+                    高危提醒：当前顶部选中的连接/库与快照采集对象不一致！
+                  </span>
+                </div>
+                <div className="text-[10px] pl-6 space-y-0.5">
+                  {snapshotEndpointCheck.reasons.map((r, idx) => (
+                    <div key={idx}>• {r}</div>
+                  ))}
+                  <div className="pt-0.5 text-amber-200">
+                    建议先点「取消」在页面顶部选回正确连接（不会清空快照审阅进度）。若确实要跨库/换目标执行，请勾选下方确认：
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 pl-6 pt-0.5 cursor-pointer font-medium text-white">
+                  <input
+                    type="checkbox"
+                    checked={confirmMismatchAck}
+                    onChange={(e) => setConfirmMismatchAck(e.target.checked)}
+                  />
+                  我已核对上方目标主机与库名，确认向该目标库执行写入
+                </label>
+              </div>
+            )}
+
             <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5 text-[11px]">
               <div>
                 {pendingSyncConfirm.kind === 'stream_sync' ? '本次全量无截断流式同步范围：预计约 ' : '本次精确落库范围：共 '}
@@ -3109,8 +3350,9 @@ export function CompareWorkspace({ tab }: Props) {
               </button>
               <button
                 type="button"
+                disabled={snapshotEndpointCheck.mismatch && !confirmMismatchAck}
                 onClick={() => void handleConfirmStartSync()}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded text-white font-medium cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded text-white font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   pendingSyncConfirm.hasDangerDelete
                     ? 'bg-[var(--accent-danger)] hover:opacity-90'
                     : pendingSyncConfirm.kind === 'stream_sync'
@@ -3133,7 +3375,8 @@ export function CompareWorkspace({ tab }: Props) {
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* .dbpatch 分片变更包重放与精确回滚控制台 */}

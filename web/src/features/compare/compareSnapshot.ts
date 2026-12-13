@@ -13,12 +13,26 @@ export interface CompareReviewProgressState {
   activeDataTable: string | null;
 }
 
+export interface SnapshotEndpointInfo {
+  kind: 'database' | 'file' | 'dbbak';
+  conn_id?: string;
+  conn_name?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+  target_table?: string;
+}
+
 export interface CompareSnapshotFile {
   kind: 'dbstudio_data_compare_snapshot';
   version: 1;
   captured_at: string;
   source_label: string;
   target_label: string;
+  endpoints?: {
+    source?: SnapshotEndpointInfo;
+    target?: SnapshotEndpointInfo;
+  };
   report: DataCompareReport;
   rules: {
     options: CompareOptions;

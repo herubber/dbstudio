@@ -60,6 +60,8 @@ func openPostgres(ctx context.Context, profile core.ConnectionProfile) (Conn, er
 		_ = tunnel.Close()
 		return nil, core.NewError(core.CodeInternal, "初始化 PG 配置失败", err)
 	}
+	// 清空 pgx.ParseConfig("") 默认附带的 localhost:5432 Fallbacks，防止远程库连不通时错误回退拨号本机 5432 端口
+	cfg.Fallbacks = nil
 	cfg.Host = host
 	cfg.Port = uint16(port)
 	cfg.User = profile.Username
