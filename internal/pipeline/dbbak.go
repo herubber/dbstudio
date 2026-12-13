@@ -15,11 +15,38 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
 )
 
 const dbbakFormatVersion = 2
+
+// NormalizeBackupCompression 归一化 .dbbak 压缩档位（默认 zstd，兼容 zstd_best / gzip / none）
+func NormalizeBackupCompression(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "zstd_best", "best":
+		return "zstd_best"
+	case "gzip", "gz":
+		return "gzip"
+	case "none", "store", "off":
+		return "none"
+	default:
+		return "zstd"
+	}
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
 
 // BackupObjectSource 备份包中保存的视图/函数/存储过程/触发器原文源码
 type BackupObjectSource struct {
@@ -31,39 +58,49 @@ type BackupObjectSource struct {
 
 // BackupTableEntry 清单中记录的单表摘要与强校验指纹
 type BackupTableEntry struct {
-	Schema   string              `json:"schema,omitempty"`
-	Name     string              `json:"name"`
-	RowCount int64               `json:"row_count"`
-	DataFile string              `json:"data_file"`
-	SHA256   string              `json:"sha256"`
-	SchemaDef catalog.TableSchema `json:"schema_def"`
+	Schema          string              `json:"schema,omitempty"`
+	Name            string              `json:"name"`
+	RowCount        int64               `json:"row_count"`
+	DataFile        string              `json:"data_file"`
+	Compression     string              `json:"compression,omitempty"`
+	RawBytes        int64               `json:"raw_bytes,omitempty"`
+	CompressedBytes int64               `json:"compressed_bytes,omitempty"`
+	SHA256          string              `json:"sha256"`
+	SchemaDef       catalog.TableSchema `json:"schema_def"`
 }
 
 // BackupManifest .dbbak 归档清单（ZIP 根目录 manifest.json）
 type BackupManifest struct {
-	FormatVersion int                  `json:"format_version"`
-	CreatedAt     string               `json:"created_at"`
-	SourceDialect core.DialectId       `json:"source_dialect"`
-	SourceVersion string               `json:"source_version,omitempty"`
-	Database      string               `json:"database,omitempty"`
-	Schema        string               `json:"schema,omitempty"`
-	SnapshotMode  string               `json:"snapshot_mode,omitempty"`
-	Tables        []BackupTableEntry   `json:"tables" nullable:"false"`
-	Objects       []BackupObjectSource `json:"objects" nullable:"false"`
+	FormatVersion   int                  `json:"format_version"`
+	CreatedAt       string               `json:"created_at"`
+	SourceDialect   core.DialectId       `json:"source_dialect"`
+	SourceVersion   string               `json:"source_version,omitempty"`
+	Database        string               `json:"database,omitempty"`
+	Schema          string               `json:"schema,omitempty"`
+	SnapshotMode    string               `json:"snapshot_mode,omitempty"`
+	Compression     string               `json:"compression,omitempty"`
+	RawBytes        int64                `json:"raw_bytes,omitempty"`
+	CompressedBytes int64                `json:"compressed_bytes,omitempty"`
+	Tables          []BackupTableEntry   `json:"tables" nullable:"false"`
+	Objects         []BackupObjectSource `json:"objects" nullable:"false"`
 }
 
 // BackupInspectResult .dbbak 预检摘要（恢复前供前端向导展示与确认）
 type BackupInspectResult struct {
-	FormatVersion int                  `json:"format_version"`
-	CreatedAt     string               `json:"created_at"`
-	SourceDialect core.DialectId       `json:"source_dialect"`
-	SourceVersion string               `json:"source_version,omitempty"`
-	Database      string               `json:"database,omitempty"`
-	Schema        string               `json:"schema,omitempty"`
-	SnapshotMode  string               `json:"snapshot_mode,omitempty"`
-	Tables        []BackupTableSummary `json:"tables" nullable:"false"`
-	ObjectCount   int                  `json:"object_count"`
-	TotalRows     int64                `json:"total_rows"`
+	FormatVersion   int                  `json:"format_version"`
+	CreatedAt       string               `json:"created_at"`
+	SourceDialect   core.DialectId       `json:"source_dialect"`
+	SourceVersion   string               `json:"source_version,omitempty"`
+	Database        string               `json:"database,omitempty"`
+	Schema          string               `json:"schema,omitempty"`
+	SnapshotMode    string               `json:"snapshot_mode,omitempty"`
+	Compression     string               `json:"compression,omitempty"`
+	RawBytes        int64                `json:"raw_bytes,omitempty"`
+	CompressedBytes int64                `json:"compressed_bytes,omitempty"`
+	FileSizeBytes   int64                `json:"file_size_bytes,omitempty"`
+	Tables          []BackupTableSummary `json:"tables" nullable:"false"`
+	ObjectCount     int                  `json:"object_count"`
+	TotalRows       int64                `json:"total_rows"`
 }
 
 type BackupTableSummary struct {
@@ -137,21 +174,28 @@ func decodeTypedValue(tv typedValue) core.Value {
 	}
 }
 
-// DBBakWriter 流式写出 .dbbak 归档（ZIP + gzip 9 态强语义 JSON-Lines + SHA-256 校验）
+// DBBakWriter 流式写出 .dbbak 归档（ZIP + 可选 zstd/gzip/无压缩 9 态强语义 JSON-Lines + SHA-256 校验）
 type DBBakWriter struct {
-	file     *os.File
-	zw       *zip.Writer
-	manifest BackupManifest
+	file        *os.File
+	zw          *zip.Writer
+	compression string
+	manifest    BackupManifest
 }
 
 func NewDBBakWriter(filePath string, dialectID core.DialectId, serverVer, database, schema, snapshotMode string) (*DBBakWriter, error) {
+	return NewDBBakWriterWithCompression(filePath, dialectID, serverVer, database, schema, snapshotMode, "zstd")
+}
+
+func NewDBBakWriterWithCompression(filePath string, dialectID core.DialectId, serverVer, database, schema, snapshotMode, compression string) (*DBBakWriter, error) {
 	f, err := os.Create(filePath)
 	if err != nil {
 		return nil, core.NewError(core.CodeInternal, "创建 .dbbak 备份文件失败", err)
 	}
+	comp := NormalizeBackupCompression(compression)
 	return &DBBakWriter{
-		file: f,
-		zw:   zip.NewWriter(f),
+		file:        f,
+		zw:          zip.NewWriter(f),
+		compression: comp,
 		manifest: BackupManifest{
 			FormatVersion: dbbakFormatVersion,
 			CreatedAt:     time.Now().Format(time.RFC3339),
@@ -160,10 +204,16 @@ func NewDBBakWriter(filePath string, dialectID core.DialectId, serverVer, databa
 			Database:      database,
 			Schema:        schema,
 			SnapshotMode:  snapshotMode,
+			Compression:   comp,
 			Tables:        []BackupTableEntry{},
 			Objects:       []BackupObjectSource{},
 		},
 	}, nil
+}
+
+// Manifest 返回当前归档统计摘要（用于备份完成后日志汇总压缩率）
+func (w *DBBakWriter) Manifest() BackupManifest {
+	return w.manifest
 }
 
 // WriteTableData 流式写入单表强语义行块，返回该表写入行数与 SHA-256 摘要
@@ -172,9 +222,16 @@ func (w *DBBakWriter) WriteTableData(
 	streamFn func(emitRow func([]core.Value) error) error,
 ) (int64, error) {
 	safeName := sanitizeArchiveFileName(ts.Name)
-	dataFile := path.Join("data", fmt.Sprintf("%03d_%s.jsonl.gz", len(w.manifest.Tables)+1, safeName))
+	ext := ".jsonl.zst"
+	switch w.compression {
+	case "gzip":
+		ext = ".jsonl.gz"
+	case "none":
+		ext = ".jsonl"
+	}
+	dataFile := path.Join("data", fmt.Sprintf("%03d_%s%s", len(w.manifest.Tables)+1, safeName, ext))
 
-	// 内层使用 gzip，外层 ZIP 用 Store 避免双重压缩浪费 CPU
+	// 内层已使用 zstd/gzip（或显式 none 极速直写），外层 ZIP 用 Store 避免双重压缩浪费 CPU
 	hdr := &zip.FileHeader{
 		Name:   dataFile,
 		Method: zip.Store,
@@ -185,8 +242,35 @@ func (w *DBBakWriter) WriteTableData(
 	}
 
 	hasher := sha256.New()
-	gz := gzip.NewWriter(io.MultiWriter(entryW, hasher))
-	bw := bufio.NewWriterSize(gz, 64*1024)
+	compCounter := &countingWriter{w: io.MultiWriter(entryW, hasher)}
+
+	var (
+		compWriter io.Writer
+		closeComp  func() error
+	)
+	switch w.compression {
+	case "gzip":
+		gz := gzip.NewWriter(compCounter)
+		compWriter = gz
+		closeComp = gz.Close
+	case "none":
+		compWriter = compCounter
+		closeComp = func() error { return nil }
+	default:
+		level := zstd.SpeedDefault
+		if w.compression == "zstd_best" {
+			level = zstd.SpeedBestCompression
+		}
+		zw, zErr := zstd.NewWriter(compCounter, zstd.WithEncoderLevel(level))
+		if zErr != nil {
+			return 0, zErr
+		}
+		compWriter = zw
+		closeComp = zw.Close
+	}
+
+	rawCounter := &countingWriter{w: compWriter}
+	bw := bufio.NewWriterSize(rawCounter, 64*1024)
 	enc := json.NewEncoder(bw)
 
 	var count int64
@@ -202,24 +286,29 @@ func (w *DBBakWriter) WriteTableData(
 		return nil
 	})
 	if err != nil {
-		_ = gz.Close()
+		_ = closeComp()
 		return count, err
 	}
 	if err := bw.Flush(); err != nil {
-		_ = gz.Close()
+		_ = closeComp()
 		return count, err
 	}
-	if err := gz.Close(); err != nil {
+	if err := closeComp(); err != nil {
 		return count, err
 	}
 
+	w.manifest.RawBytes += rawCounter.n
+	w.manifest.CompressedBytes += compCounter.n
 	w.manifest.Tables = append(w.manifest.Tables, BackupTableEntry{
-		Schema:    ts.Schema,
-		Name:      ts.Name,
-		RowCount:  count,
-		DataFile:  dataFile,
-		SHA256:    hex.EncodeToString(hasher.Sum(nil)),
-		SchemaDef: ts,
+		Schema:          ts.Schema,
+		Name:            ts.Name,
+		RowCount:        count,
+		DataFile:        dataFile,
+		Compression:     w.compression,
+		RawBytes:        rawCounter.n,
+		CompressedBytes: compCounter.n,
+		SHA256:          hex.EncodeToString(hasher.Sum(nil)),
+		SchemaDef:       ts,
 	})
 	return count, nil
 }
@@ -311,13 +400,35 @@ func StreamDBBakTable(filePath string, entry BackupTableEntry, onRow func([]core
 
 	hasher := sha256.New()
 	tee := io.TeeReader(rc, hasher)
-	gz, err := gzip.NewReader(tee)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = gz.Close() }()
 
-	br := bufio.NewReaderSize(gz, 64*1024)
+	// 按条目压缩标记与文件名后缀自动选择解码器（100% 向后兼容旧版 .jsonl.gz 及新版 .jsonl.zst / .jsonl）
+	lowFile := strings.ToLower(entry.DataFile)
+	compKind := strings.ToLower(strings.TrimSpace(entry.Compression))
+	var (
+		plainReader io.Reader
+		closeDec    = func() {}
+	)
+	switch {
+	case strings.HasSuffix(lowFile, ".zst") || compKind == "zstd" || compKind == "zstd_best":
+		zrDec, zErr := zstd.NewReader(tee)
+		if zErr != nil {
+			return zErr
+		}
+		plainReader = zrDec
+		closeDec = zrDec.Close
+	case strings.HasSuffix(lowFile, ".gz") || compKind == "gzip":
+		gz, gErr := gzip.NewReader(tee)
+		if gErr != nil {
+			return gErr
+		}
+		plainReader = gz
+		closeDec = func() { _ = gz.Close() }
+	default:
+		plainReader = tee
+	}
+	defer closeDec()
+
+	br := bufio.NewReaderSize(plainReader, 64*1024)
 	for {
 		line, readErr := br.ReadBytes('\n')
 		if len(line) > 0 {
@@ -368,4 +479,17 @@ func sanitizeArchiveFileName(name string) string {
 		return "table"
 	}
 	return b.String()
+}
+
+func formatByteSize(b int64) string {
+	switch {
+	case b >= 1024*1024*1024:
+		return fmt.Sprintf("%.2f GB", float64(b)/(1024*1024*1024))
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(b)/(1024*1024))
+	case b >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(b)/1024)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
 }

@@ -128,6 +128,7 @@ export function DataTransferModal() {
   const [consistentSnapshot, setConsistentSnapshot] = useState(true);
   const [includeViews, setIncludeViews] = useState(true);
   const [includeRoutines, setIncludeRoutines] = useState(true);
+  const [backupCompression, setBackupCompression] = useState<'zstd' | 'zstd_best' | 'gzip' | 'none'>('zstd');
 
   const [backupUploadId, setBackupUploadId] = useState('');
   const [backupFilename, setBackupFilename] = useState('');
@@ -771,6 +772,7 @@ export function DataTransferModal() {
             include_views: includeViews,
             include_routines: includeRoutines,
             consistent_snapshot: consistentSnapshot,
+            compression: backupCompression,
           },
         });
         if (error || !data) {
@@ -1651,6 +1653,22 @@ export function DataTransferModal() {
             </div>
 
             <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[var(--text-secondary)]">归档压缩</span>
+                <select
+                  aria-label="选择 .dbbak 压缩档位"
+                  value={backupCompression}
+                  onChange={(e) =>
+                    setBackupCompression(e.target.value as 'zstd' | 'zstd_best' | 'gzip' | 'none')
+                  }
+                  className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                >
+                  <option value="zstd">Zstd 标准（默认 · 极速高压缩）</option>
+                  <option value="zstd_best">Zstd 最高压缩（体积最小）</option>
+                  <option value="gzip">Gzip（兼容旧版）</option>
+                  <option value="none">不压缩（极速直写）</option>
+                </select>
+              </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={consistentSnapshot} onChange={(e) => setConsistentSnapshot(e.target.checked)} />
                 开启一致性事务快照读（推荐）
@@ -1689,7 +1707,24 @@ export function DataTransferModal() {
             {backupInspect && (
               <div className="space-y-2">
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  快照模式：{backupInspect.snapshot_mode || '标准'} · 源库：{backupInspect.database || '-'} · 视图/例程：{backupInspect.object_count}（恢复时将自动按外键依赖拓扑排序：逆序清理旧表 → 正序建表灌数 → 补建外键）
+                  快照模式：{backupInspect.snapshot_mode || '标准'} · 压缩：
+                  <strong className="font-mono-code text-[var(--text-primary)]">
+                    {backupInspect.compression || 'gzip'}
+                  </strong>
+                  {typeof backupInspect.file_size_bytes === 'number' && backupInspect.file_size_bytes > 0 && (
+                    <>
+                      {' '}
+                      ({(backupInspect.file_size_bytes / 1024 / 1024).toFixed(2)} MB
+                      {typeof backupInspect.raw_bytes === 'number' &&
+                        backupInspect.raw_bytes > 0 &&
+                        typeof backupInspect.compressed_bytes === 'number' &&
+                        backupInspect.compressed_bytes < backupInspect.raw_bytes && (
+                          <> · 节省 {((1 - backupInspect.compressed_bytes / backupInspect.raw_bytes) * 100).toFixed(1)}%</>
+                        )}
+                      )
+                    </>
+                  )}{' '}
+                  · 源库：{backupInspect.database || '-'} · 视图/例程：{backupInspect.object_count}（恢复时将自动按外键依赖拓扑排序：逆序清理旧表 → 正序建表灌数 → 补建外键）
                 </div>
                 <TableMultiPicker
                   tables={backupInspect.tables.map((t) => ({

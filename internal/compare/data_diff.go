@@ -33,12 +33,14 @@ type DataCompareRequest struct {
 
 // ColumnDiffStat 单表全量扫描汇总的高频差异列聚合归因（不限于前端预览截断上限）
 type ColumnDiffStat struct {
-	Column       string           `json:"column"`
-	DiffCount    int64            `json:"diff_count"`
-	TopReason    string           `json:"top_reason"` // tz_offset | temporal_precision | empty_vs_null | trailing_spaces | line_endings | separator_diff | whitespace_diff | value_changed
-	ReasonCounts map[string]int64 `json:"reason_counts,omitempty"`
-	SampleSource any              `json:"sample_source,omitempty"`
-	SampleTarget any              `json:"sample_target,omitempty"`
+	Column                    string           `json:"column"`
+	DiffCount                 int64            `json:"diff_count"`
+	TopReason                 string           `json:"top_reason"` // tz_offset | tz_shifted | temporal_precision | temporal_drift | empty_vs_null | trailing_spaces | line_endings | separator_diff | whitespace_diff | value_changed
+	ReasonCounts              map[string]int64 `json:"reason_counts,omitempty"`
+	SuggestedOffsetMinutes    int              `json:"suggested_offset_minutes,omitempty"`    // 当检测到 tz_shifted 时自动给出的精确偏移分钟数（如 -480）
+	SuggestedToleranceSeconds int              `json:"suggested_tolerance_seconds,omitempty"` // 当检测到 temporal_drift 时自动给出的建议误差秒数
+	SampleSource              any              `json:"sample_source,omitempty"`
+	SampleTarget              any              `json:"sample_target,omitempty"`
 }
 
 // DataRowDiff 单行数据差异详情（供前端单元格级高亮展示、逐行勾选与在线修改）
@@ -324,13 +326,16 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 			Diffs:             []DataRowDiff{},
 		}
 		type colStatAcc struct {
-			count        int64
-			reasonCounts map[string]int64
-			hasSample    bool
-			sampleSrc    any
-			sampleDst    any
+			count           int64
+			reasonCounts    map[string]int64
+			offsetMinCounts map[int]int64
+			maxDriftSec     int
+			hasSample       bool
+			sampleSrc       any
+			sampleDst       any
 		}
 		colAcc := make(map[int]*colStatAcc)
+		colOpts := resolveColumnCompareOptions(req.Options, p.tableName, p.dstCommonCols)
 
 		err = s.streamUnifiedTableDiff(ctx, env, p, req.Options, true, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 			switch kind {
@@ -378,12 +383,21 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 				for _, ci := range changedIdx {
 					acc, ok := colAcc[ci]
 					if !ok {
-						acc = &colStatAcc{reasonCounts: make(map[string]int64, 2)}
+						acc = &colStatAcc{
+							reasonCounts:    make(map[string]int64, 2),
+							offsetMinCounts: make(map[int]int64, 2),
+						}
 						colAcc[ci] = acc
 					}
 					acc.count++
-					reason := diagnoseCellDiffReason(srcRow[ci], dstRow[ci], req.Options)
-					acc.reasonCounts[reason]++
+					diag := diagnoseCellDiffDetail(srcRow[ci], dstRow[ci], colOpts[ci])
+					acc.reasonCounts[diag.reason]++
+					if diag.suggestedOffsetMin != 0 {
+						acc.offsetMinCounts[diag.suggestedOffsetMin]++
+					}
+					if diag.suggestedTolSec > acc.maxDriftSec {
+						acc.maxDriftSec = diag.suggestedTolSec
+					}
 					if !acc.hasSample {
 						acc.hasSample = true
 						acc.sampleSrc = srcRow[ci].ToWireJSON()
@@ -421,14 +435,29 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 						topReason = r
 					}
 				}
-				stats = append(stats, ColumnDiffStat{
+				var bestOffsetMin int
+				var bestOffsetCnt int64
+				for off, cnt := range acc.offsetMinCounts {
+					if cnt > bestOffsetCnt {
+						bestOffsetCnt = cnt
+						bestOffsetMin = off
+					}
+				}
+				st := ColumnDiffStat{
 					Column:       p.dstCommonCols[ci],
 					DiffCount:    acc.count,
 					TopReason:    topReason,
 					ReasonCounts: acc.reasonCounts,
 					SampleSource: acc.sampleSrc,
 					SampleTarget: acc.sampleDst,
-				})
+				}
+				if topReason == "tz_shifted" && bestOffsetMin != 0 {
+					st.SuggestedOffsetMinutes = bestOffsetMin
+				}
+				if topReason == "temporal_drift" && acc.maxDriftSec > 0 {
+					st.SuggestedToleranceSeconds = acc.maxDriftSec
+				}
+				stats = append(stats, st)
 			}
 			sort.Slice(stats, func(i, j int) bool {
 				if stats[i].DiffCount != stats[j].DiffCount {
@@ -1059,6 +1088,7 @@ func (s *Service) streamMergeTableDiff(
 ) error {
 	srcSQL := buildOrderedSelectSQL(srcSess.Dialect, plan.srcSchema.Schema, plan.srcSchema.Name, plan.srcCommonCols, plan.srcPKCols, plan.sourceWhere)
 	dstSQL := buildOrderedSelectSQL(dstSess.Dialect, plan.dstSchema.Schema, plan.dstSchema.Name, plan.dstCommonCols, plan.dstPKCols, plan.targetWhere)
+	colOpts := resolveColumnCompareOptions(opts, plan.tableName, plan.dstCommonCols)
 
 	applySrcTransform := func(row []core.Value) []core.Value {
 		if opts.ApplyTransformsBeforeCompare && plan.transforms != nil && plan.transforms.RuleCount() > 0 {
@@ -1144,7 +1174,7 @@ func (s *Service) streamMergeTableDiff(
 					} else {
 						var changed []int
 						for _, ci := range plan.nonPKIdx {
-							if !valuesEqualWithOptions(sRow[ci], dRow[ci], opts) {
+							if !valuesEqualWithOptions(sRow[ci], dRow[ci], colOpts[ci]) {
 								changed = append(changed, ci)
 							}
 						}

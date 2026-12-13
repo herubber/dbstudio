@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Clock,
   EyeOff,
   RefreshCw,
   Sparkles,
@@ -13,6 +14,7 @@ import type {
   ColumnTransformRule,
   CompareOptions,
   DataTableDiff,
+  TemporalColumnRule,
 } from '@/shared/api/types';
 import { formatCellText } from '@/features/result-grid/cellFormat';
 
@@ -22,8 +24,10 @@ interface ReasonMeta {
 }
 
 const REASON_META: Record<string, ReasonMeta> = {
-  tz_offset: { label: '时区偏移', badgeCls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
+  tz_offset: { label: '时区表示差异', badgeCls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
+  tz_shifted: { label: '固定时差偏移', badgeCls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
   temporal_precision: { label: '时间精度差', badgeCls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
+  temporal_drift: { label: '小幅时间漂移', badgeCls: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' },
   empty_vs_null: { label: '空串 vs NULL', badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
   trailing_spaces: { label: '尾空格差异', badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
   line_endings: { label: 'CRLF/LF换行', badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
@@ -32,11 +36,19 @@ const REASON_META: Record<string, ReasonMeta> = {
   value_changed: { label: '业务值变更', badgeCls: 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]' },
 };
 
+function formatOffsetLabel(mins: number): string {
+  const sign = mins >= 0 ? '+' : '-';
+  const abs = Math.abs(mins);
+  if (abs % 60 === 0) return `${sign}${abs / 60}h`;
+  return `${sign}${abs}m`;
+}
+
 interface DiffColumnInsightsBarProps {
   table: DataTableDiff;
   compareOpts: CompareOptions;
   onIgnoreColumn: (tableName: string, colName: string) => void;
   onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string) => void;
+  onUpsertTemporalOverride: (rule: TemporalColumnRule, hint: string) => void;
   onJumpToTransform: (tableName: string, colName: string, suggestedOp: ColumnTransformRule['op']) => void;
   onRerunCompare?: () => void;
   /** 用户刚点击过一键消噪动作，提示可立即重跑比对确认收敛 */
@@ -45,15 +57,16 @@ interface DiffColumnInsightsBarProps {
 
 /**
  * P0 差异列聚合归因与一键消噪面板（纯通用，零业务硬编码）：
- * - 展示后端全量扫描汇总的高频变更列 TOP5 及自动归因原因；
- * - 展示后端兜底的规则告警（如拼错忽略列、尝试忽略主键）；
- * - 提供一键忽略列 / 开启消噪选项 / 跳转配置列变换，并支持立即重跑比对确认假差异归零。
+ * - 精准区分 tz_offset（单端无时区/同墙钟假差异）与 tz_shifted（双端均带时区却实差固定小时，如历史迁移 -8h）；
+ * - 精准识别 temporal_drift（双写延迟/时钟轻漂），支持一键仅对该列或全局设置固定偏移 / 允许误差范围；
+ * - 展示后端兜底的规则告警（如拼错忽略列、尝试忽略主键）。
  */
 export function DiffColumnInsightsBar({
   table,
   compareOpts,
   onIgnoreColumn,
   onPatchCompareOptions,
+  onUpsertTemporalOverride,
   onJumpToTransform,
   onRerunCompare,
   pendingRerunHint,
@@ -116,54 +129,120 @@ export function DiffColumnInsightsBar({
       case 'tz_offset':
         return (
           <span className="inline-flex items-center gap-1">
-            {compareOpts.temporal_tz_mode !== 'assume_tz' && (
+            {compareOpts.temporal_tz_mode === 'wall_clock' ? (
               <button
                 type="button"
                 onClick={() =>
                   onPatchCompareOptions(
-                    {
-                      temporal_semantic_equal: true,
-                      temporal_tz_mode: 'assume_tz',
-                      naive_timezone: compareOpts.naive_timezone || '+08:00',
-                    },
-                    '已切换「无时区时间按 +08:00 解释」',
+                    { temporal_semantic_equal: true, temporal_tz_mode: 'utc_instant' },
+                    '已切回「UTC 绝对瞬间」比对',
                   )
                 }
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-purple-500/20 hover:bg-purple-500/35 text-purple-200 cursor-pointer"
-                title="适合一端无时区（如 MSSQL datetime2）与另一端有时区（如 PG/Kingbase timestamptz）的 8 小时假差异"
               >
-                <Sparkles className="w-2.5 h-2.5" /> 按 +08:00 解释无时区
+                <Sparkles className="w-2.5 h-2.5" /> 切回 UTC 绝对瞬间
               </button>
-            )}
-            {compareOpts.temporal_tz_mode !== 'wall_clock' && (
-              <button
-                type="button"
-                onClick={() =>
-                  onPatchCompareOptions(
-                    { temporal_semantic_equal: true, temporal_tz_mode: 'wall_clock' },
-                    '已切换「仅比对本地墙钟时间」',
-                  )
-                }
-                className="px-1.5 py-0.2 rounded border border-purple-500/35 text-purple-200 hover:bg-purple-500/20 cursor-pointer"
-              >
-                按墙钟比对
-              </button>
+            ) : (
+              <>
+                {compareOpts.temporal_tz_mode !== 'assume_tz' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPatchCompareOptions(
+                        {
+                          temporal_semantic_equal: true,
+                          temporal_tz_mode: 'assume_tz',
+                          naive_timezone: compareOpts.naive_timezone || '+08:00',
+                        },
+                        '已切换「无时区时间按 +08:00 解释」',
+                      )
+                    }
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-purple-500/20 hover:bg-purple-500/35 text-purple-200 cursor-pointer"
+                    title="适合一端无时区（如 MSSQL datetime2）与另一端有时区（如 PG/Kingbase timestamptz）的假差异"
+                  >
+                    <Sparkles className="w-2.5 h-2.5" /> 按 +08:00 解释无时区
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPatchCompareOptions(
+                      { temporal_semantic_equal: true, temporal_tz_mode: 'wall_clock' },
+                      '已切换「仅比对本地墙钟时间」',
+                    )
+                  }
+                  className="px-1.5 py-0.2 rounded border border-purple-500/35 text-purple-200 hover:bg-purple-500/20 cursor-pointer"
+                >
+                  按墙钟比对
+                </button>
+              </>
             )}
           </span>
         );
+      case 'tz_shifted': {
+        const offMin = st.suggested_offset_minutes ?? -480;
+        const offText = formatOffsetLabel(offMin);
+        return (
+          <span className="inline-flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                onUpsertTemporalOverride(
+                  { table: table.table, column: st.column, offset_minutes: offMin },
+                  `已仅对 ${table.table}.${st.column} 设置固定偏移 ${offText} 判等（写入仍保留源端原值）`,
+                )
+              }
+              title={`双端均带时区但实差 ${offText}（疑似历史迁移双重时区扣减）：点击仅对该列按 source ${offText} == target 判等；如需修正目标错数据请保持默认直接执行 UPDATE`}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/22 hover:bg-rose-500/35 text-rose-200 cursor-pointer"
+            >
+              <Clock className="w-2.5 h-2.5" /> 仅此列按 {offText} 判等
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onPatchCompareOptions(
+                  { temporal_semantic_equal: true, temporal_offset_minutes: offMin },
+                  `已设置全局固定时间偏移 ${offText} 判等`,
+                )
+              }
+              title={`对所有表的全部时间列按 source ${offText} == target 判等`}
+              className="px-1.5 py-0.2 rounded border border-rose-500/40 text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+            >
+              全局按 {offText} 判等
+            </button>
+          </span>
+        );
+      }
+      case 'temporal_drift': {
+        const tolSec = Math.max(1, st.suggested_tolerance_seconds ?? 5);
+        return (
+          <button
+            type="button"
+            onClick={() =>
+              onUpsertTemporalOverride(
+                { table: table.table, column: st.column, tolerance_seconds: tolSec },
+                `已仅对 ${table.table}.${st.column} 设置允许时间误差 ±${tolSec}秒`,
+              )
+            }
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-indigo-500/22 hover:bg-indigo-500/35 text-indigo-200 cursor-pointer"
+          >
+            <Clock className="w-2.5 h-2.5" /> 仅此列允许 ±{tolSec}s 误差
+          </button>
+        );
+      }
       case 'temporal_precision':
         return (
           <button
             type="button"
             onClick={() =>
-              onPatchCompareOptions(
-                { temporal_semantic_equal: true, temporal_precision: 'second' },
-                '已将时间语义比对精度调整为秒级 (second)',
+              onUpsertTemporalOverride(
+                { table: table.table, column: st.column, precision: 'second' },
+                `已将 ${table.table}.${st.column} 的时间比对精度调整为秒级 (second)`,
               )
             }
             className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 cursor-pointer"
           >
-            <Sparkles className="w-2.5 h-2.5" /> 放宽至秒级精度
+            <Sparkles className="w-2.5 h-2.5" /> 此列放宽至秒级
           </button>
         );
       case 'separator_diff':
@@ -254,6 +333,12 @@ export function DiffColumnInsightsBar({
             <div className="flex flex-wrap gap-1.5">
               {visibleStats.map((st) => {
                 const rm = REASON_META[st.top_reason] ?? REASON_META.value_changed!;
+                const extraBadge =
+                  st.top_reason === 'tz_shifted' && st.suggested_offset_minutes
+                    ? ` (${formatOffsetLabel(st.suggested_offset_minutes)})`
+                    : st.top_reason === 'temporal_drift' && st.suggested_tolerance_seconds
+                      ? ` (≤${st.suggested_tolerance_seconds}s)`
+                      : '';
                 const sampleText =
                   st.sample_source !== undefined || st.sample_target !== undefined
                     ? `${formatCellText(st.sample_target)} → ${formatCellText(st.sample_source)}`
@@ -270,6 +355,7 @@ export function DiffColumnInsightsBar({
                     <span className="font-mono-code text-amber-400">{st.diff_count}行</span>
                     <span className={`px-1 py-0.2 rounded border text-[9px] ${rm.badgeCls}`}>
                       {rm.label}
+                      {extraBadge}
                     </span>
                     {renderQuickDenoiseAction(st)}
                     {!isPKCol(st.column) && (

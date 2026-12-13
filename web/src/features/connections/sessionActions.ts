@@ -282,8 +282,8 @@ export function openCompareTab(opts?: {
 }): string {
   const mode = opts?.mode ?? 'schema';
   const tabId = newId('cmp');
-  const label = mode === 'data' ? '数据比对' : '结构比对';
   const suffix = opts?.tableName || opts?.database || opts?.connName || '工作室';
+  const label = opts?.tableName ? (mode === 'data' ? '数据比对' : '结构比对') : '双向比对';
   const tab: WorkbenchTab = {
     id: tabId,
     kind: 'compare',

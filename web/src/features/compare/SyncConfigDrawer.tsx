@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Code2,
   FolderDown,
   FolderUp,
@@ -40,6 +41,7 @@ import {
   autoQuoteWhereColumns,
   extractReferencedColumnsFromWhere,
 } from './dialectWhereUtils';
+import { TemporalRulesPanel } from './TemporalRulesPanel';
 import { WhereInputAssist } from './WhereInputAssist';
 
 /** 业界通用 ORM / 数据库迁移框架元数据表（纯通用，不耦合任何具体业务） */
@@ -73,7 +75,7 @@ interface SyncConfigDrawerProps {
   /** 可选：打开抽屉时自动过滤聚焦到指定表 */
   focusTable?: string;
   /** 可选：打开抽屉时默认定位的子页签 */
-  initialTab?: 'tables' | 'transforms' | 'cutover';
+  initialTab?: 'tables' | 'semantics' | 'transforms' | 'cutover';
   /** 源/目标端点（用于批量自省列元数据与 WHERE 真库 0 行预检） */
   sourceEndpoint: EndpointRef;
   targetEndpoint: EndpointRef;
@@ -147,7 +149,7 @@ export function SyncConfigDrawer({
   onPostSQLChange,
 }: SyncConfigDrawerProps) {
   const rulesFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [tab, setTab] = useState<'tables' | 'transforms' | 'cutover'>('tables');
+  const [tab, setTab] = useState<'tables' | 'semantics' | 'transforms' | 'cutover'>('tables');
   const [tableSearch, setTableSearch] = useState('');
   const [columnFilter, setColumnFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'configured' | 'no_pk' | 'has_temporal'>('all');
@@ -784,6 +786,27 @@ export function SyncConfigDrawer({
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               逐表策略 / WHERE / 忽略列 ({tableRules.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('semantics')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md cursor-pointer ${
+                tab === 'semantics'
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              比对语义与时间规则
+              {((options.temporal_overrides?.length ?? 0) > 0 ||
+                (options.temporal_offset_minutes ?? 0) !== 0 ||
+                (options.temporal_tolerance_seconds ?? 0) > 0) && (
+                <span className="px-1 rounded bg-[var(--accent-primary)]/20 text-[var(--accent-primary)] font-mono-code text-[10px]">
+                  {(options.temporal_overrides?.length ?? 0) > 0
+                    ? `${options.temporal_overrides!.length}覆盖`
+                    : '自定义'}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1429,7 +1452,17 @@ export function SyncConfigDrawer({
           </div>
         )}
 
-        {/* ================== Tab 2: 列级值变换 ================== */}
+        {/* ================== Tab 2: 比对语义与时间规则（全局 + 单表/单列覆盖） ================== */}
+        {tab === 'semantics' && (
+          <TemporalRulesPanel
+            options={options}
+            onOptionsChange={onOptionsChange}
+            availableTables={allTableNames}
+            tableMetas={inspectMeta?.tables}
+          />
+        )}
+
+        {/* ================== Tab 3: 列级值变换 ================== */}
         {tab === 'transforms' && (
           <div className="space-y-3">
             <label className="flex items-center gap-2 p-2.5 rounded-lg border border-[var(--accent-primary)]/35 bg-[var(--accent-primary)]/8 cursor-pointer">

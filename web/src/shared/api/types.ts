@@ -56,6 +56,7 @@ export type DataCompareReport = components['schemas']['DataCompareReport'];
 export type DataTableDiff = components['schemas']['DataTableDiff'];
 export type DataRowDiff = components['schemas']['DataRowDiff'];
 export type ColumnDiffStat = components['schemas']['ColumnDiffStat'];
+export type TemporalColumnRule = components['schemas']['TemporalColumnRule'];
 export type CompareOptions = components['schemas']['CompareOptions'];
 export type EndpointRef = components['schemas']['EndpointRef'];
 export type TableSyncRule = components['schemas']['TableSyncRule'];

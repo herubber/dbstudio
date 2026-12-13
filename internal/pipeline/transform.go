@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,16 +17,17 @@ import (
 type ColumnTransformRule struct {
 	Table  string `json:"table,omitempty" doc:"目标表名；留空或 * 表示匹配全部表"`
 	Column string `json:"column" doc:"列名；* 表示匹配该表全部文本列"`
-	Op     string `json:"op" enum:"replace,regex_replace,trim,empty_to_null,prefix,suffix" doc:"变换动作"`
+	Op     string `json:"op" enum:"replace,regex_replace,trim,empty_to_null,prefix,suffix,time_shift" doc:"变换动作（time_shift 用于对时间列施加固定平移，如 -8h / +8h / -480m）"`
 	From   string `json:"from,omitempty" doc:"匹配子串或正则表达式（replace / regex_replace 使用）"`
-	To     string `json:"to,omitempty" doc:"替换文本或前缀/后缀内容"`
+	To     string `json:"to,omitempty" doc:"替换文本、前后缀内容或 time_shift 偏移量（如 -8h / +30m / -480）"`
 }
 
 type compiledSingleRule struct {
-	op   string
-	from string
-	to   string
-	re   *regexp.Regexp
+	op       string
+	from     string
+	to       string
+	re       *regexp.Regexp
+	shiftDur time.Duration
 }
 
 // CompiledRowTransforms 针对单张表与固定列顺序预编译的 O(1) 下标变换器，零热点分配
@@ -69,6 +71,13 @@ func CompileRowTransforms(tableName string, cols []string, rules []ColumnTransfo
 			}
 			cr.re = re
 		}
+		if op == "time_shift" {
+			dur, err := parseTimeShiftDuration(r.To)
+			if err != nil {
+				return nil, core.NewError(core.CodeBadRequest, fmt.Sprintf("列变换时间偏移量无效 (%s.%s): %v（支持如 -8h / +8h / -480m / -480）", r.Table, r.Column, err), err)
+			}
+			cr.shiftDur = dur
+		}
 		for i, col := range cols {
 			if rc == "*" || strings.ToLower(strings.TrimSpace(col)) == rc {
 				out.byCol[i] = append(out.byCol[i], cr)
@@ -111,7 +120,10 @@ func applySingleTransform(v core.Value, r compiledSingleRule) core.Value {
 	if v.Kind == core.KindNull {
 		return v
 	}
-	// 仅对文本/字符串类值应用字符串变换（数值/布尔/二进制保持原强类型）
+	if r.op == "time_shift" {
+		return applyTimeShiftTransform(v, r.shiftDur)
+	}
+	// 其余为字符串类值变换（数值/布尔/二进制保持原强类型）
 	if v.Kind != core.KindText {
 		return v
 	}
@@ -147,6 +159,96 @@ func applySingleTransform(v core.Value, r compiledSingleRule) core.Value {
 	default:
 		return v
 	}
+}
+
+// parseTimeShiftDuration 解析时间偏移表达式：支持 Go 时长（-8h / +1h30m / -480m / +30s）或纯整数分钟（-480 / +480）
+func parseTimeShiftDuration(expr string) (time.Duration, error) {
+	s := strings.TrimSpace(expr)
+	if s == "" {
+		return 0, fmt.Errorf("偏移量不能为空")
+	}
+	if mins, err := strconv.Atoi(s); err == nil {
+		return time.Duration(mins) * time.Minute, nil
+	}
+	return time.ParseDuration(s)
+}
+
+func applyTimeShiftTransform(v core.Value, shift time.Duration) core.Value {
+	if shift == 0 {
+		return v
+	}
+	switch v.Kind {
+	case core.KindTemporal:
+		if v.Temporal.Sentinel != 0 {
+			return v
+		}
+		if shifted, ok := shiftTemporalString(v.Temporal.Raw, shift); ok {
+			return core.TemporalValueOf(shifted, v.Temporal.SubKind, 0)
+		}
+		return v
+	case core.KindText:
+		if shifted, ok := shiftTemporalString(v.Str, shift); ok {
+			return core.TextValue(shifted)
+		}
+		return v
+	default:
+		return v
+	}
+}
+
+func shiftTemporalString(raw string, shift time.Duration) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	// 折叠 MSSQL "2026-12-03 10:00:00 +08:00" 时区前空格
+	norm := s
+	if idx := strings.LastIndexAny(norm, "+-"); idx > 10 {
+		prefix := strings.TrimRight(norm[:idx], " ")
+		if len(prefix) != idx {
+			norm = prefix + norm[idx:]
+		}
+	} else if strings.HasSuffix(norm, " Z") || strings.HasSuffix(norm, " z") {
+		norm = strings.TrimRight(norm[:len(norm)-1], " ") + "Z"
+	}
+
+	tzLayouts := []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999Z07:00:00",
+		"2006-01-02 15:04:05.999999999-07:00:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999999-07",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05-07",
+	}
+	for _, layout := range tzLayouts {
+		if parsed, err := time.Parse(layout, norm); err == nil {
+			out := parsed.Add(shift)
+			if strings.Contains(norm, "T") {
+				return out.Format(time.RFC3339Nano), true
+			}
+			return out.Format("2006-01-02 15:04:05.999999999-07:00"), true
+		}
+	}
+	naiveLayouts := []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	}
+	for _, layout := range naiveLayouts {
+		if parsed, err := time.ParseInLocation(layout, norm, time.UTC); err == nil {
+			out := parsed.Add(shift)
+			if strings.Contains(norm, "T") {
+				return out.Format("2006-01-02T15:04:05.999999999"), true
+			}
+			return out.Format("2006-01-02 15:04:05.999999999"), true
+		}
+	}
+	return "", false
 }
 
 // ValidateSQLFragment 供 pipeline 与 compare 共同复用的 WHERE/ORDER BY 安全片段校验

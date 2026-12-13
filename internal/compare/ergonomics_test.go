@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"dbstudio/internal/core"
+	"dbstudio/internal/pipeline"
 	"dbstudio/internal/storage"
 )
 
@@ -314,3 +315,116 @@ func TestSyncProfileWatermark_PlaceholderAndAutoUpdate(t *testing.T) {
 		t.Fatalf("同步成功后应自动推进水位线: before=%d after=%d", initWM, after.LastSyncAtMs)
 	}
 }
+
+// TestTemporalOffsetToleranceAndOverrides 验证固定偏移、误差范围、单表/单列精细覆盖、tz_shifted 归因与 time_shift 列变换
+func TestTemporalOffsetToleranceAndOverrides(t *testing.T) {
+	// 1. 复现用户真实样本：双端均为 +08 时区但真实相差 -8 小时（历史双重时区扣减）
+	srcVal := core.TemporalValueOf("2021-11-19T15:51:09.0454242+08:00", "datetimeoffset", 0)
+	dstVal := core.TemporalValueOf("2021-11-19 07:51:09.045424+08", "timestamptz", 0)
+
+	diag := diagnoseCellDiffDetail(srcVal, dstVal, CompareOptions{})
+	if diag.reason != "tz_shifted" || diag.suggestedOffsetMin != -480 {
+		t.Fatalf("预期归因为 tz_shifted 且建议偏移 -480 分钟，实际: %+v", diag)
+	}
+
+	// 2. 精确固定偏移 -480m：差整 8h 判等，差 7h59m 或 10s 仍精准判不等
+	if !valuesEqualWithOptions(srcVal, dstVal, CompareOptions{TemporalOffsetMinutes: -480}) {
+		t.Fatalf("固定偏移 -480 分钟应使 15:51+08 与 07:51+08 判等")
+	}
+	dstOff10s := core.TemporalValueOf("2021-11-19 07:51:19.045424+08", "timestamptz", 0)
+	if valuesEqualWithOptions(srcVal, dstOff10s, CompareOptions{TemporalOffsetMinutes: -480}) {
+		t.Fatalf("固定偏移 -480 分钟不应掩盖额外 10 秒的真实修改")
+	}
+
+	// 3. 误差范围 ±5s 与偏移叠加：差 3s 判等，差 10s 判不等
+	dstDrift3s := core.TemporalValueOf("2021-11-19 07:51:12.045424+08", "timestamptz", 0)
+	if !valuesEqualWithOptions(srcVal, dstDrift3s, CompareOptions{
+		TemporalOffsetMinutes:    -480,
+		TemporalToleranceSeconds: 5,
+	}) {
+		t.Fatalf("-8h 偏移叠加 ±5s 误差范围应允许 3 秒抖动")
+	}
+	if valuesEqualWithOptions(srcVal, dstOff10s, CompareOptions{
+		TemporalOffsetMinutes:    -480,
+		TemporalToleranceSeconds: 5,
+	}) {
+		t.Fatalf("±5s 误差范围不应允许 10 秒偏差")
+	}
+
+	// 4. 单表/单列精细覆盖优先级：表 A 的 CreateTime 按 -480m，同表 SyncTime 按 ±5s，互不干扰
+	offNeg8h := -480
+	tol5s := 5
+	globalOpts := CompareOptions{
+		TemporalOverrides: []TemporalColumnRule{
+			{Table: "orders", Column: "CreateTime", OffsetMinutes: &offNeg8h},
+			{Table: "*", Column: "SyncTime", ToleranceSeconds: &tol5s},
+		},
+	}
+	colOpts := resolveColumnCompareOptions(globalOpts, "Orders", []string{"Id", "CreateTime", "SyncTime", "OtherTime"})
+	if colOpts[1].TemporalOffsetMinutes != -480 || colOpts[1].TemporalToleranceSeconds != 0 {
+		t.Fatalf("CreateTime 覆盖解析异常: %+v", colOpts[1])
+	}
+	if colOpts[2].TemporalToleranceSeconds != 5 || colOpts[2].TemporalOffsetMinutes != 0 {
+		t.Fatalf("SyncTime 覆盖解析异常: %+v", colOpts[2])
+	}
+	if colOpts[3].TemporalOffsetMinutes != 0 || colOpts[3].TemporalToleranceSeconds != 0 {
+		t.Fatalf("未匹配列应继承全局零值: %+v", colOpts[3])
+	}
+
+	// 5. 显式写入变换原语 time_shift（与比对消噪解耦）
+	tx, err := pipeline.CompileRowTransforms("orders", []string{"CreateTime"}, []pipeline.ColumnTransformRule{
+		{Table: "orders", Column: "CreateTime", Op: "time_shift", To: "-8h"},
+	})
+	if err != nil {
+		t.Fatalf("编译 time_shift 规则失败: %v", err)
+	}
+	shiftedRow := tx.ApplyRow([]core.Value{srcVal})
+	if !valuesEqualWithOptions(shiftedRow[0], dstVal, CompareOptions{}) {
+		t.Fatalf("time_shift(-8h) 输出应与目标 07:51+08 一致，实际: %+v", shiftedRow[0])
+	}
+}
+
+// TestDBBak_MultiCompressionModes 验证 .dbbak 四档压缩（zstd / zstd_best / gzip / none）往返无损与预检统计
+func TestDBBak_MultiCompressionModes(t *testing.T) {
+	h := newTestCompareHarness(t)
+	dbID := h.addSQLiteDB(t, "comp_src",
+		`CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT)`,
+		`INSERT INTO docs VALUES (1, '`+strings.Repeat("DBStudio zstd compression test payload ", 40)+`')`,
+		`INSERT INTO docs VALUES (2, '`+strings.Repeat("Cross-platform domestic database backup ", 40)+`')`,
+	)
+
+	for _, mode := range []string{"zstd", "zstd_best", "gzip", "none"} {
+		rec, err := h.pipe.StartBackup(pipeline.BackupRequest{
+			ConnID:      dbID,
+			Compression: mode,
+		})
+		if err != nil {
+			t.Fatalf("备份模式 %s 提交失败: %v", mode, err)
+		}
+		artPath := h.waitJobArtifact(t, rec.ID)
+		man, err := pipeline.ReadDBBakManifest(artPath)
+		if err != nil {
+			t.Fatalf("读取 %s 清单失败: %v", mode, err)
+		}
+		if man.Compression != mode {
+			t.Errorf("预期清单压缩模式 %q，实际 %q", mode, man.Compression)
+		}
+		if man.RawBytes <= 0 || man.CompressedBytes <= 0 {
+			t.Errorf("模式 %s 字节统计异常: raw=%d comp=%d", mode, man.RawBytes, man.CompressedBytes)
+		}
+		if mode != "none" && man.CompressedBytes >= man.RawBytes {
+			t.Errorf("模式 %s 应显著压缩重复文本: raw=%d comp=%d", mode, man.RawBytes, man.CompressedBytes)
+		}
+		var rows int
+		if err := pipeline.StreamDBBakTable(artPath, man.Tables[0], func(vals []core.Value) error {
+			rows++
+			return nil
+		}); err != nil {
+			t.Fatalf("解码 %s 数据块失败: %v", mode, err)
+		}
+		if rows != 2 {
+			t.Errorf("模式 %s 还原行数应为 2，实际 %d", mode, rows)
+		}
+	}
+}
+

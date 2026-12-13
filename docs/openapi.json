@@ -340,17 +340,32 @@
       "BackupInspectResult": {
         "additionalProperties": false,
         "properties": {
+          "compressed_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "compression": {
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
           "database": {
             "type": "string"
           },
+          "file_size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
           "format_version": {
             "format": "int64",
             "type": "integer"
           },
           "object_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_bytes": {
             "format": "int64",
             "type": "integer"
           },
@@ -390,6 +405,16 @@
       "BackupRequest": {
         "additionalProperties": false,
         "properties": {
+          "compression": {
+            "enum": [
+              "zstd",
+              "zstd_best",
+              "gzip",
+              "none",
+              ""
+            ],
+            "type": "string"
+          },
           "conn_id": {
             "type": "string"
           },
@@ -1033,6 +1058,14 @@
           },
           "sample_source": {},
           "sample_target": {},
+          "suggested_offset_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "suggested_tolerance_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
           "top_reason": {
             "type": "string"
           }
@@ -1119,14 +1152,15 @@
             "type": "string"
           },
           "op": {
-            "description": "变换动作",
+            "description": "变换动作（time_shift 用于对时间列施加固定平移，如 -8h / +8h / -480m）",
             "enum": [
               "replace",
               "regex_replace",
               "trim",
               "empty_to_null",
               "prefix",
-              "suffix"
+              "suffix",
+              "time_shift"
             ],
             "type": "string"
           },
@@ -1135,7 +1169,7 @@
             "type": "string"
           },
           "to": {
-            "description": "替换文本或前缀/后缀内容",
+            "description": "替换文本、前后缀内容或 time_shift 偏移量（如 -8h / +30m / -480）",
             "type": "string"
           }
         },
@@ -1201,6 +1235,19 @@
           "normalize_line_endings": {
             "type": "boolean"
           },
+          "temporal_offset_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "temporal_overrides": {
+            "items": {
+              "$ref": "#/components/schemas/TemporalColumnRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "temporal_precision": {
             "enum": [
               "microsecond",
@@ -1213,6 +1260,10 @@
           },
           "temporal_semantic_equal": {
             "type": "boolean"
+          },
+          "temporal_tolerance_seconds": {
+            "format": "int64",
+            "type": "integer"
           },
           "temporal_tz_mode": {
             "enum": [
@@ -5946,6 +5997,51 @@
         },
         "required": [
           "tasks"
+        ],
+        "type": "object"
+      },
+      "TemporalColumnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "naive_timezone": {
+            "type": "string"
+          },
+          "offset_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "precision": {
+            "enum": [
+              "microsecond",
+              "millisecond",
+              "second",
+              "exact",
+              ""
+            ],
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "tolerance_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tz_mode": {
+            "enum": [
+              "utc_instant",
+              "assume_tz",
+              "wall_clock",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
         ],
         "type": "object"
       },

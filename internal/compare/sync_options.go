@@ -17,6 +17,17 @@ import (
 	"dbstudio/internal/pipeline"
 )
 
+// TemporalColumnRule 针对单表/单列的精细时间比对覆盖规则（留空字段继承全局 CompareOptions）
+type TemporalColumnRule struct {
+	Table            string `json:"table,omitempty"`             // 目标表名；留空或 "*" 匹配全部表
+	Column           string `json:"column"`                      // 目标列名；"*" 匹配该表全部时间列
+	Precision        string `json:"precision,omitempty" enum:"microsecond,millisecond,second,exact,"`
+	TZMode           string `json:"tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
+	NaiveTimezone    string `json:"naive_timezone,omitempty"`
+	OffsetMinutes    *int   `json:"offset_minutes,omitempty"`    // 源端相对目标端的固定偏移（分钟），如 -480 表示 source - 8h == target
+	ToleranceSeconds *int   `json:"tolerance_seconds,omitempty"` // 允许误差范围（秒，>=0），如 5 表示 ±5s 内判等
+}
+
 // CompareOptions 异构数据语义等价比对配置（消除 MSSQL/PG/Kingbase/Oracle 跨库假差异）
 type CompareOptions struct {
 	// TemporalSemanticEqual 默认开启：将时间解析为绝对瞬间并按 TemporalPrecision 截断比对
@@ -30,13 +41,19 @@ type CompareOptions struct {
 	TemporalTZMode string `json:"temporal_tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
 	// NaiveTimezone 当 TemporalTZMode == "assume_tz" 时，无时区时间假定的时区（默认 "+08:00"，支持 ±HH:MM / UTC / Local / IANA）
 	NaiveTimezone string `json:"naive_timezone,omitempty"`
+	// TemporalOffsetMinutes 全局固定时间偏移（分钟，默认 0）：按 (source + offset) 与 target 比对，仅用于比对判等不改写写入值
+	TemporalOffsetMinutes int `json:"temporal_offset_minutes,omitempty"`
+	// TemporalToleranceSeconds 全局允许时间误差范围（秒，默认 0）：按 |(source + offset) - target| <= tolerance 判等
+	TemporalToleranceSeconds int `json:"temporal_tolerance_seconds,omitempty"`
+	// TemporalOverrides 针对单表/单列的精细时间比对覆盖规则（优先级：精确表+精确列 > 精确表+* > *+精确列 > *+* > 全局）
+	TemporalOverrides []TemporalColumnRule `json:"temporal_overrides,omitempty"`
 	// TreatEmptyAsNull 将空串 "" 与 NULL 视为等价（适配 Kingbase Oracle 模式 / Oracle / DM8）
 	TreatEmptyAsNull bool `json:"treat_empty_as_null,omitempty"`
 	// NormalizeLineEndings 忽略 \r\n 与 \n 换行符差异
 	NormalizeLineEndings bool `json:"normalize_line_endings,omitempty"`
 	// TrimTrailingSpaces 忽略字符串末尾空格差异（适配 CHAR/NCHAR 定长补空）
 	TrimTrailingSpaces bool `json:"trim_trailing_spaces,omitempty"`
-	// ApplyTransformsBeforeCompare 比对前先对源端行应用列级值变换（如 \ -> /），避免历史数据被误判为 UPDATE
+	// ApplyTransformsBeforeCompare 比对前先对源端行应用列级值变换（如 \ -> / 或 time_shift），避免历史数据被误判为 UPDATE
 	ApplyTransformsBeforeCompare bool `json:"apply_transforms_before_compare,omitempty"`
 }
 
@@ -193,6 +210,73 @@ func (o CompareOptions) temporalTruncateDuration() time.Duration {
 	}
 }
 
+// resolveColumnCompareOptions 按表名与列顺序预编译每列生效的 CompareOptions（O(1) 热路径查表，零每行分配）
+func resolveColumnCompareOptions(global CompareOptions, tableName string, colNames []string) []CompareOptions {
+	out := make([]CompareOptions, len(colNames))
+	for i := range out {
+		out[i] = global
+	}
+	if len(global.TemporalOverrides) == 0 || len(colNames) == 0 {
+		return out
+	}
+	tblLow := strings.ToLower(strings.TrimSpace(tableName))
+
+	// 计算每条覆盖规则对某列的匹配优先级：0=不匹配, 1=*+*, 2=*+col, 3=table+*, 4=table+col
+	for i, colName := range colNames {
+		colLow := strings.ToLower(strings.TrimSpace(colName))
+		// 按优先级由低到高依次叠加，保证精确表+精确列最高优先级且可局部继承低优先级字段
+		for prio := 1; prio <= 4; prio++ {
+			for _, ov := range global.TemporalOverrides {
+				rt := strings.ToLower(strings.TrimSpace(ov.Table))
+				rc := strings.ToLower(strings.TrimSpace(ov.Column))
+				if rc == "" {
+					continue
+				}
+				tWild := rt == "" || rt == "*"
+				cWild := rc == "*"
+				if !tWild && rt != tblLow {
+					continue
+				}
+				if !cWild && rc != colLow {
+					continue
+				}
+				p := 1
+				if !tWild && !cWild {
+					p = 4
+				} else if !tWild && cWild {
+					p = 3
+				} else if tWild && !cWild {
+					p = 2
+				}
+				if p != prio {
+					continue
+				}
+				eff := out[i]
+				// 显式配了某列的时间覆盖规则时，默认启用时间语义比对
+				tTrue := true
+				eff.TemporalSemanticEqual = &tTrue
+				if strings.TrimSpace(ov.Precision) != "" {
+					eff.TemporalPrecision = ov.Precision
+				}
+				if strings.TrimSpace(ov.TZMode) != "" {
+					eff.TemporalTZMode = ov.TZMode
+				}
+				if strings.TrimSpace(ov.NaiveTimezone) != "" {
+					eff.NaiveTimezone = ov.NaiveTimezone
+				}
+				if ov.OffsetMinutes != nil {
+					eff.TemporalOffsetMinutes = *ov.OffsetMinutes
+				}
+				if ov.ToleranceSeconds != nil && *ov.ToleranceSeconds >= 0 {
+					eff.TemporalToleranceSeconds = *ov.ToleranceSeconds
+				}
+				out[i] = eff
+			}
+		}
+	}
+	return out
+}
+
 func resolveTableRuleMap(rules []TableSyncRule) map[string]TableSyncRule {
 	m := make(map[string]TableSyncRule, len(rules))
 	for _, r := range rules {
@@ -234,8 +318,10 @@ func valuesEqualWithOptions(a, b core.Value, opts CompareOptions) bool {
 		return false
 	}
 
-	// 1. 时间语义等价（支持双端均为 KindTemporal，或一端 KindTemporal 一端时间文本）
-	if opts.temporalEnabled() && (a.Kind == core.KindTemporal || b.Kind == core.KindTemporal) {
+	// 1. 时间语义等价（支持双端均为 KindTemporal，或一端 KindTemporal 一端时间文本，或配置了显式偏移/误差的时间文本列）
+	if opts.temporalEnabled() &&
+		(a.Kind == core.KindTemporal || b.Kind == core.KindTemporal ||
+			opts.TemporalOffsetMinutes != 0 || opts.TemporalToleranceSeconds > 0) {
 		if eq, handled := compareTemporalSemantic(a, b, opts); handled {
 			return eq
 		}
@@ -367,6 +453,20 @@ func compareTemporalSemantic(a, b core.Value, opts CompareOptions) (equal bool, 
 		}
 	}
 
+	// 应用精确固定偏移：(source + offset) 与 target 比对，绝不掩盖其他时差的真实修改
+	if opts.TemporalOffsetMinutes != 0 {
+		at = at.Add(time.Duration(opts.TemporalOffsetMinutes) * time.Minute)
+	}
+
+	// 若配置了允许误差范围：|(source + offset) - target| <= tolerance
+	if opts.TemporalToleranceSeconds > 0 {
+		diff := at.Sub(bt)
+		if diff < 0 {
+			diff = -diff
+		}
+		return diff <= time.Duration(opts.TemporalToleranceSeconds)*time.Second, true
+	}
+
 	trunc := opts.temporalTruncateDuration()
 	if trunc > 0 {
 		// 同时兼容异构迁移中「截断(Truncate)」与「四舍五入(Round)」两种小数位落盘方式：
@@ -380,48 +480,78 @@ func projectWallClockUTC(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
-// diagnoseCellDiffReason 对已确认存在差异的单元格进行通用原因归因（零业务硬编码），供前端差异列聚合与一键消噪消费
+type cellDiffDiagnosis struct {
+	reason             string
+	suggestedOffsetMin int // 当 reason == "tz_shifted" 时，source + offset == target 所需的精确分钟差（如 -480）
+	suggestedTolSec    int // 当 reason == "temporal_drift" 时，观测到的向上取整秒差
+}
+
+// diagnoseCellDiffReason 保留便捷返回主因标签（兼容已有单测）
 func diagnoseCellDiffReason(a, b core.Value, opts CompareOptions) string {
+	return diagnoseCellDiffDetail(a, b, opts).reason
+}
+
+// diagnoseCellDiffDetail 对已确认存在差异的单元格进行细粒度通用归因：
+// 精准区分 tz_offset（单端无时区/同墙钟假差异）与 tz_shifted（双端均带时区但实差固定整半小时/整小时，如历史迁移 -8h）
+func diagnoseCellDiffDetail(a, b core.Value, opts CompareOptions) cellDiffDiagnosis {
 	// 1. 空串 vs NULL
 	if (a.Kind == core.KindNull && b.Kind == core.KindText && strings.TrimSpace(b.Str) == "") ||
 		(b.Kind == core.KindNull && a.Kind == core.KindText && strings.TrimSpace(a.Str) == "") {
-		return "empty_vs_null"
+		return cellDiffDiagnosis{reason: "empty_vs_null"}
 	}
 	if a.Kind == core.KindNull || b.Kind == core.KindNull {
-		return "value_changed"
+		return cellDiffDiagnosis{reason: "value_changed"}
 	}
 
-	// 2. 时间类差异细粒度归因（时区偏移 vs 亚秒精度）
-	if a.Kind == core.KindTemporal || b.Kind == core.KindTemporal {
-		aRaw := extractTemporalRaw(a)
-		bRaw := extractTemporalRaw(b)
+	// 2. 时间类差异细粒度归因（tz_offset / tz_shifted / temporal_precision / temporal_drift）
+	aRaw := extractTemporalRaw(a)
+	bRaw := extractTemporalRaw(b)
+	isTemporalPair := a.Kind == core.KindTemporal || b.Kind == core.KindTemporal ||
+		(len(aRaw) >= 10 && len(bRaw) >= 10 && aRaw[4] == '-' && bRaw[4] == '-')
+	if isTemporalPair {
 		if at, aHasTZ, aOK := parseTemporalInstant(aRaw); aOK {
 			if bt, bHasTZ, bOK := parseTemporalInstant(bRaw); bOK {
-				// 墙钟完全一致（1ms 内）但因一端无时区或时区偏移不同导致的假差异
 				wDiff := projectWallClockUTC(at).Sub(projectWallClockUTC(bt))
-				if wDiff < 0 {
-					wDiff = -wDiff
+				absWDiff := wDiff
+				if absWDiff < 0 {
+					absWDiff = -absWDiff
 				}
-				if wDiff < time.Second && (aHasTZ != bHasTZ || !at.UTC().Equal(bt.UTC())) {
-					return "tz_offset"
+				uSigned := bt.UTC().Sub(at.UTC()) // source + uSigned == target
+				absUDiff := uSigned
+				if absUDiff < 0 {
+					absUDiff = -absUDiff
 				}
-				uDiff := at.UTC().Sub(bt.UTC())
-				if uDiff < 0 {
-					uDiff = -uDiff
+
+				// 2a. 墙钟几乎一致（<1s），但因一端无时区或时区标签不同导致 UTC 不等 → 调 assume_tz / wall_clock 即可消除
+				if absWDiff < time.Second && (aHasTZ != bHasTZ || absUDiff >= time.Second) {
+					return cellDiffDiagnosis{reason: "tz_offset"}
 				}
-				// 绝对瞬间几乎一致但墙钟相差较大（如 wall_clock 模式下 Z vs +08:00 / +07:36:42），本质仍是时区偏移
-				if uDiff < time.Second && wDiff >= time.Second {
-					return "tz_offset"
+				// 2b. 绝对瞬间几乎一致，但墙钟相差较大（例如开启 wall_clock 后比较 Z vs +08）→ 切回 utc_instant 即可消除
+				if absUDiff < time.Second && absWDiff >= time.Second {
+					return cellDiffDiagnosis{reason: "tz_offset"}
 				}
-				if uDiff < time.Second {
-					return "temporal_precision"
+				// 2c. 亚秒级精度差异（< 1s）
+				if absUDiff < time.Second {
+					return cellDiffDiagnosis{reason: "temporal_precision"}
 				}
-				// 检查是否为整半小时/整小时的典型时区偏移（15 分钟 ~ 14 小时内，距整 30 分钟误差 < 1 秒）
-				if uDiff >= 30*time.Minute && uDiff <= 14*time.Hour+time.Second {
-					rem := uDiff % (30 * time.Minute)
+				// 2d. 固定整半小时/整小时的真实时差偏移（如历史双重时区扣减 15:51+08 vs 07:51+08，精确差 -480 分钟）
+				if absUDiff >= 30*time.Minute && absUDiff <= 14*time.Hour+time.Second {
+					rem := absUDiff % (30 * time.Minute)
 					if rem < time.Second || (30*time.Minute-rem) < time.Second {
-						return "tz_offset"
+						offsetMin := int(math.Round(uSigned.Minutes()))
+						if aHasTZ != bHasTZ {
+							return cellDiffDiagnosis{reason: "tz_offset", suggestedOffsetMin: offsetMin}
+						}
+						return cellDiffDiagnosis{reason: "tz_shifted", suggestedOffsetMin: offsetMin}
 					}
+				}
+				// 2e. 小幅时间漂移（1 秒 ~ 15 分钟，典型如双写延迟/时钟轻漂）
+				if absUDiff >= time.Second && absUDiff <= 15*time.Minute {
+					sec := int(math.Ceil(absUDiff.Seconds()))
+					if sec < 1 {
+						sec = 1
+					}
+					return cellDiffDiagnosis{reason: "temporal_drift", suggestedTolSec: sec}
 				}
 			}
 		}
@@ -432,24 +562,24 @@ func diagnoseCellDiffReason(a, b core.Value, opts CompareOptions) string {
 	bStr := pipeline.FormatValuePlainText(b)
 	if aStr != bStr {
 		if strings.TrimRight(aStr, " \t") == strings.TrimRight(bStr, " \t") {
-			return "trailing_spaces"
+			return cellDiffDiagnosis{reason: "trailing_spaces"}
 		}
 		aLF := strings.ReplaceAll(strings.ReplaceAll(aStr, "\r\n", "\n"), "\r", "\n")
 		bLF := strings.ReplaceAll(strings.ReplaceAll(bStr, "\r\n", "\n"), "\r", "\n")
 		if aLF == bLF {
-			return "line_endings"
+			return cellDiffDiagnosis{reason: "line_endings"}
 		}
 		if strings.TrimSpace(aStr) == strings.TrimSpace(bStr) {
-			return "whitespace_diff"
+			return cellDiffDiagnosis{reason: "whitespace_diff"}
 		}
 		if (strings.Contains(aStr, `\`) || strings.Contains(bStr, `\`)) &&
 			strings.ReplaceAll(aStr, `\`, `/`) == strings.ReplaceAll(bStr, `\`, `/`) {
-			return "separator_diff"
+			return cellDiffDiagnosis{reason: "separator_diff"}
 		}
 	}
 
 	_ = opts
-	return "value_changed"
+	return cellDiffDiagnosis{reason: "value_changed"}
 }
 
 func extractTemporalRaw(v core.Value) string {

@@ -113,7 +113,7 @@ export function CommandPalette() {
       {
         id: 'open-schema-compare',
         group: '双向比对',
-        label: '打开结构比对工作室 (Schema Diff & Sync)',
+        label: '打开双向比对工作室（结构比对 / 同步）',
         subtitle: '同/异构数据库结构两步制对比、风险分级与同步 DDL 应用',
         icon: 'compare',
         run: () => openCompareTab({ mode: 'schema' }),
@@ -121,8 +121,8 @@ export function CommandPalette() {
       {
         id: 'open-data-compare',
         group: '双向比对',
-        label: '打开数据比对工作室 (Data Diff & Sync)',
-        subtitle: '主键流式归并比对、单元格级高亮差异与后台异步流式同步',
+        label: '打开双向比对工作室（数据比对 / 裁决同步）',
+        subtitle: '异构库 / 文件 / .dbbak 统一比对、逐行裁决改值与后台增量同步',
         icon: 'compare',
         run: () => openCompareTab({ mode: 'data' }),
       },

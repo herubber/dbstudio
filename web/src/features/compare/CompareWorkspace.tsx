@@ -41,6 +41,7 @@ import {
   type SyncProfileRecord,
   type TableRowOverride,
   type TableSyncRule,
+  type TemporalColumnRule,
 } from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker, type PickerTableItem } from '@/shared/ui/TableMultiPicker';
@@ -112,7 +113,7 @@ export function CompareWorkspace({ tab }: Props) {
 
   const [configOpen, setConfigOpen] = useState(false);
   const [configFocusTable, setConfigFocusTable] = useState<string | undefined>(undefined);
-  const [configInitialTab, setConfigInitialTab] = useState<'tables' | 'transforms' | 'cutover'>('tables');
+  const [configInitialTab, setConfigInitialTab] = useState<'tables' | 'semantics' | 'transforms' | 'cutover'>('tables');
   const [pendingRerunHint, setPendingRerunHint] = useState<string | null>(null);
   const [inspectRefreshNonce, setInspectRefreshNonce] = useState(0);
 
@@ -704,6 +705,28 @@ export function CompareWorkspace({ tab }: Props) {
 
   const handlePatchCompareOptions = (patch: Partial<CompareOptions>, hint: string) => {
     setCompareOpts((prev) => ({ ...prev, ...patch }));
+    setPendingRerunHint(hint);
+    toast.success(hint);
+  };
+
+  const handleUpsertTemporalOverride = (rule: TemporalColumnRule, hint: string) => {
+    setCompareOpts((prev) => {
+      const cur = prev.temporal_overrides ?? [];
+      const tLow = (rule.table ?? '*').trim().toLowerCase();
+      const cLow = rule.column.trim().toLowerCase();
+      const idx = cur.findIndex(
+        (it) => (it.table ?? '*').trim().toLowerCase() === tLow && it.column.trim().toLowerCase() === cLow,
+      );
+      const next =
+        idx >= 0
+          ? cur.map((it, i) => (i === idx ? { ...it, ...rule } : it))
+          : [...cur, rule];
+      return {
+        ...prev,
+        temporal_semantic_equal: true,
+        temporal_overrides: next,
+      };
+    });
     setPendingRerunHint(hint);
     toast.success(hint);
   };
@@ -1522,6 +1545,46 @@ export function CompareWorkspace({ tab }: Props) {
                 type="button"
                 onClick={() => {
                   setConfigFocusTable(undefined);
+                  setConfigInitialTab('semantics');
+                  setConfigOpen(true);
+                }}
+                title="配置灵活时间比对规则：截断精度、固定偏移（如 -8h）、允许误差范围（±Ns）及单表/单列精细覆盖"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer ${
+                  (compareOpts.temporal_offset_minutes ?? 0) !== 0 ||
+                  (compareOpts.temporal_tolerance_seconds ?? 0) > 0 ||
+                  (compareOpts.temporal_overrides?.length ?? 0) > 0
+                    ? 'border-rose-500/45 bg-rose-500/12 text-rose-300 font-medium'
+                    : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                时间规则
+                {((compareOpts.temporal_offset_minutes ?? 0) !== 0 ||
+                  (compareOpts.temporal_tolerance_seconds ?? 0) > 0 ||
+                  (compareOpts.temporal_overrides?.length ?? 0) > 0) && (
+                  <span className="font-mono-code text-[10px]">
+                    ({[
+                      (compareOpts.temporal_offset_minutes ?? 0) !== 0 &&
+                        `${compareOpts.temporal_offset_minutes! > 0 ? '+' : ''}${
+                          compareOpts.temporal_offset_minutes! % 60 === 0
+                            ? `${compareOpts.temporal_offset_minutes! / 60}h`
+                            : `${compareOpts.temporal_offset_minutes}m`
+                        }`,
+                      (compareOpts.temporal_tolerance_seconds ?? 0) > 0 &&
+                        `±${compareOpts.temporal_tolerance_seconds}s`,
+                      (compareOpts.temporal_overrides?.length ?? 0) > 0 &&
+                        `列覆写×${compareOpts.temporal_overrides!.length}`,
+                    ]
+                      .filter(Boolean)
+                      .join('/')})
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setConfigFocusTable(undefined);
                   setConfigInitialTab('tables');
                   setConfigOpen(true);
                 }}
@@ -1831,6 +1894,7 @@ export function CompareWorkspace({ tab }: Props) {
               compareOpts={compareOpts}
               onIgnoreColumn={handleQuickIgnoreColumn}
               onPatchCompareOptions={handlePatchCompareOptions}
+              onUpsertTemporalOverride={handleUpsertTemporalOverride}
               onJumpToTransform={handleJumpToTransform}
               onRerunCompare={() => void handleRunDataCompare()}
               pendingRerunHint={pendingRerunHint}

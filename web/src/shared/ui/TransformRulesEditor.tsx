@@ -15,13 +15,14 @@ interface TransformRulesEditorProps {
   columnsByTable?: Record<string, string[]>;
 }
 
-const OP_OPTIONS: Array<{ value: ColumnTransformRule['op']; label: string; needFrom: boolean; needTo: boolean }> = [
-  { value: 'replace', label: '子串替换', needFrom: true, needTo: true },
-  { value: 'regex_replace', label: '正则替换', needFrom: true, needTo: true },
+const OP_OPTIONS: Array<{ value: ColumnTransformRule['op']; label: string; needFrom: boolean; needTo: boolean; toPlaceholder?: string }> = [
+  { value: 'replace', label: '子串替换', needFrom: true, needTo: true, toPlaceholder: '替换为/内容' },
+  { value: 'regex_replace', label: '正则替换', needFrom: true, needTo: true, toPlaceholder: '替换为/内容' },
   { value: 'trim', label: '去首尾空白', needFrom: false, needTo: false },
   { value: 'empty_to_null', label: '空串转 NULL', needFrom: false, needTo: false },
-  { value: 'prefix', label: '加前缀', needFrom: false, needTo: true },
-  { value: 'suffix', label: '加后缀', needFrom: false, needTo: true },
+  { value: 'prefix', label: '加前缀', needFrom: false, needTo: true, toPlaceholder: '前缀文本' },
+  { value: 'suffix', label: '加后缀', needFrom: false, needTo: true, toPlaceholder: '后缀文本' },
+  { value: 'time_shift', label: '时间偏移 (如 -8h/+30m)', needFrom: false, needTo: true, toPlaceholder: '如 -8h / +8h / -480m' },
 ];
 
 /**
@@ -192,7 +193,7 @@ export function TransformRulesEditor({
                   onChange={(e) =>
                     onChange(rules.map((it, i) => (i === idx ? { ...it, to: e.target.value } : it)))
                   }
-                  placeholder={meta.needTo ? '替换为/内容' : '无需'}
+                  placeholder={meta.needTo ? (meta.toPlaceholder || '替换为/内容') : '无需'}
                   className={`${hideTableField ? 'col-span-3' : 'col-span-3'} px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-40`}
                 />
                 <button

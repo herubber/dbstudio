@@ -377,7 +377,7 @@ export function SourceEndpointPanel({
                   )}
                   {state.kind === 'dbbak' && state.bakInspect && (
                     <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
-                      ({state.bakInspect.source_dialect} · {state.bakInspect.tables.length}表 · {state.bakInspect.total_rows}行)
+                      ({state.bakInspect.source_dialect} · {state.bakInspect.compression || 'gzip'} · {state.bakInspect.tables.length}表 · {state.bakInspect.total_rows}行)
                     </span>
                   )}
                 </>

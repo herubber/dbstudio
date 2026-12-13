@@ -1054,6 +1054,7 @@ func (s *Service) streamBatchLookupAgainstDB(
 	if len(plan.dstPKCols) > 1 {
 		batchSize = batchLookupSizeCompositePK
 	}
+	colOpts := resolveColumnCompareOptions(opts, plan.tableName, plan.dstCommonCols)
 
 	var seenKeys map[string]struct{}
 	seenOverflow := false
@@ -1102,7 +1103,7 @@ func (s *Service) streamBatchLookupAgainstDB(
 			}
 			var changed []int
 			for _, ci := range plan.nonPKIdx {
-				if !valuesEqualWithOptions(sRow[ci], dRow[ci], opts) {
+				if !valuesEqualWithOptions(sRow[ci], dRow[ci], colOpts[ci]) {
 					changed = append(changed, ci)
 				}
 			}
@@ -1175,6 +1176,7 @@ func (s *Service) streamCompareAgainstDBBak(
 	if plan.dstBakEntry == nil {
 		return core.NewError(core.CodeNotFound, "目标备份包缺少表条目: "+plan.tableName, nil)
 	}
+	colOpts := resolveColumnCompareOptions(opts, plan.tableName, plan.dstCommonCols)
 	dstByKey := make(map[string][]core.Value, 256)
 	dstOrder := make([]string, 0, 256)
 	if err := streamFilteredDBBakRows(
@@ -1205,7 +1207,7 @@ func (s *Service) streamCompareAgainstDBBak(
 		matchedKeys[kStr] = struct{}{}
 		var changed []int
 		for _, ci := range plan.nonPKIdx {
-			if !valuesEqualWithOptions(sRow[ci], dRow[ci], opts) {
+			if !valuesEqualWithOptions(sRow[ci], dRow[ci], colOpts[ci]) {
 				changed = append(changed, ci)
 			}
 		}

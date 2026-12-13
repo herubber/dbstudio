@@ -27,6 +27,7 @@ import type {
   DataTableDiff,
   DataTablePatch,
   TableRowOverride,
+  TemporalColumnRule,
 } from '@/shared/api/types';
 import { formatCellText } from '@/features/result-grid/cellFormat';
 import { CellDiffEditorModal, type CellEditContext } from './CellDiffEditorModal';
@@ -114,6 +115,7 @@ interface Props {
   compareOpts: CompareOptions;
   onIgnoreColumn: (tableName: string, colName: string) => void;
   onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string) => void;
+  onUpsertTemporalOverride: (rule: TemporalColumnRule, hint: string) => void;
   onJumpToTransform: (tableName: string, colName: string, suggestedOp: ColumnTransformRule['op']) => void;
   onRerunCompare?: () => void;
   pendingRerunHint?: string | null;
@@ -157,6 +159,7 @@ export function DataDiffReviewGrid({
   compareOpts,
   onIgnoreColumn,
   onPatchCompareOptions,
+  onUpsertTemporalOverride,
   onJumpToTransform,
   onRerunCompare,
   pendingRerunHint,
@@ -817,6 +820,7 @@ export function DataDiffReviewGrid({
                 compareOpts={compareOpts}
                 onIgnoreColumn={onIgnoreColumn}
                 onPatchCompareOptions={onPatchCompareOptions}
+                onUpsertTemporalOverride={onUpsertTemporalOverride}
                 onJumpToTransform={onJumpToTransform}
                 onRerunCompare={onRerunCompare}
                 pendingRerunHint={pendingRerunHint}

@@ -1014,8 +1014,9 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await xferDialog.getByRole('button', { name: '从项目 upload 目录查找' }).click();
     await xferDialog.getByPlaceholder(/搜索项目 upload/i).waitFor({ timeout: 5_000 });
     await xferDialog.getByRole('button', { name: /多表 \/ 多 Sheet 批量导入/ }).click();
-    // 验证切到「.dbbak 备份」可见可视化多选表选择器
+    // 验证切到「.dbbak 备份」可见压缩算法选择与可视化多选表选择器
     await xferDialog.getByRole('button', { name: '.dbbak 备份' }).click();
+    await xferDialog.getByLabel('选择 .dbbak 压缩档位').waitFor({ timeout: 5_000 });
     await xferDialog.getByText('仅备份勾选表').click();
     await xferDialog.getByText('e2e_products').first().waitFor({ timeout: 10_000 });
     // 切回「大表导出」启动带 WHERE 过滤的原生 Excel (.xlsx) 后台流式导出任务
@@ -1033,9 +1034,10 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '关闭任务中心' }).click();
     console.log('  [8/11] 数据搬运全联动下拉 + 部分导出 WHERE + 项目 upload 查找 + 可视化选表 + XLSX 产物验证通过');
 
-    // 9. Phase 6+：打开顶栏「双向比对」工作室，验证结构比对 + 三源统一数据比对与裁决 + 高级策略弹窗 + 统一保存方案弹窗（无 window.prompt）
+    // 9. Phase 6+：打开顶栏「双向比对」工作室，验证改名「双向比对 · 工作室」+ 灵活时间规则 + 策略多选批量 + 保存弹窗
     currentStep = 'compare-studio';
     await page.locator('header').getByRole('button', { name: '双向比对' }).click();
+    await page.getByText(/双向比对 ·/).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '开始结构比对' }).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '开始结构比对' }).click();
     await page.getByText('目标库同步 DDL 预览').waitFor({ timeout: 10_000 });
@@ -1044,10 +1046,11 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
     await page.getByText('忽略尾空格').waitFor({ timeout: 5_000 });
     await page.getByLabel('跨库时间时区比对策略').waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: /时间规则/ }).waitFor({ timeout: 5_000 });
     // 验证三源切换按钮（库 / 文件 / 备份）可见
     await page.getByRole('button', { name: '文件', exact: true }).waitFor({ timeout: 5_000 });
     await page.getByRole('button', { name: '备份', exact: true }).first().waitFor({ timeout: 5_000 });
-    // 验证高级策略弹窗：批量元数据就绪、导出/导入规则按钮、WHERE 预检、全选批量操作条与防呆多选控件
+    // 验证高级策略弹窗：批量元数据就绪、导出/导入规则按钮、WHERE 预检、全选批量操作条与比对语义/时间规则页签
     await page.getByRole('button', { name: /高级策略/ }).click();
     const syncCfgDialog = page.getByRole('dialog');
     await syncCfgDialog.getByText('生产增量迁移与并行割接策略配置').waitFor({ timeout: 5_000 });
@@ -1056,6 +1059,10 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await syncCfgDialog.getByText(/一键预检全部 WHERE/).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByLabel('全选当前筛选表').check();
     await syncCfgDialog.getByText(/批量操作/).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: /比对语义与时间规则/ }).click();
+    await syncCfgDialog.getByLabel('全局固定时间偏移分钟数').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByLabel('全局允许时间误差秒数').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '添加单表/单列规则' }).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
     // 验证保存迁移方案使用统一模态弹窗而非浏览器原生 prompt
     await page.getByRole('button', { name: '保存', exact: true }).click();

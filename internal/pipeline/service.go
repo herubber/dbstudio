@@ -108,6 +108,7 @@ type BackupRequest struct {
 	IncludeViews       bool     `json:"include_views,omitempty"`
 	IncludeRoutines    bool     `json:"include_routines,omitempty"`
 	ConsistentSnapshot bool     `json:"consistent_snapshot,omitempty"`
+	Compression        string   `json:"compression,omitempty" enum:"zstd,zstd_best,gzip,none,"` // 压缩档位：zstd（默认）/ zstd_best / gzip / none
 }
 
 // RestoreRequest .dbbak 异构/同构恢复请求
@@ -949,7 +950,8 @@ func (s *Service) RunBackupToArtifact(
 		}
 		defer releaseSnap()
 
-		bw, wErr := NewDBBakWriter(filePath, sess.Dialect, sess.ServerVersion, sess.Database, req.Schema, snapMode)
+		compMode := NormalizeBackupCompression(req.Compression)
+		bw, wErr := NewDBBakWriterWithCompression(filePath, sess.Dialect, sess.ServerVersion, sess.Database, req.Schema, snapMode, compMode)
 		if wErr != nil {
 			return wErr
 		}
@@ -1008,7 +1010,19 @@ func (s *Service) RunBackupToArtifact(
 		for _, obj := range extraObjects {
 			bw.AddObjectSource(obj)
 		}
-		return bw.Close()
+		if cErr := bw.Close(); cErr != nil {
+			return cErr
+		}
+		man := bw.Manifest()
+		if man.RawBytes > 0 {
+			savedPct := (1.0 - float64(man.CompressedBytes)/float64(man.RawBytes)) * 100.0
+			if savedPct < 0 {
+				savedPct = 0
+			}
+			rep.Log("备份压缩完成（%s）：原始 %s → 压缩后 %s（节省 %.1f%%）",
+				man.Compression, formatByteSize(man.RawBytes), formatByteSize(man.CompressedBytes), savedPct)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", "", err
@@ -1027,16 +1041,29 @@ func (s *Service) InspectBackup(uploadID string) (BackupInspectResult, error) {
 	if err != nil {
 		return BackupInspectResult{}, err
 	}
+	comp := m.Compression
+	if comp == "" {
+		// 兼容旧版 .dbbak（未写 compression 字段时为 gzip）
+		comp = "gzip"
+	}
+	var fileSize int64
+	if st, statErr := os.Stat(filePath); statErr == nil {
+		fileSize = st.Size()
+	}
 	out := BackupInspectResult{
-		FormatVersion: m.FormatVersion,
-		CreatedAt:     m.CreatedAt,
-		SourceDialect: m.SourceDialect,
-		SourceVersion: m.SourceVersion,
-		Database:      m.Database,
-		Schema:        m.Schema,
-		SnapshotMode:  m.SnapshotMode,
-		Tables:        make([]BackupTableSummary, 0, len(m.Tables)),
-		ObjectCount:   len(m.Objects),
+		FormatVersion:   m.FormatVersion,
+		CreatedAt:       m.CreatedAt,
+		SourceDialect:   m.SourceDialect,
+		SourceVersion:   m.SourceVersion,
+		Database:        m.Database,
+		Schema:          m.Schema,
+		SnapshotMode:    m.SnapshotMode,
+		Compression:     comp,
+		RawBytes:        m.RawBytes,
+		CompressedBytes: m.CompressedBytes,
+		FileSizeBytes:   fileSize,
+		Tables:          make([]BackupTableSummary, 0, len(m.Tables)),
+		ObjectCount:     len(m.Objects),
 	}
 	for _, t := range m.Tables {
 		out.TotalRows += t.RowCount

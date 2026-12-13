@@ -1588,12 +1588,19 @@ export interface components {
             upload_id: string;
         };
         BackupInspectResult: {
+            /** Format: int64 */
+            compressed_bytes?: number;
+            compression?: string;
             created_at: string;
             database?: string;
+            /** Format: int64 */
+            file_size_bytes?: number;
             /** Format: int64 */
             format_version: number;
             /** Format: int64 */
             object_count: number;
+            /** Format: int64 */
+            raw_bytes?: number;
             schema?: string;
             snapshot_mode?: string;
             source_dialect: string;
@@ -1603,6 +1610,8 @@ export interface components {
             total_rows: number;
         };
         BackupRequest: {
+            /** @enum {string} */
+            compression?: "zstd" | "zstd_best" | "gzip" | "none" | "";
             conn_id: string;
             consistent_snapshot?: boolean;
             database?: string;
@@ -1786,6 +1795,10 @@ export interface components {
             };
             sample_source?: unknown;
             sample_target?: unknown;
+            /** Format: int64 */
+            suggested_offset_minutes?: number;
+            /** Format: int64 */
+            suggested_tolerance_seconds?: number;
             top_reason: string;
         };
         ColumnMapping: {
@@ -1813,13 +1826,13 @@ export interface components {
             /** @description 匹配子串或正则表达式（replace / regex_replace 使用） */
             from?: string;
             /**
-             * @description 变换动作
+             * @description 变换动作（time_shift 用于对时间列施加固定平移，如 -8h / +8h / -480m）
              * @enum {string}
              */
-            op: "replace" | "regex_replace" | "trim" | "empty_to_null" | "prefix" | "suffix";
+            op: "replace" | "regex_replace" | "trim" | "empty_to_null" | "prefix" | "suffix" | "time_shift";
             /** @description 目标表名；留空或 * 表示匹配全部表 */
             table?: string;
-            /** @description 替换文本或前缀/后缀内容 */
+            /** @description 替换文本、前后缀内容或 time_shift 偏移量（如 -8h / +30m / -480） */
             to?: string;
         };
         CompareColumnMeta: {
@@ -1838,9 +1851,14 @@ export interface components {
             apply_transforms_before_compare?: boolean;
             naive_timezone?: string;
             normalize_line_endings?: boolean;
+            /** Format: int64 */
+            temporal_offset_minutes?: number;
+            temporal_overrides?: components["schemas"]["TemporalColumnRule"][] | null;
             /** @enum {string} */
             temporal_precision?: "microsecond" | "millisecond" | "second" | "exact" | "";
             temporal_semantic_equal?: boolean;
+            /** Format: int64 */
+            temporal_tolerance_seconds?: number;
             /** @enum {string} */
             temporal_tz_mode?: "utc_instant" | "assume_tz" | "wall_clock" | "";
             treat_empty_as_null?: boolean;
@@ -3159,6 +3177,19 @@ export interface components {
         };
         TasksListResponseBody: {
             tasks: components["schemas"]["ScheduledTask"][];
+        };
+        TemporalColumnRule: {
+            column: string;
+            naive_timezone?: string;
+            /** Format: int64 */
+            offset_minutes?: number;
+            /** @enum {string} */
+            precision?: "microsecond" | "millisecond" | "second" | "exact" | "";
+            table?: string;
+            /** Format: int64 */
+            tolerance_seconds?: number;
+            /** @enum {string} */
+            tz_mode?: "utc_instant" | "assume_tz" | "wall_clock" | "";
         };
         TerminateSessionHTTPRequestBody: {
             conn_id: string;
