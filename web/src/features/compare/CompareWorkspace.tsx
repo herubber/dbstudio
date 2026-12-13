@@ -20,12 +20,14 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Table2,
   Terminal,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
+import { resolveBasePath } from '@/shared/api/basePath';
 import { useCatalogBrowse } from '@/shared/api/useCatalogBrowse';
 import {
   extractApiError,
@@ -57,7 +59,15 @@ import {
   SourceEndpointPanel,
   type EndpointUIState,
 } from './SourceEndpointPanel';
-import { DataDiffReviewGrid, type DataRowFilter } from './DataDiffReviewGrid';
+import {
+  DataDiffReviewGrid,
+  type DataRowFilter,
+  type RowEditState,
+} from './DataDiffReviewGrid';
+import {
+  exportCompareSnapshotFile,
+  parseCompareSnapshotFile,
+} from './compareSnapshot';
 
 interface Props {
   tab: WorkbenchTab;
@@ -92,6 +102,15 @@ export function CompareWorkspace({ tab }: Props) {
   const bumpCatalogRefresh = useWorkbenchStore((s) => s.bumpCatalogRefresh);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const profileFileInputRef = useRef<HTMLInputElement | null>(null);
+  const snapshotFileInputRef = useRef<HTMLInputElement | null>(null);
+  const reviewStateGetterRef = useRef<
+    (() => { rowChecked: Record<string, boolean>; rowEdits: Record<string, RowEditState> }) | null
+  >(null);
+  const configOpenSnapshotRef = useRef<{
+    optionsJson: string;
+    tableRulesByKey: Record<string, string>;
+    transformsByTable: Record<string, string>;
+  } | null>(null);
 
   const [mode, setMode] = useState<CompareMode>(tab.compareMode ?? 'schema');
   const [srcEp, setSrcEp] = useState<EndpointUIState>(() =>
@@ -115,6 +134,7 @@ export function CompareWorkspace({ tab }: Props) {
   const [configFocusTable, setConfigFocusTable] = useState<string | undefined>(undefined);
   const [configInitialTab, setConfigInitialTab] = useState<'tables' | 'semantics' | 'transforms' | 'cutover'>('tables');
   const [pendingRerunHint, setPendingRerunHint] = useState<string | null>(null);
+  const [affectedTablesForRerun, setAffectedTablesForRerun] = useState<string[]>([]);
   const [inspectRefreshNonce, setInspectRefreshNonce] = useState(0);
 
   // 跨环境方案安全导入弹窗
@@ -156,8 +176,26 @@ export function CompareWorkspace({ tab }: Props) {
   // 数据比对选项与结果
   const [maxDiffRows, setMaxDiffRows] = useState(500);
   const [dataBusy, setDataBusy] = useState(false);
+  const [activeCompareJobId, setActiveCompareJobId] = useState<string | null>(null);
+  const [rerunningTables, setRerunningTables] = useState<Record<string, boolean>>({});
   const [dataSyncBusy, setDataSyncBusy] = useState(false);
   const [dataReport, setDataReport] = useState<DataCompareReport | null>(null);
+  const [reportSessionKey, setReportSessionKey] = useState(0);
+  const [partialRefresh, setPartialRefresh] = useState<{ nonce: number; tables: string[] }>({
+    nonce: 0,
+    tables: [],
+  });
+  const [restoredReview, setRestoredReview] = useState<{
+    nonce: number;
+    rowChecked?: Record<string, boolean>;
+    rowEdits?: Record<string, RowEditState>;
+  }>({ nonce: 0 });
+  const [snapshotMeta, setSnapshotMeta] = useState<{
+    capturedAt: string;
+    sourceLabel: string;
+    targetLabel: string;
+    filename?: string;
+  } | null>(null);
   const [selectedDataTables, setSelectedDataTables] = useState<Record<string, boolean>>({});
   const [activeDataTable, setActiveDataTable] = useState<string | null>(null);
   const [rowFilter, setRowFilter] = useState<DataRowFilter>('all');
@@ -165,6 +203,10 @@ export function CompareWorkspace({ tab }: Props) {
   const [syncUpdate, setSyncUpdate] = useState(true);
   const [syncDelete, setSyncDelete] = useState(false);
   const [lastRowApplyResult, setLastRowApplyResult] = useState<DataRowPatchApplyResult | null>(null);
+
+  const activeCompareJob = useJobStore((s) =>
+    activeCompareJobId ? s.jobs.find((j) => j.id === activeCompareJobId) ?? null : null,
+  );
 
   const connsQuery = useQuery({
     queryKey: ['connections'],
@@ -683,52 +725,178 @@ export function CompareWorkspace({ tab }: Props) {
     toast.success(clear ? '已重置该方案的高水位线' : `已更新高水位线为 ${formatLocalTimestamp(ms)}`);
   };
 
-  // ---- P0 差异列归因一键消噪动作 ----
-  const handleQuickIgnoreColumn = (tableName: string, colName: string) => {
-    const low = tableName.toLowerCase();
-    setTableRules((prev) => {
-      const existing = prev.find((r) => r.table.toLowerCase() === low);
-      if (existing) {
-        const curCols = existing.ignore_columns ?? [];
-        if (curCols.some((c) => c.toLowerCase() === colName.toLowerCase())) {
-          return prev;
+  // ---- 高级策略抽屉开关：关闭时自动对比修改了哪些表的规则，支持秒级局部重跑 ----
+  const handleConfigOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      const tableRulesByKey: Record<string, string> = {};
+      for (const r of tableRules) {
+        tableRulesByKey[r.table.toLowerCase()] = JSON.stringify(r);
+      }
+      const transformsByTable: Record<string, string> = {};
+      for (const tx of transforms) {
+        const k = (tx.table || '*').toLowerCase();
+        transformsByTable[k] = (transformsByTable[k] || '') + '|' + JSON.stringify(tx);
+      }
+      configOpenSnapshotRef.current = {
+        optionsJson: JSON.stringify(compareOpts),
+        tableRulesByKey,
+        transformsByTable,
+      };
+      setConfigOpen(true);
+      return;
+    }
+
+    setConfigOpen(false);
+    const snap = configOpenSnapshotRef.current;
+    configOpenSnapshotRef.current = null;
+    if (!snap || !dataReport) return;
+
+    const changedTables = new Set<string>();
+    let globalChanged = snap.optionsJson !== JSON.stringify(compareOpts);
+
+    // 若仅改动了 temporal_overrides 中针对具体表的规则，视为局部表改动而非全局改动
+    if (globalChanged) {
+      const prevOpts = JSON.parse(snap.optionsJson) as CompareOptions;
+      const { temporal_overrides: prevOv, ...prevRest } = prevOpts;
+      const { temporal_overrides: curOv, ...curRest } = compareOpts;
+      if (JSON.stringify(prevRest) === JSON.stringify(curRest)) {
+        globalChanged = false;
+        const prevOvMap = new Map<string, string>();
+        for (const r of prevOv ?? []) {
+          prevOvMap.set(`${(r.table || '*').toLowerCase()}::${r.column.toLowerCase()}`, JSON.stringify(r));
         }
-        return prev.map((r) =>
+        const curOvMap = new Map<string, string>();
+        for (const r of curOv ?? []) {
+          curOvMap.set(`${(r.table || '*').toLowerCase()}::${r.column.toLowerCase()}`, JSON.stringify(r));
+        }
+        const allOvKeys = new Set([...prevOvMap.keys(), ...curOvMap.keys()]);
+        for (const k of allOvKeys) {
+          if (prevOvMap.get(k) !== curOvMap.get(k)) {
+            const tbl = k.split('::')[0] || '*';
+            if (tbl === '*' || tbl === '') globalChanged = true;
+            else changedTables.add(tbl);
+          }
+        }
+      }
+    }
+
+    const curRuleMap: Record<string, string> = {};
+    for (const r of tableRules) {
+      curRuleMap[r.table.toLowerCase()] = JSON.stringify(r);
+    }
+    for (const k of new Set([...Object.keys(snap.tableRulesByKey), ...Object.keys(curRuleMap)])) {
+      if (snap.tableRulesByKey[k] !== curRuleMap[k]) {
+        changedTables.add(k);
+      }
+    }
+
+    const curTxMap: Record<string, string> = {};
+    for (const tx of transforms) {
+      const k = (tx.table || '*').toLowerCase();
+      curTxMap[k] = (curTxMap[k] || '') + '|' + JSON.stringify(tx);
+    }
+    for (const k of new Set([...Object.keys(snap.transformsByTable), ...Object.keys(curTxMap)])) {
+      if (snap.transformsByTable[k] !== curTxMap[k]) {
+        if (k === '*' || k === '') globalChanged = true;
+        else changedTables.add(k);
+      }
+    }
+
+    if (globalChanged) {
+      setAffectedTablesForRerun([]);
+      setPendingRerunHint('高级策略全局规则已更新');
+    } else if (changedTables.size > 0) {
+      // 还原报告中原有大小写表名
+      const reportNameMap = new Map(dataReport.tables.map((t) => [t.table.toLowerCase(), t.table]));
+      const names = Array.from(changedTables).map((low) => reportNameMap.get(low) ?? low);
+      setAffectedTablesForRerun(names);
+      setPendingRerunHint(`已修改 ${names.length} 张表策略 (${names.slice(0, 3).join(', ')}${names.length > 3 ? '...' : ''})`);
+    }
+  };
+
+  // ---- P0 差异列归因一键消噪与单元格规则试算保存动作（支持直接单表重跑，杜绝 React 闭包旧值） ----
+  const handleQuickIgnoreColumn = (tableName: string, colName: string, rerunTable?: string) => {
+    const low = tableName.toLowerCase();
+    const existing = tableRules.find((r) => r.table.toLowerCase() === low);
+    let nextRules = tableRules;
+    if (existing) {
+      const curCols = existing.ignore_columns ?? [];
+      if (!curCols.some((c) => c.toLowerCase() === colName.toLowerCase())) {
+        nextRules = tableRules.map((r) =>
           r.table.toLowerCase() === low ? { ...r, ignore_columns: [...curCols, colName] } : r,
         );
       }
-      return [...prev, { table: tableName, ignore_columns: [colName] }];
-    });
-    setPendingRerunHint(`已将 ${tableName}.${colName} 加入忽略列`);
+    } else {
+      nextRules = [...tableRules, { table: tableName, ignore_columns: [colName] }];
+    }
+    setTableRules(nextRules);
     toast.success(`已将列 ${colName} 加入表 ${tableName} 的忽略列表`);
+    if (rerunTable) {
+      void handleRerunTables([rerunTable], { tableRules: nextRules });
+    } else {
+      setAffectedTablesForRerun([tableName]);
+      setPendingRerunHint(`已将 ${tableName}.${colName} 加入忽略列`);
+    }
   };
 
-  const handlePatchCompareOptions = (patch: Partial<CompareOptions>, hint: string) => {
-    setCompareOpts((prev) => ({ ...prev, ...patch }));
-    setPendingRerunHint(hint);
+  const handlePatchCompareOptions = (patch: Partial<CompareOptions>, hint: string, rerunTable?: string) => {
+    const nextOpts: CompareOptions = { ...compareOpts, ...patch };
+    setCompareOpts(nextOpts);
     toast.success(hint);
+    if (rerunTable) {
+      void handleRerunTables([rerunTable], { options: nextOpts });
+    } else {
+      setAffectedTablesForRerun([]);
+      setPendingRerunHint(hint);
+    }
   };
 
-  const handleUpsertTemporalOverride = (rule: TemporalColumnRule, hint: string) => {
-    setCompareOpts((prev) => {
-      const cur = prev.temporal_overrides ?? [];
-      const tLow = (rule.table ?? '*').trim().toLowerCase();
-      const cLow = rule.column.trim().toLowerCase();
-      const idx = cur.findIndex(
-        (it) => (it.table ?? '*').trim().toLowerCase() === tLow && it.column.trim().toLowerCase() === cLow,
-      );
-      const next =
-        idx >= 0
-          ? cur.map((it, i) => (i === idx ? { ...it, ...rule } : it))
-          : [...cur, rule];
-      return {
-        ...prev,
-        temporal_semantic_equal: true,
-        temporal_overrides: next,
-      };
-    });
-    setPendingRerunHint(hint);
+  const handleUpsertTemporalOverride = (rule: TemporalColumnRule, hint: string, rerunTable?: string) => {
+    const cur = compareOpts.temporal_overrides ?? [];
+    const tLow = (rule.table ?? '*').trim().toLowerCase();
+    const cLow = rule.column.trim().toLowerCase();
+    const idx = cur.findIndex(
+      (it) => (it.table ?? '*').trim().toLowerCase() === tLow && it.column.trim().toLowerCase() === cLow,
+    );
+    const nextOverrides =
+      idx >= 0 ? cur.map((it, i) => (i === idx ? { ...it, ...rule } : it)) : [...cur, rule];
+    const nextOpts: CompareOptions = {
+      ...compareOpts,
+      temporal_semantic_equal: true,
+      temporal_overrides: nextOverrides,
+    };
+    setCompareOpts(nextOpts);
     toast.success(hint);
+    if (rerunTable) {
+      void handleRerunTables([rerunTable], { options: nextOpts });
+    } else {
+      if (tLow && tLow !== '*') setAffectedTablesForRerun([rule.table || rerunTable || ''].filter(Boolean));
+      else setAffectedTablesForRerun([]);
+      setPendingRerunHint(hint);
+    }
+  };
+
+  const handleAddTransformRule = (
+    rule: ColumnTransformRule,
+    enableBeforeCompare: boolean,
+    hint: string,
+    rerunTable?: string,
+  ) => {
+    const nextTransforms = [...transforms, rule];
+    setTransforms(nextTransforms);
+    let nextOpts = compareOpts;
+    if (enableBeforeCompare && !compareOpts.apply_transforms_before_compare) {
+      nextOpts = { ...compareOpts, apply_transforms_before_compare: true };
+      setCompareOpts(nextOpts);
+    }
+    toast.success(hint);
+    if (rerunTable) {
+      void handleRerunTables([rerunTable], { options: nextOpts, transforms: nextTransforms });
+    } else {
+      const tbl = (rule.table ?? '*').trim();
+      setAffectedTablesForRerun(tbl && tbl !== '*' ? [tbl] : []);
+      setPendingRerunHint(hint);
+    }
   };
 
   const handleJumpToTransform = (
@@ -756,7 +924,7 @@ export function CompareWorkspace({ tab }: Props) {
     });
     setConfigFocusTable(tableName);
     setConfigInitialTab('transforms');
-    setConfigOpen(true);
+    handleConfigOpenChange(true);
     toast.info(`已预填 ${tableName}.${colName} 的列变换草稿，请补充参数后重跑比对`);
   };
 
@@ -924,13 +1092,104 @@ export function CompareWorkspace({ tab }: Props) {
     return true;
   };
 
+  const applyCompletedFullReport = (data: DataCompareReport) => {
+    setDataReport(data);
+    setReportSessionKey((k) => k + 1);
+    setSnapshotMeta(null);
+    setAffectedTablesForRerun([]);
+    setPendingRerunHint(null);
+    const initSel: Record<string, boolean> = {};
+    for (const tb of data.tables) {
+      if (!tb.skipped_reason && (tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0)) {
+        initSel[tb.table] = true;
+      }
+    }
+    setSelectedDataTables(initSel);
+    const firstActive =
+      data.tables.find((t) => !t.skipped_reason && t.diffs.length > 0) ?? data.tables[0] ?? null;
+    setActiveDataTable(firstActive?.table ?? null);
+    toast.success(
+      `数据比对完成（耗时 ${data.duration_ms}ms）：+${data.total_insert} 新增 · ~${data.total_update} 变更 · ${data.total_delete} 目标独有`,
+    );
+  };
+
+  // 监听后台异步数据比对任务进度与结束产物拉取（WS 实时推送 + 1.5s 兜底校验）
+  useEffect(() => {
+    if (!activeCompareJobId) return;
+    let cancelled = false;
+    const jobId = activeCompareJobId;
+
+    const finalizeJob = async (status: string, errMsg?: string) => {
+      if (cancelled) return;
+      if (status === 'completed') {
+        try {
+          const resp = await fetch(`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(jobId)}/artifact`);
+          if (!resp.ok) throw new Error(`拉取比对结果产物失败 (HTTP ${resp.status})`);
+          const report = (await resp.json()) as DataCompareReport;
+          if (!cancelled) {
+            applyCompletedFullReport(report);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            toast.error('加载数据比对结果失败', extractApiError(err));
+          }
+        } finally {
+          if (!cancelled) {
+            setActiveCompareJobId(null);
+            setDataBusy(false);
+          }
+        }
+      } else if (status === 'cancelled') {
+        toast.info('已停止数据比对');
+        setActiveCompareJobId(null);
+        setDataBusy(false);
+      } else if (status === 'failed') {
+        toast.error('数据比对失败', errMsg || '后台任务执行失败');
+        setActiveCompareJobId(null);
+        setDataBusy(false);
+      }
+    };
+
+    if (
+      activeCompareJob &&
+      (activeCompareJob.status === 'completed' ||
+        activeCompareJob.status === 'cancelled' ||
+        activeCompareJob.status === 'failed')
+    ) {
+      void finalizeJob(activeCompareJob.status, activeCompareJob.error_message);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = window.setInterval(() => {
+      void apiClient
+        .GET('/api/v1/jobs/{job_id}', { params: { path: { job_id: jobId } } })
+        .then(({ data }) => {
+          if (cancelled || !data) return;
+          useJobStore.getState().upsertJob(data);
+          if (data.status === 'completed' || data.status === 'cancelled' || data.status === 'failed') {
+            window.clearInterval(timer);
+            void finalizeJob(data.status, data.error_message);
+          }
+        });
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCompareJobId, activeCompareJob?.status]);
+
   const handleRunDataCompare = async () => {
     if (!validateBeforeDataCompare()) return;
     setDataBusy(true);
     setLastRowApplyResult(null);
     setPendingRerunHint(null);
+    setAffectedTablesForRerun([]);
     try {
-      const { data, error } = await apiClient.POST('/api/v1/compare/data', {
+      const { data, error } = await apiClient.POST('/api/v1/compare/data/start', {
         body: {
           source: buildEndpointRef(srcEp),
           target: buildEndpointRef(dstEp),
@@ -943,25 +1202,245 @@ export function CompareWorkspace({ tab }: Props) {
         },
       });
       if (error || !data) {
-        toast.error('数据比对失败', extractApiError(error));
+        toast.error('启动数据比对失败', extractApiError(error));
+        setDataBusy(false);
         return;
       }
-      setDataReport(data);
-      const initSel: Record<string, boolean> = {};
+      useJobStore.getState().upsertJob(data);
+      setActiveCompareJobId(data.id);
+    } catch (e) {
+      toast.error('启动数据比对失败', extractApiError(e));
+      setDataBusy(false);
+    }
+  };
+
+  const handleCancelDataCompare = async () => {
+    if (!activeCompareJobId) return;
+    const { error } = await apiClient.POST('/api/v1/jobs/{job_id}/cancel', {
+      params: { path: { job_id: activeCompareJobId } },
+    });
+    if (error) {
+      toast.error('发送停止指令失败', extractApiError(error));
+      return;
+    }
+    toast.info('正在停止当前数据比对...');
+  };
+
+  // ---- 单表 / 受影响表 / 差异表秒级局部重跑（原地替换，绝不重扫其他大表、绝不清空其他表勾选进度） ----
+  const handleRerunTables = async (
+    tableNames: string[],
+    overrideState?: {
+      options?: CompareOptions;
+      tableRules?: TableSyncRule[];
+      transforms?: ColumnTransformRule[];
+    },
+  ) => {
+    const cleanNames = Array.from(new Set(tableNames.map((n) => n.trim()).filter(Boolean)));
+    if (cleanNames.length === 0) return;
+    if (!dataReport) {
+      await handleRunDataCompare();
+      return;
+    }
+    if (!validateBeforeDataCompare()) return;
+
+    setRerunningTables((prev) => {
+      const next = { ...prev };
+      for (const t of cleanNames) next[t.toLowerCase()] = true;
+      return next;
+    });
+    try {
+      const useOpts = overrideState?.options ?? compareOpts;
+      const useRules = overrideState?.tableRules ?? effectiveTableRules;
+      const useTransforms = overrideState?.transforms ?? transforms;
+
+      const { data, error } = await apiClient.POST('/api/v1/compare/data', {
+        body: {
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
+          tables: cleanNames,
+          max_diff_rows: maxDiffRows,
+          options: useOpts,
+          table_rules: useRules.length > 0 ? useRules : undefined,
+          transforms: useTransforms.length > 0 ? useTransforms : undefined,
+          profile_id: activeProfileId || undefined,
+        },
+      });
+      if (error || !data) {
+        toast.error('局部重跑失败', extractApiError(error));
+        return;
+      }
+
+      const freshMap = new Map(data.tables.map((tb) => [tb.table.toLowerCase(), tb]));
+      const mergedTables = dataReport.tables.map((oldTb) => freshMap.get(oldTb.table.toLowerCase()) ?? oldTb);
       for (const tb of data.tables) {
-        if (!tb.skipped_reason && (tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0)) {
-          initSel[tb.table] = true;
+        if (!dataReport.tables.some((old) => old.table.toLowerCase() === tb.table.toLowerCase())) {
+          mergedTables.push(tb);
         }
       }
-      setSelectedDataTables(initSel);
-      const firstActive =
-        data.tables.find((t) => !t.skipped_reason && t.diffs.length > 0) ?? data.tables[0] ?? null;
-      setActiveDataTable(firstActive?.table ?? null);
+      let totalIns = 0;
+      let totalUpd = 0;
+      let totalDel = 0;
+      for (const tb of mergedTables) {
+        totalIns += tb.insert_count;
+        totalUpd += tb.update_count;
+        totalDel += tb.delete_count;
+      }
+      setDataReport({
+        ...dataReport,
+        tables: mergedTables,
+        total_insert: totalIns,
+        total_update: totalUpd,
+        total_delete: totalDel,
+        duration_ms: data.duration_ms,
+      });
+      setSelectedDataTables((prev) => {
+        const next = { ...prev };
+        for (const tb of data.tables) {
+          const hasDiff = !tb.skipped_reason && (tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0);
+          next[tb.table] = hasDiff;
+        }
+        return next;
+      });
+      setPartialRefresh((p) => ({ nonce: p.nonce + 1, tables: cleanNames }));
+      setPendingRerunHint(null);
+      setAffectedTablesForRerun([]);
       toast.success(
-        `数据比对完成（耗时 ${data.duration_ms}ms）：+${data.total_insert} 新增 · ~${data.total_update} 变更 · ${data.total_delete} 目标独有`,
+        `已局部刷新 ${cleanNames.length} 张表（${data.duration_ms}ms）：+${data.total_insert} 新增 · ~${data.total_update} 变更 · ${data.total_delete} 目标独有`,
       );
     } finally {
-      setDataBusy(false);
+      setRerunningTables((prev) => {
+        const next = { ...prev };
+        for (const t of cleanNames) delete next[t.toLowerCase()];
+        return next;
+      });
+    }
+  };
+
+  const handleRerunDiffTables = () => {
+    if (!dataReport) return;
+    const diffNames = dataReport.tables
+      .filter((t) => !t.skipped_reason && (t.insert_count > 0 || t.update_count > 0 || t.delete_count > 0))
+      .map((t) => t.table);
+    if (diffNames.length === 0) {
+      toast.info('当前所有表已无差异，无需重跑');
+      return;
+    }
+    void handleRerunTables(diffNames);
+  };
+
+  // ---- 比对结果快照导出 / 导入（.dbdiff.json.gz / .json，完整保存报告 + 规则 + 逐行审核进度） ----
+  const handleExportCompareSnapshot = async () => {
+    if (!dataReport) return;
+    try {
+      const reviewState = reviewStateGetterRef.current?.();
+      const srcLabel = srcEp.database || srcEp.filename || srcEp.kind || dataReport.source_dialect;
+      const dstLabel = dstEp.database || dstEp.filename || dstEp.kind || dataReport.target_dialect;
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      const res = await exportCompareSnapshotFile(
+        {
+          kind: 'dbstudio_data_compare_snapshot',
+          version: 1,
+          captured_at: new Date().toISOString(),
+          source_label: srcLabel,
+          target_label: dstLabel,
+          report: dataReport,
+          rules: {
+            options: compareOpts,
+            table_rules: effectiveTableRules,
+            transforms,
+            backup_before_sync: backupBeforeSync,
+            disable_fk_checks: disableFKChecks,
+            post_sql: postSQL,
+            include_insert: syncInsert,
+            include_update: syncUpdate,
+            include_delete: syncDelete,
+          },
+          review: {
+            selectedDataTables,
+            rowChecked: reviewState?.rowChecked ?? {},
+            rowEdits: reviewState?.rowEdits ?? {},
+            activeDataTable,
+          },
+        },
+        `dbdiff_${srcLabel}_to_${dstLabel}_${stamp}`,
+      );
+      const sizeKB = (res.sizeBytes / 1024).toFixed(1);
+      toast.success(`已导出比对快照：${res.filename}（${sizeKB} KB${res.compressed ? ' · gzip压缩' : ''}）`);
+    } catch (e) {
+      toast.error('导出比对快照失败', extractApiError(e));
+    }
+  };
+
+  const handleImportCompareSnapshot = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const snap = await parseCompareSnapshotFile(file);
+      setMode('data');
+      if (snap.rules) {
+        if (snap.rules.options) {
+          setCompareOpts({
+            temporal_semantic_equal: true,
+            temporal_precision: 'microsecond',
+            temporal_tz_mode: 'utc_instant',
+            naive_timezone: '+08:00',
+            ...snap.rules.options,
+          });
+        }
+        if (Array.isArray(snap.rules.table_rules)) setTableRules(snap.rules.table_rules);
+        if (Array.isArray(snap.rules.transforms)) setTransforms(snap.rules.transforms);
+        if (typeof snap.rules.backup_before_sync === 'boolean') setBackupBeforeSync(snap.rules.backup_before_sync);
+        if (typeof snap.rules.disable_fk_checks === 'boolean') setDisableFKChecks(snap.rules.disable_fk_checks);
+        if (typeof snap.rules.post_sql === 'string') setPostSQL(snap.rules.post_sql);
+        if (typeof snap.rules.include_insert === 'boolean') setSyncInsert(snap.rules.include_insert);
+        if (typeof snap.rules.include_update === 'boolean') setSyncUpdate(snap.rules.include_update);
+        if (typeof snap.rules.include_delete === 'boolean') setSyncDelete(snap.rules.include_delete);
+      }
+
+      setDataReport(snap.report);
+      setReportSessionKey((k) => k + 1);
+      setPendingRerunHint(null);
+      setAffectedTablesForRerun([]);
+      setSnapshotMeta({
+        capturedAt: snap.captured_at,
+        sourceLabel: snap.source_label || snap.report.source_dialect,
+        targetLabel: snap.target_label || snap.report.target_dialect,
+        filename: file.name,
+      });
+
+      if (snap.review?.selectedDataTables) {
+        setSelectedDataTables(snap.review.selectedDataTables);
+      } else {
+        const initSel: Record<string, boolean> = {};
+        for (const tb of snap.report.tables) {
+          if (!tb.skipped_reason && (tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0)) {
+            initSel[tb.table] = true;
+          }
+        }
+        setSelectedDataTables(initSel);
+      }
+      const firstActive =
+        snap.review?.activeDataTable ??
+        snap.report.tables.find((t) => !t.skipped_reason && t.diffs.length > 0)?.table ??
+        snap.report.tables[0]?.table ??
+        null;
+      setActiveDataTable(firstActive);
+
+      if (snap.review && (snap.review.rowChecked || snap.review.rowEdits)) {
+        // 等待 reportSessionKey 重置周期结束后再恢复精确勾选与改值
+        window.setTimeout(() => {
+          setRestoredReview((prev) => ({
+            nonce: prev.nonce + 1,
+            rowChecked: snap.review?.rowChecked,
+            rowEdits: snap.review?.rowEdits,
+          }));
+        }, 0);
+      }
+
+      toast.success(
+        `已秒开比对快照「${file.name}」（共 ${snap.report.tables.length} 表 · +${snap.report.total_insert} / ~${snap.report.total_update} / 保留 ${snap.report.total_delete}）`,
+      );
+    } catch (e) {
+      toast.error('导入比对快照失败', extractApiError(e));
     }
   };
 
@@ -1023,7 +1502,11 @@ export function CompareWorkspace({ tab }: Props) {
     }
     const ok = await confirmAction({
       title: del > 0 ? '高危精确行同步确认（含 DELETE 删除）' : '确认执行已勾选的精确变更行',
-      message: `即将向目标库精确落库 ${ins + upd + del} 条记录（涉及 ${patches.length} 张表）：\n• +${ins} 条 INSERT 新增 · ~${upd} 条 UPDATE 变更 · -${del} 条 DELETE 删除${
+      message: `${
+        snapshotMeta
+          ? `⚠ 提醒：当前基于历史比对快照（采集于 ${formatLocalTimestamp(Date.parse(snapshotMeta.capturedAt)) || snapshotMeta.capturedAt}），建议先点击单表刷新确认目标库未被他人修改。\n\n`
+          : ''
+      }即将向目标库精确落库 ${ins + upd + del} 条记录（涉及 ${patches.length} 张表）：\n• +${ins} 条 INSERT 新增 · ~${upd} 条 UPDATE 变更 · -${del} 条 DELETE 删除${
         backupBeforeSync ? '\n• 保险：执行前自动对涉及表做 .dbbak 备份' : ''
       }${postSQL.trim() ? '\n• 后置钩子：执行结束后运行自定义后置 SQL' : ''}\n• 执行后自动提供逆向回滚 Undo SQL`,
       confirmText: del > 0 ? '确认精确执行（含删除）' : '确认精确执行',
@@ -1056,8 +1539,8 @@ export function CompareWorkspace({ tab }: Props) {
           data.backup_artifact ? `（已自动备份 ${data.backup_artifact}）` : ''
         }`,
       );
-      // 自动重跑一次比对确认收敛状态
-      await handleRunDataCompare();
+      // 仅局部刷新本次落库涉及的这几张表（秒级验证收敛，不再全库重扫）
+      await handleRerunTables(patches.map((p) => p.table));
     } finally {
       setDataSyncBusy(false);
     }
@@ -1293,19 +1776,55 @@ export function CompareWorkspace({ tab }: Props) {
                   : `已选 ${pickedTables.length} 张表`}
               </button>
             )}
-            <button
-              type="button"
-              disabled={schemaBusy || dataBusy}
-              onClick={() => void (mode === 'schema' ? handleRunSchemaCompare() : handleRunDataCompare())}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer disabled:opacity-45"
-            >
-              {schemaBusy || dataBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <GitCompareArrows className="w-3.5 h-3.5" />
-              )}
-              开始{mode === 'schema' ? '结构' : '数据'}比对
-            </button>
+            {mode === 'data' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => snapshotFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+                  title="导入之前保存的比对结果快照 (.dbdiff.json.gz / .json)，0 秒秒开继续审阅与改值"
+                >
+                  <FolderUp className="w-3.5 h-3.5 text-sky-400" />
+                  导入快照
+                </button>
+                <input
+                  ref={snapshotFileInputRef}
+                  type="file"
+                  accept=".gz,.json,.dbdiff"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    void handleImportCompareSnapshot(f);
+                    e.target.value = '';
+                  }}
+                />
+              </>
+            )}
+            {dataBusy && activeCompareJobId ? (
+              <button
+                type="button"
+                onClick={() => void handleCancelDataCompare()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[var(--accent-danger)] hover:opacity-90 text-white font-medium cursor-pointer"
+                title="立即中止正在执行的数据库比对扫描"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                停止比对
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={schemaBusy || dataBusy}
+                onClick={() => void (mode === 'schema' ? handleRunSchemaCompare() : handleRunDataCompare())}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer disabled:opacity-45"
+              >
+                {schemaBusy || dataBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <GitCompareArrows className="w-3.5 h-3.5" />
+                )}
+                开始{mode === 'schema' ? '结构' : '数据'}比对
+              </button>
+            )}
           </div>
         </div>
 
@@ -1407,17 +1926,17 @@ export function CompareWorkspace({ tab }: Props) {
                 type="button"
                 onClick={handleExportProfileJSON}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="导出当前迁移方案为 JSON 文件"
+                title="导出完整迁移方案 JSON（含源/目标连接配置 + 全部策略规则；如只需跨环境纯规则模板可在「高级策略」内导出纯规则）"
               >
-                <FolderDown className="w-3 h-3" /> 导出
+                <FolderDown className="w-3 h-3" /> 导出方案
               </button>
               <button
                 type="button"
                 onClick={() => profileFileInputRef.current?.click()}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="从 JSON 文件导入迁移方案"
+                title="导入完整迁移方案 JSON 或纯规则模板 JSON（跨环境连接不存在时自动仅导入规则并保留当前连接）"
               >
-                <FolderUp className="w-3 h-3" /> 导入
+                <FolderUp className="w-3 h-3" /> 导入方案
               </button>
               <input
                 ref={profileFileInputRef}
@@ -1546,9 +2065,9 @@ export function CompareWorkspace({ tab }: Props) {
                 onClick={() => {
                   setConfigFocusTable(undefined);
                   setConfigInitialTab('semantics');
-                  setConfigOpen(true);
+                  handleConfigOpenChange(true);
                 }}
-                title="配置灵活时间比对规则：截断精度、固定偏移（如 -8h）、允许误差范围（±Ns）及单表/单列精细覆盖"
+                title="配置灵活时间比对规则：截断精度、固定偏移（如 -8h）、兼容 0 偏移混合行、允许误差范围（±Ns）及单表/单列精细覆盖"
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer ${
                   (compareOpts.temporal_offset_minutes ?? 0) !== 0 ||
                   (compareOpts.temporal_tolerance_seconds ?? 0) > 0 ||
@@ -1569,7 +2088,7 @@ export function CompareWorkspace({ tab }: Props) {
                           compareOpts.temporal_offset_minutes! % 60 === 0
                             ? `${compareOpts.temporal_offset_minutes! / 60}h`
                             : `${compareOpts.temporal_offset_minutes}m`
-                        }`,
+                        }${compareOpts.temporal_allow_zero_offset ? '·兼0h' : ''}`,
                       (compareOpts.temporal_tolerance_seconds ?? 0) > 0 &&
                         `±${compareOpts.temporal_tolerance_seconds}s`,
                       (compareOpts.temporal_overrides?.length ?? 0) > 0 &&
@@ -1586,7 +2105,7 @@ export function CompareWorkspace({ tab }: Props) {
                 onClick={() => {
                   setConfigFocusTable(undefined);
                   setConfigInitialTab('tables');
-                  setConfigOpen(true);
+                  handleConfigOpenChange(true);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border cursor-pointer ${
                   effectiveTableRules.length > 0 || transforms.length > 0 || postSQL.trim()
@@ -1857,19 +2376,124 @@ export function CompareWorkspace({ tab }: Props) {
             </div>
           )}
 
+          {/* 后台并发数据比对实时进度条（彻底消除黑盒干等，随时可停止） */}
+          {dataBusy && activeCompareJobId && (
+            <div className="shrink-0 px-3 py-2 bg-[var(--accent-primary)]/12 border-b border-[var(--accent-primary)]/35 space-y-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)] shrink-0" />
+                  <span className="font-medium text-[var(--text-primary)] truncate">
+                    {activeCompareJob?.current_stage || '正在初始化并发数据比对...'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0 font-mono-code text-[10px] text-[var(--text-secondary)]">
+                  {activeCompareJob && activeCompareJob.tables_total > 0 && (
+                    <span>
+                      表 {activeCompareJob.tables_done}/{activeCompareJob.tables_total}
+                    </span>
+                  )}
+                  {activeCompareJob && activeCompareJob.rows_done > 0 && (
+                    <span>
+                      已扫 {activeCompareJob.rows_done.toLocaleString()} 行
+                      {activeCompareJob.rows_per_sec > 0
+                        ? ` (${activeCompareJob.rows_per_sec.toLocaleString()} 行/秒)`
+                        : ''}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelDataCompare()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-danger)] hover:opacity-90 text-white font-sans cursor-pointer"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" /> 停止比对
+                  </button>
+                </div>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--accent-primary)] transition-all duration-300"
+                  style={{ width: `${Math.max(4, activeCompareJob?.progress_pct ?? 5)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 快照审阅模式横幅 */}
+          {snapshotMeta && dataReport && (
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-sky-500/12 border-b border-sky-500/35 text-[11px] text-sky-200">
+              <span>
+                📦 <strong>快照审阅模式</strong>
+                {snapshotMeta.filename ? ` · ${snapshotMeta.filename}` : ''} · 采集于{' '}
+                <span className="font-mono-code">
+                  {formatLocalTimestamp(Date.parse(snapshotMeta.capturedAt)) || snapshotMeta.capturedAt}
+                </span>{' '}
+                ({snapshotMeta.sourceLabel} → {snapshotMeta.targetLabel}) — 支持继续勾选/改值/试算规则，也可点击表旁 ↻ 刷新实时库数据
+              </span>
+              <button
+                type="button"
+                onClick={() => setSnapshotMeta(null)}
+                className="text-[10px] text-sky-300 hover:text-white cursor-pointer"
+              >
+                隐藏提示
+              </button>
+            </div>
+          )}
+
+          {/* 局部受影响表快速重跑横幅（修改某几张表策略关闭抽屉后出现） */}
+          {affectedTablesForRerun.length > 0 && dataReport && !dataBusy && (
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-emerald-500/12 border-b border-emerald-500/35 text-[11px] text-emerald-200">
+              <span>
+                ⚡ 检测到你刚修改了 <strong>{affectedTablesForRerun.length}</strong> 张表的策略（
+                <span className="font-mono-code">
+                  {affectedTablesForRerun.slice(0, 4).join(', ')}
+                  {affectedTablesForRerun.length > 4 ? '...' : ''}
+                </span>
+                ），无需重扫全库！
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleRerunTables(affectedTablesForRerun)}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" /> 仅重跑受影响表 ({affectedTablesForRerun.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAffectedTablesForRerun([])}
+                  className="text-[10px] text-emerald-300 hover:text-white cursor-pointer"
+                >
+                  忽略
+                </button>
+              </div>
+            </div>
+          )}
+
           {!dataReport ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6">
+            <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-3 p-6">
               <Database className="w-10 h-10 opacity-40" />
               <div className="text-sm font-medium text-[var(--text-secondary)]">
                 支持「异构数据库 / CSV·XLSX·JSON 文件 / .dbbak 备份包」统一可视化比对
               </div>
               <div className="text-xs max-w-lg text-center leading-relaxed">
-                先配置条件筛选并点击「开始数据比对」，即可在差异网格中逐行勾选 INSERT / UPDATE / DELETE、点击任意单元格进行字段级三向裁决或手工改值，最后所见即所得精准落库（并自动生成逆向回滚脚本）。
+                先配置条件筛选并点击「开始数据比对」（多表并发扫描 + 实时进度随时可停），或直接导入之前保存的比对快照秒开续审。
               </div>
+              <button
+                type="button"
+                onClick={() => snapshotFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-primary)] cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5 text-sky-400" />
+                导入历史比对快照 (.dbdiff.json.gz / .json)
+              </button>
             </div>
           ) : (
             <DataDiffReviewGrid
               report={dataReport}
+              reportSessionKey={reportSessionKey}
+              partialRefresh={partialRefresh}
+              restoredReview={restoredReview}
+              reviewStateGetterRef={reviewStateGetterRef}
               maxDiffRows={maxDiffRows}
               selectedDataTables={selectedDataTables}
               onSelectedDataTablesChange={setSelectedDataTables}
@@ -1886,19 +2510,25 @@ export function CompareWorkspace({ tab }: Props) {
               backupBeforeSync={backupBeforeSync}
               onBackupBeforeSyncChange={setBackupBeforeSync}
               busy={dataSyncBusy}
+              rerunningTables={rerunningTables}
               onConfigureTableRule={(tableName) => {
                 setConfigFocusTable(tableName);
                 setConfigInitialTab('tables');
-                setConfigOpen(true);
+                handleConfigOpenChange(true);
               }}
               compareOpts={compareOpts}
+              transforms={transforms}
               onIgnoreColumn={handleQuickIgnoreColumn}
               onPatchCompareOptions={handlePatchCompareOptions}
               onUpsertTemporalOverride={handleUpsertTemporalOverride}
+              onAddTransformRule={handleAddTransformRule}
               onJumpToTransform={handleJumpToTransform}
+              onRerunSingleTable={(tbl) => void handleRerunTables([tbl])}
+              onRerunDiffTables={handleRerunDiffTables}
               onRerunCompare={() => void handleRunDataCompare()}
               pendingRerunHint={pendingRerunHint}
               onExportDiffReview={(fmt) => void handleExportDiffReview(fmt)}
+              onExportSnapshot={() => void handleExportCompareSnapshot()}
               onPreviewCheckedRows={(patches) => void handlePreviewCheckedRows(patches)}
               onApplyCheckedRows={(patches) => void handleApplyCheckedRows(patches)}
               onPreviewStreamSQL={(ov) => void handlePreviewStreamSQL(ov)}
@@ -1911,7 +2541,7 @@ export function CompareWorkspace({ tab }: Props) {
       {/* 高级策略抽屉 */}
       <SyncConfigDrawer
         open={configOpen}
-        onOpenChange={setConfigOpen}
+        onOpenChange={handleConfigOpenChange}
         availableTables={availablePickerTables.map((t) => t.name)}
         focusTable={configFocusTable}
         initialTab={configInitialTab}

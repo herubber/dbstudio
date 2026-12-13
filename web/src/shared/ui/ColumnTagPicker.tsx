@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, KeyRound, Search, Sparkles, X } from 'lucide-react';
 import type { CompareColumnMeta } from '@/shared/api/types';
 import { closestColumnSuggestion } from '@/features/compare/dialectWhereUtils';
+import { FloatingPopover } from './FloatingPopover';
 
 export interface ColumnTagValidation {
   value: string;
@@ -46,17 +47,6 @@ export function ColumnTagPicker({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [open]);
 
   const hasMetadata = columns.length > 0;
 
@@ -366,9 +356,15 @@ export function ColumnTagPicker({
         </button>
       </div>
 
-      {/* 下拉多选面板 */}
-      {open && !disabled && (
-        <div className="absolute left-0 top-full mt-1 z-50 w-64 max-w-[320px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden text-[11px]">
+      {/* 下拉多选面板（通过 FloatingPopover 脱离表格 overflow 裁切） */}
+      <FloatingPopover
+        open={open && !disabled}
+        anchorRef={rootRef}
+        onClose={() => setOpen(false)}
+        width={272}
+        estimatedHeight={260}
+      >
+        <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden text-[11px]">
           <div className="px-2 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1">
               <Search className="w-2.5 h-2.5" />
@@ -508,7 +504,7 @@ export function ColumnTagPicker({
             </div>
           )}
         </div>
-      )}
+      </FloatingPopover>
     </div>
   );
 }

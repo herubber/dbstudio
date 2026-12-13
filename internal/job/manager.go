@@ -23,8 +23,9 @@ const (
 	KindCopy     Kind = "copy"
 	KindBackup   Kind = "backup"
 	KindRestore  Kind = "restore"
-	KindTransfer Kind = "transfer"
-	KindDataSync Kind = "data_sync"
+	KindTransfer    Kind = "transfer"
+	KindDataSync    Kind = "data_sync"
+	KindDataCompare Kind = "data_compare"
 )
 
 // Status 任务生命周期状态
@@ -79,7 +80,7 @@ type AuditSummary struct {
 // Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
 type Record struct {
 	ID           string        `json:"id"`
-	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync"`
+	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync,data_compare"`
 	Title        string        `json:"title"`
 	Status       Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
 	ProgressPct  int           `json:"progress_pct"`
@@ -100,11 +101,12 @@ type Record struct {
 	FinishedAtMs int64         `json:"finished_at_ms,omitempty"`
 }
 
-// Reporter 传递给业务执行函数的进度与日志上报句柄（内建 180ms 广播节流，防高频事件淹没 WS）
+// Reporter 传递给业务执行函数的进度与日志上报句柄（内建 180ms 广播节流且并发安全，防高频事件淹没 WS）
 type Reporter struct {
 	mgr       *Manager
 	jobID     string
 	startedAt time.Time
+	mu        sync.Mutex
 	lastEmit  time.Time
 }
 
@@ -148,10 +150,12 @@ func (r *Reporter) SetTables(done, total int) {
 
 func (r *Reporter) SetRows(done, total int64) {
 	now := time.Now()
+	r.mu.Lock()
 	force := now.Sub(r.lastEmit) >= 180*time.Millisecond
 	if force {
 		r.lastEmit = now
 	}
+	r.mu.Unlock()
 	elapsed := now.Sub(r.startedAt).Seconds()
 	var rps int64
 	if elapsed > 0.05 {

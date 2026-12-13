@@ -400,19 +400,39 @@ export function App() {
             </div>
           )}
 
-          {/* 激活页签工作区 或 欢迎引导页 */}
-          <div className="flex-1 min-h-0 overflow-hidden">
+          {/* 激活页签工作区 或 欢迎引导页（双向比对/设计表/ER图/DBA监控保活挂载，切页签状态零丢失） */}
+          <div className="flex-1 min-h-0 overflow-hidden relative">
+            {tabs
+              .filter(
+                (t) =>
+                  t.kind === 'compare' ||
+                  t.kind === 'table-designer' ||
+                  t.kind === 'er-diagram' ||
+                  t.kind === 'dba-monitor',
+              )
+              .map((t) => {
+                const isActive = t.id === activeTabId;
+                return (
+                  <div key={t.id} className={isActive ? 'h-full w-full' : 'hidden'}>
+                    {t.kind === 'compare' ? (
+                      <CompareWorkspace tab={t} />
+                    ) : t.kind === 'table-designer' ? (
+                      <TableDesignerWorkspace tab={t} />
+                    ) : t.kind === 'er-diagram' ? (
+                      <ERDiagramWorkspace tab={t} />
+                    ) : (
+                      <ServerMonitorWorkspace tab={t} />
+                    )}
+                  </div>
+                );
+              })}
+
             {activeTab ? (
-              activeTab.kind === 'text' ? (
+              activeTab.kind === 'compare' ||
+              activeTab.kind === 'table-designer' ||
+              activeTab.kind === 'er-diagram' ||
+              activeTab.kind === 'dba-monitor' ? null : activeTab.kind === 'text' ? (
                 <TextOutputWorkspace key={activeTab.id} tab={activeTab} />
-              ) : activeTab.kind === 'table-designer' ? (
-                <TableDesignerWorkspace key={activeTab.id} tab={activeTab} />
-              ) : activeTab.kind === 'er-diagram' ? (
-                <ERDiagramWorkspace key={activeTab.id} tab={activeTab} />
-              ) : activeTab.kind === 'compare' ? (
-                <CompareWorkspace key={activeTab.id} tab={activeTab} />
-              ) : activeTab.kind === 'dba-monitor' ? (
-                <ServerMonitorWorkspace key={activeTab.id} tab={activeTab} />
               ) : (
                 <QueryWorkspace key={activeTab.id} tab={activeTab} />
               )

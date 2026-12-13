@@ -770,6 +770,7 @@ export function SyncConfigDrawer({
       title="生产增量迁移与并行割接策略配置"
       description="按表精细控制同步模式、增量 WHERE（含方言引号辅助与 0 行预检）、忽略列/匹配键下拉防呆、列级值变换与割接保护"
       widthClass="max-w-7xl"
+      allowNonModal
     >
       <div className="space-y-3 text-xs">
         {/* 子导航 + 抽屉内快捷规则导入导出 */}
@@ -854,18 +855,18 @@ export function SyncConfigDrawer({
             <button
               type="button"
               onClick={handleExportRulesJSON}
-              title="仅导出表策略、比对选项、列变换与后置 SQL（不含连接 ID，方便跨环境复用）"
+              title="导出纯规则模板 JSON（仅含表策略、时间语义、列变换与后置 SQL，不含连接 ID，方便跨环境复用）"
               className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <FolderDown className="w-3 h-3 text-[var(--accent-primary)]" /> 导出规则
+              <FolderDown className="w-3 h-3 text-[var(--accent-primary)]" /> 导出纯规则
             </button>
             <button
               type="button"
               onClick={() => rulesFileInputRef.current?.click()}
-              title="导入纯规则模板 JSON 或完整方案 JSON（只导入规则，保留当前源/目标连接不变）"
+              title="导入纯规则模板 JSON 或完整方案 JSON（始终只导入规则，保留当前源/目标连接不变）"
               className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <FolderUp className="w-3 h-3 text-emerald-400" /> 导入规则
+              <FolderUp className="w-3 h-3 text-emerald-400" /> 导入纯规则
             </button>
             <input
               ref={rulesFileInputRef}
@@ -1238,7 +1239,7 @@ export function SyncConfigDrawer({
                 <div className="col-span-2">忽略列（下拉多选/防呆）</div>
                 <div className="col-span-2">匹配键（默认 PK）</div>
               </div>
-              <div className="max-h-[420px] overflow-y-auto divide-y divide-[var(--border-subtle)]/50">
+              <div className="min-h-[220px] max-h-[52vh] overflow-y-auto divide-y divide-[var(--border-subtle)]/50">
                 {filteredTableNames.length === 0 ? (
                   <div className="py-8 text-center text-[var(--text-muted)]">
                     {allTableNames.length === 0

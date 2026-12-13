@@ -733,6 +733,63 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
   ).json();
   assert(wmRes.last_sync_at_ms === wmFixed, `更新方案高水位线失败: ${JSON.stringify(wmRes)}`);
 
+  // 7d. 单元格实时规则试算 API + 混合 0 偏移判等 + 异步并发数据比对任务
+  const cellSepRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/test-cell-rule`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        table: 'files',
+        column: 'FilePath',
+        source_value: 'uploads\\20230317\\demo.pdf',
+        target_value: 'uploads/20230317/demo.pdf',
+        options: { apply_transforms_before_compare: true },
+        transforms: [{ table: 'files', column: 'FilePath', op: 'replace', from: '\\', to: '/' }],
+      }),
+    })
+  ).json();
+  assert(
+    cellSepRes.equal === true && cellSepRes.transform_applied === true,
+    `单元格列变换试算异常: ${JSON.stringify(cellSepRes)}`,
+  );
+
+  const cellTimeRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/test-cell-rule`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        table: 'Department',
+        column: 'UpdateTime',
+        source_value: '0001-01-01T00:00:00Z',
+        target_value: '0001-01-01 08:05:43+08:05:43',
+        options: { temporal_offset_minutes: -480, temporal_allow_zero_offset: true },
+      }),
+    })
+  ).json();
+  assert(cellTimeRes.equal === true, `时间混合 0 偏移试算异常: ${JSON.stringify(cellTimeRes)}`);
+
+  const asyncCmpJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { kind: 'database', conn_id: connRes.conn_id },
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        tables: ['departments'],
+      }),
+    })
+  ).json();
+  assert(asyncCmpJob.id && asyncCmpJob.kind === 'data_compare', `异步数据比对任务启动异常: ${JSON.stringify(asyncCmpJob)}`);
+  let doneCmpJob: any = null;
+  for (let i = 0; i < 40; i++) {
+    doneCmpJob = await (await fetch(`${baseUrl}/api/v1/jobs/${asyncCmpJob.id}`)).json();
+    if (doneCmpJob.status === 'completed' || doneCmpJob.status === 'failed') break;
+    await Bun.sleep(150);
+  }
+  assert(doneCmpJob?.status === 'completed', `异步数据比对未完成: ${JSON.stringify(doneCmpJob)}`);
+  const asyncReport = await (await fetch(`${baseUrl}/api/v1/jobs/${asyncCmpJob.id}/artifact`)).json();
+  assert(Array.isArray(asyncReport.tables) && asyncReport.tables.length === 1, `异步比对产物异常: ${JSON.stringify(asyncReport)}`);
+
   // 8. Phase 7：执行计划静态诊断 + DBA 监控/权限/变量 + Cron 校验 + 真单二进制 CLI `task-trigger` 触发定期备份
   const expRep = await (
     await fetch(`${baseUrl}/api/v1/dba/explain`, {
@@ -1050,26 +1107,34 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     // 验证三源切换按钮（库 / 文件 / 备份）可见
     await page.getByRole('button', { name: '文件', exact: true }).waitFor({ timeout: 5_000 });
     await page.getByRole('button', { name: '备份', exact: true }).first().waitFor({ timeout: 5_000 });
-    // 验证高级策略弹窗：批量元数据就绪、导出/导入规则按钮、WHERE 预检、全选批量操作条与比对语义/时间规则页签
+    // 验证高级策略弹窗：可切非模态、批量元数据就绪、导出/导入纯规则、WHERE 预检、全选批量操作条与比对语义/时间规则页签
     await page.getByRole('button', { name: /高级策略/ }).click();
     const syncCfgDialog = page.getByRole('dialog');
     await syncCfgDialog.getByText('生产增量迁移与并行割接策略配置').waitFor({ timeout: 5_000 });
-    await syncCfgDialog.getByRole('button', { name: '导出规则' }).waitFor({ timeout: 5_000 });
-    await syncCfgDialog.getByRole('button', { name: '导入规则' }).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '非模态' }).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '导出纯规则' }).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '导入纯规则' }).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByText(/一键预检全部 WHERE/).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByLabel('全选当前筛选表').check();
     await syncCfgDialog.getByText(/批量操作/).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: /比对语义与时间规则/ }).click();
     await syncCfgDialog.getByLabel('全局固定时间偏移分钟数').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByText('同时兼容 0 偏移（混合正常行与历史偏移行）').waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByLabel('全局允许时间误差秒数').waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '添加单表/单列规则' }).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
+    // 验证页签保活：从双向比对工作室切到「新建查询」页签再切回，仍保持在「数据比对与裁决」模式（状态零丢失）
+    await page.locator('header').getByRole('button', { name: '新建查询' }).click();
+    await page.locator('.cm-content').waitFor({ timeout: 10_000 });
+    await page.getByText(/双向比对 ·/).first().click();
+    await page.getByRole('button', { name: '导入快照' }).waitFor({ timeout: 5_000 });
+    await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
     // 验证保存迁移方案使用统一模态弹窗而非浏览器原生 prompt
     await page.getByRole('button', { name: '保存', exact: true }).click();
     const saveProfDialog = page.getByRole('dialog');
     await saveProfDialog.getByText('保存增量迁移方案').waitFor({ timeout: 5_000 });
     await saveProfDialog.getByRole('button', { name: '取消' }).click();
-    console.log('  [9/11] 双向比对工作室 + 异构消噪选项 + 策略多选批量/WHERE预检/规则导入导出验证通过');
+    console.log('  [9/11] 双向比对工作室 + 页签保活 + 弹窗非模态/时间兼容0偏移/快照导入导出验证通过');
 
     // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
     currentStep = 'dba-monitor-and-explain';

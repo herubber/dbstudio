@@ -277,6 +277,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/data/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 第 1 步（异步可取消版）：提交后台并发数据比对任务至 Job Center，实时推流进度并产出完整差异报告 JSON */
+        post: operations["compare-data-start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/inspect-tables": {
         parameters: {
             query?: never;
@@ -374,6 +391,23 @@ export interface paths {
         put?: never;
         /** 第 2 步：应用用户审核勾选的结构同步 DDL 至目标库 */
         post: operations["compare-schema-apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/test-cell-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 单元格级比对与列变换规则实时试算（纯内存复用正式比对引擎，零数据库 IO） */
+        post: operations["compare-test-cell-rule"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1719,6 +1753,28 @@ export interface components {
             /** @description 是否支持视图 */
             views: boolean;
         };
+        CellRuleTestRequest: {
+            column: string;
+            options?: components["schemas"]["CompareOptions"];
+            source_value?: unknown;
+            table: string;
+            target_value?: unknown;
+            transforms?: components["schemas"]["ColumnTransformRule"][] | null;
+        };
+        CellRuleTestResult: {
+            detected_separator_diff: boolean;
+            detected_temporal: boolean;
+            effective_options: components["schemas"]["CompareOptions"];
+            equal: boolean;
+            explanation: string;
+            reason?: string;
+            /** Format: int64 */
+            suggested_offset_minutes?: number;
+            /** Format: int64 */
+            suggested_tolerance_seconds?: number;
+            transform_applied: boolean;
+            transformed_source?: unknown;
+        };
         ChatAgentRequest: {
             conn_id?: string;
             current_sql?: string;
@@ -1851,6 +1907,7 @@ export interface components {
             apply_transforms_before_compare?: boolean;
             naive_timezone?: string;
             normalize_line_endings?: boolean;
+            temporal_allow_zero_offset?: boolean;
             /** Format: int64 */
             temporal_offset_minutes?: number;
             temporal_overrides?: components["schemas"]["TemporalColumnRule"][] | null;
@@ -2017,6 +2074,8 @@ export interface components {
             total_update: number;
         };
         DataCompareRequest: {
+            /** Format: int64 */
+            concurrency?: number;
             /** Format: int64 */
             last_sync_at_ms?: number;
             /** Format: int64 */
@@ -2711,7 +2770,7 @@ export interface components {
             finished_at_ms?: number;
             id: string;
             /** @enum {string} */
-            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync";
+            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync" | "data_compare";
             logs: string[];
             /** Format: int64 */
             progress_pct: number;
@@ -3179,6 +3238,7 @@ export interface components {
             tasks: components["schemas"]["ScheduledTask"][];
         };
         TemporalColumnRule: {
+            allow_zero_offset?: boolean;
             column: string;
             naive_timezone?: string;
             /** Format: int64 */
@@ -3868,6 +3928,39 @@ export interface operations {
             };
         };
     };
+    "compare-data-start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataCompareRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "compare-inspect-tables": {
         parameters: {
             query?: never;
@@ -4084,6 +4177,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SchemaSyncApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-test-cell-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CellRuleTestRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CellRuleTestResult"];
                 };
             };
             /** @description Error */

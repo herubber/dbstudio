@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,6 +16,7 @@ import type {
   DialectQuoteMeta,
   ValidateWhereSideResult,
 } from '@/shared/api/types';
+import { FloatingPopover } from '@/shared/ui/FloatingPopover';
 import {
   autoQuoteWhereColumns,
   detectUnquotedMixedCaseColumns,
@@ -104,18 +105,6 @@ export function WhereInputAssist({
   const [builderOpen, setBuilderOpen] = useState(false);
   const [builderLogic, setBuilderLogic] = useState<'AND' | 'OR'>('AND');
   const [conds, setConds] = useState<BuilderCond[]>([]);
-
-  useEffect(() => {
-    if (!colMenuOpen && !builderOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setColMenuOpen(false);
-        setBuilderOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [colMenuOpen, builderOpen]);
 
   // 过滤出当前端真实存在的列
   const sideColumns = useMemo(() => {
@@ -350,9 +339,15 @@ export function WhereInputAssist({
         </div>
       )}
 
-      {/* 列名联想下拉菜单 */}
-      {colMenuOpen && sideColumns.length > 0 && (
-        <div className="absolute left-0 top-full mt-1 z-50 w-60 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden text-[11px]">
+      {/* 列名联想下拉菜单（通过 FloatingPopover 脱离表格 overflow 裁切） */}
+      <FloatingPopover
+        open={colMenuOpen && sideColumns.length > 0}
+        anchorRef={rootRef}
+        onClose={() => setColMenuOpen(false)}
+        width={256}
+        estimatedHeight={260}
+      >
+        <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden text-[11px]">
           <div className="p-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 space-y-1">
             <input
               autoFocus
@@ -384,7 +379,7 @@ export function WhereInputAssist({
               </button>
             </div>
           </div>
-          <div className="max-h-48 overflow-y-auto divide-y divide-[var(--border-subtle)]/35">
+          <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-subtle)]/35">
             {filteredCols.map((c) => {
               const quoted = quoteIdentForDialect(c.actualName, dialectMeta);
               return (
@@ -412,11 +407,17 @@ export function WhereInputAssist({
             })}
           </div>
         </div>
-      )}
+      </FloatingPopover>
 
-      {/* P1 简易可视化 WHERE 条件构造器 Popover */}
-      {builderOpen && (
-        <div className="absolute left-0 top-full mt-1 z-50 w-[400px] max-w-[90vw] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl p-2.5 space-y-2 text-[11px]">
+      {/* P1 简易可视化 WHERE 条件构造器 Popover（通过 FloatingPopover 脱离表格 overflow 裁切） */}
+      <FloatingPopover
+        open={builderOpen}
+        anchorRef={rootRef}
+        onClose={() => setBuilderOpen(false)}
+        width={430}
+        estimatedHeight={280}
+      >
+        <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2.5 space-y-2 text-[11px]">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
             <span className="font-medium text-[var(--text-primary)] inline-flex items-center gap-1">
               <Wand2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
@@ -565,7 +566,7 @@ export function WhereInputAssist({
             </div>
           </div>
         </div>
-      )}
+      </FloatingPopover>
     </div>
   );
 }

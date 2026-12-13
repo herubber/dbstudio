@@ -24,6 +24,7 @@ interface ReasonMeta {
 }
 
 const REASON_META: Record<string, ReasonMeta> = {
+  offset_over_shifted: { label: '固定偏移反推不等', badgeCls: 'bg-orange-500/22 text-orange-300 border-orange-500/45' },
   tz_offset: { label: '时区表示差异', badgeCls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
   tz_shifted: { label: '固定时差偏移', badgeCls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
   temporal_precision: { label: '时间精度差', badgeCls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
@@ -50,7 +51,10 @@ interface DiffColumnInsightsBarProps {
   onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string) => void;
   onUpsertTemporalOverride: (rule: TemporalColumnRule, hint: string) => void;
   onJumpToTransform: (tableName: string, colName: string, suggestedOp: ColumnTransformRule['op']) => void;
+  onRerunCurrentTable?: (tableName: string) => void;
+  onRerunDiffTables?: () => void;
   onRerunCompare?: () => void;
+  diffTablesCount?: number;
   /** 用户刚点击过一键消噪动作，提示可立即重跑比对确认收敛 */
   pendingRerunHint?: string | null;
 }
@@ -68,7 +72,10 @@ export function DiffColumnInsightsBar({
   onPatchCompareOptions,
   onUpsertTemporalOverride,
   onJumpToTransform,
+  onRerunCurrentTable,
+  onRerunDiffTables,
   onRerunCompare,
+  diffTablesCount = 0,
   pendingRerunHint,
 }: DiffColumnInsightsBarProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -87,6 +94,36 @@ export function DiffColumnInsightsBar({
 
   const renderQuickDenoiseAction = (st: ColumnDiffStat) => {
     switch (st.top_reason) {
+      case 'offset_over_shifted':
+        return (
+          <span className="inline-flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                onPatchCompareOptions(
+                  { temporal_semantic_equal: true, temporal_allow_zero_offset: true },
+                  '已开启「同时兼容 0 偏移（混合新老行）」',
+                )
+              }
+              title="原 UTC 瞬间本已相等，开启后同时接受 0 偏移与当前固定偏移"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-orange-500/22 hover:bg-orange-500/35 text-orange-200 cursor-pointer"
+            >
+              <Sparkles className="w-2.5 h-2.5" /> 全局兼容 0 偏移
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpsertTemporalOverride(
+                  { table: table.table, column: st.column, offset_minutes: 0 },
+                  `已取消 ${table.table}.${st.column} 的固定偏移 (0m)`,
+                )
+              }
+              className="px-1.5 py-0.2 rounded border border-orange-500/40 text-orange-200 hover:bg-orange-500/20 cursor-pointer"
+            >
+              仅此列取消偏移
+            </button>
+          </span>
+        );
       case 'empty_vs_null':
         if (compareOpts.treat_empty_as_null) return null;
         return (
@@ -188,27 +225,31 @@ export function DiffColumnInsightsBar({
               type="button"
               onClick={() =>
                 onUpsertTemporalOverride(
-                  { table: table.table, column: st.column, offset_minutes: offMin },
-                  `已仅对 ${table.table}.${st.column} 设置固定偏移 ${offText} 判等（写入仍保留源端原值）`,
+                  { table: table.table, column: st.column, offset_minutes: offMin, allow_zero_offset: true },
+                  `已仅对 ${table.table}.${st.column} 设置固定偏移 ${offText}（并兼容 0 偏移混合行）`,
                 )
               }
-              title={`双端均带时区但实差 ${offText}（疑似历史迁移双重时区扣减）：点击仅对该列按 source ${offText} == target 判等；如需修正目标错数据请保持默认直接执行 UPDATE`}
+              title={`双端均带时区但实差 ${offText}：点击仅对该列按 source ${offText} == target 判等（同时兼容 0h 正常行，绝不误伤正常数据）`}
               className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/22 hover:bg-rose-500/35 text-rose-200 cursor-pointer"
             >
-              <Clock className="w-2.5 h-2.5" /> 仅此列按 {offText} 判等
+              <Clock className="w-2.5 h-2.5" /> 仅此列按 {offText}(兼0h) 判等
             </button>
             <button
               type="button"
               onClick={() =>
                 onPatchCompareOptions(
-                  { temporal_semantic_equal: true, temporal_offset_minutes: offMin },
-                  `已设置全局固定时间偏移 ${offText} 判等`,
+                  {
+                    temporal_semantic_equal: true,
+                    temporal_offset_minutes: offMin,
+                    temporal_allow_zero_offset: true,
+                  },
+                  `已设置全局固定偏移 ${offText}（并同时兼容 0 偏移正常行）`,
                 )
               }
-              title={`对所有表的全部时间列按 source ${offText} == target 判等`}
+              title={`对所有表的全部时间列按 ${offText} 或 0 偏移判等，兼顾历史老行与正常行`}
               className="px-1.5 py-0.2 rounded border border-rose-500/40 text-rose-200 hover:bg-rose-500/20 cursor-pointer"
             >
-              全局按 {offText} 判等
+              全局按 {offText}(兼0h) 判等
             </button>
           </span>
         );
@@ -292,17 +333,41 @@ export function DiffColumnInsightsBar({
         </div>
       )}
 
-      {/* 刚调整消噪配置后的重跑提示 */}
-      {pendingRerunHint && onRerunCompare && (
-        <div className="px-2.5 py-1 bg-[var(--accent-primary)]/14 border-b border-[var(--accent-primary)]/30 flex items-center justify-between gap-2 text-[var(--accent-primary)]">
-          <span>✨ {pendingRerunHint}，重新比对即可生效并验证假差异收敛。</span>
-          <button
-            type="button"
-            onClick={onRerunCompare}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3 h-3" /> 立即重新比对
-          </button>
+      {/* 刚调整消噪配置后的智能局部重跑提示 */}
+      {pendingRerunHint && (onRerunCurrentTable || onRerunDiffTables || onRerunCompare) && (
+        <div className="px-2.5 py-1.5 bg-[var(--accent-primary)]/14 border-b border-[var(--accent-primary)]/30 flex flex-wrap items-center justify-between gap-2 text-[var(--accent-primary)]">
+          <span>✨ {pendingRerunHint}，选择局部或全量重跑即可立刻验证收敛。</span>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onRerunCurrentTable && (
+              <button
+                type="button"
+                onClick={() => onRerunCurrentTable(table.table)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+                title={`仅重扫当前表 ${table.table}，秒级原地刷新，不动其他表`}
+              >
+                <RefreshCw className="w-3 h-3" /> 仅重跑本表
+              </button>
+            )}
+            {onRerunDiffTables && diffTablesCount > 1 && (
+              <button
+                type="button"
+                onClick={onRerunDiffTables}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--accent-primary)]/60 bg-[var(--bg-surface)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/15 font-medium cursor-pointer"
+                title={`仅重扫当前存在差异的 ${diffTablesCount} 张表，跳过已一致大表`}
+              >
+                仅重跑差异表 ({diffTablesCount})
+              </button>
+            )}
+            {onRerunCompare && (
+              <button
+                type="button"
+                onClick={onRerunCompare}
+                className="px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                全量重跑
+              </button>
+            )}
+          </div>
         </div>
       )}
 

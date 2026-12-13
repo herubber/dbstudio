@@ -25,6 +25,7 @@ type TemporalColumnRule struct {
 	TZMode           string `json:"tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
 	NaiveTimezone    string `json:"naive_timezone,omitempty"`
 	OffsetMinutes    *int   `json:"offset_minutes,omitempty"`    // 源端相对目标端的固定偏移（分钟），如 -480 表示 source - 8h == target
+	AllowZeroOffset  *bool  `json:"allow_zero_offset,omitempty"` // 当 OffsetMinutes != 0 时，是否同时允许原瞬间(0 偏移)判等（兼容同列混有正常行与历史偏移行）
 	ToleranceSeconds *int   `json:"tolerance_seconds,omitempty"` // 允许误差范围（秒，>=0），如 5 表示 ±5s 内判等
 }
 
@@ -43,6 +44,8 @@ type CompareOptions struct {
 	NaiveTimezone string `json:"naive_timezone,omitempty"`
 	// TemporalOffsetMinutes 全局固定时间偏移（分钟，默认 0）：按 (source + offset) 与 target 比对，仅用于比对判等不改写写入值
 	TemporalOffsetMinutes int `json:"temporal_offset_minutes,omitempty"`
+	// TemporalAllowZeroOffset 当 TemporalOffsetMinutes != 0 时，是否同时接受 0 偏移（原瞬间相等），用于兼容同库/同列混有正常行与历史偏移行的场景
+	TemporalAllowZeroOffset bool `json:"temporal_allow_zero_offset,omitempty"`
 	// TemporalToleranceSeconds 全局允许时间误差范围（秒，默认 0）：按 |(source + offset) - target| <= tolerance 判等
 	TemporalToleranceSeconds int `json:"temporal_tolerance_seconds,omitempty"`
 	// TemporalOverrides 针对单表/单列的精细时间比对覆盖规则（优先级：精确表+精确列 > 精确表+* > *+精确列 > *+* > 全局）
@@ -267,6 +270,9 @@ func resolveColumnCompareOptions(global CompareOptions, tableName string, colNam
 				if ov.OffsetMinutes != nil {
 					eff.TemporalOffsetMinutes = *ov.OffsetMinutes
 				}
+				if ov.AllowZeroOffset != nil {
+					eff.TemporalAllowZeroOffset = *ov.AllowZeroOffset
+				}
 				if ov.ToleranceSeconds != nil && *ov.ToleranceSeconds >= 0 {
 					eff.TemporalToleranceSeconds = *ov.ToleranceSeconds
 				}
@@ -453,27 +459,41 @@ func compareTemporalSemantic(a, b core.Value, opts CompareOptions) (equal bool, 
 		}
 	}
 
-	// 应用精确固定偏移：(source + offset) 与 target 比对，绝不掩盖其他时差的真实修改
+	// 应用精确固定偏移与允许误差范围：
+	// - 当 TemporalOffsetMinutes == 0：直接判 |source - target| <= tol（或精度截断/四舍五入判等）
+	// - 当 TemporalOffsetMinutes != 0：检查 (source + offset) 与 target 判等；
+	//   若同时开启 TemporalAllowZeroOffset，则双离散点（+offset 或 +0）任一命中即判等，
+	//   既兼容同列混有历史偏移行与正常行，又绝不吞掉其他时差的真实修改。
 	if opts.TemporalOffsetMinutes != 0 {
-		at = at.Add(time.Duration(opts.TemporalOffsetMinutes) * time.Minute)
+		shifted := at.Add(time.Duration(opts.TemporalOffsetMinutes) * time.Minute)
+		if matchTemporalPair(shifted, bt, opts) {
+			return true, true
+		}
+		if opts.TemporalAllowZeroOffset && matchTemporalPair(at, bt, opts) {
+			return true, true
+		}
+		return false, true
 	}
 
-	// 若配置了允许误差范围：|(source + offset) - target| <= tolerance
+	return matchTemporalPair(at, bt, opts), true
+}
+
+func matchTemporalPair(at, bt time.Time, opts CompareOptions) bool {
 	if opts.TemporalToleranceSeconds > 0 {
 		diff := at.Sub(bt)
 		if diff < 0 {
 			diff = -diff
 		}
-		return diff <= time.Duration(opts.TemporalToleranceSeconds)*time.Second, true
+		return diff <= time.Duration(opts.TemporalToleranceSeconds)*time.Second
 	}
 
 	trunc := opts.temporalTruncateDuration()
 	if trunc > 0 {
 		// 同时兼容异构迁移中「截断(Truncate)」与「四舍五入(Round)」两种小数位落盘方式：
 		// 例如 MSSQL datetimeoffset(7) .1214336 写入 PG/Kingbase timestamptz(6) 会四舍五入为 .121434
-		return at.Truncate(trunc).Equal(bt.Truncate(trunc)) || at.Round(trunc).Equal(bt.Round(trunc)), true
+		return at.Truncate(trunc).Equal(bt.Truncate(trunc)) || at.Round(trunc).Equal(bt.Round(trunc))
 	}
-	return at.Equal(bt), true
+	return at.Equal(bt)
 }
 
 func projectWallClockUTC(t time.Time) time.Time {
@@ -520,6 +540,15 @@ func diagnoseCellDiffDetail(a, b core.Value, opts CompareOptions) cellDiffDiagno
 				absUDiff := uSigned
 				if absUDiff < 0 {
 					absUDiff = -absUDiff
+				}
+
+				// 2.0 优先检测「被非 0 固定偏移反向推成不等」：两端原时间在不加偏移下本已相等，却因生效了非 0 offset 导致判不等
+				if opts.TemporalOffsetMinutes != 0 && !opts.TemporalAllowZeroOffset {
+					zeroOpts := opts
+					zeroOpts.TemporalOffsetMinutes = 0
+					if eqWithoutOffset, handled := compareTemporalSemantic(a, b, zeroOpts); handled && eqWithoutOffset {
+						return cellDiffDiagnosis{reason: "offset_over_shifted", suggestedOffsetMin: 0}
+					}
 				}
 
 				// 2a. 墙钟几乎一致（<1s），但因一端无时区或时区标签不同导致 UTC 不等 → 调 assume_tz / wall_clock 即可消除

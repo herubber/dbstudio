@@ -2,10 +2,15 @@ package compare
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dbstudio/internal/catalog"
@@ -29,6 +34,7 @@ type DataCompareRequest struct {
 	ProfileID    string                         `json:"profile_id,omitempty"`      // 可选：关联方案 ID（用于解析 {{last_sync_at}}）
 	SinceExpr    string                         `json:"since_expr,omitempty"`      // 可选：替换 WHERE 中的 {{since}}
 	LastSyncAtMs int64                          `json:"last_sync_at_ms,omitempty"` // 可选：直接指定 {{last_sync_at}} 毫秒时间戳
+	Concurrency  int                            `json:"concurrency,omitempty"`     // 可选：多表并发度（默认 3，范围 1~4；仅双端为非 SQLite 数据库时生效）
 }
 
 // ColumnDiffStat 单表全量扫描汇总的高频差异列聚合归因（不限于前端预览截断上限）
@@ -274,8 +280,53 @@ func hasAnyActiveSyncAction(req DataSyncRequest) bool {
 	return false
 }
 
-// CompareData 第 1 步：三源统一流式数据比对（database / file / dbbak → database / dbbak）
+// CompareData 第 1 步：三源统一流式数据比对（database / file / dbbak → database / dbbak，支持多表可控并发）
 func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*DataCompareReport, error) {
+	return s.compareDataInternal(ctx, req, nil)
+}
+
+// StartDataCompareJob 提交异步可取消的数据比对任务至 Job Center（实时推流进度 + 一键停止 + 彻底告别反代超时）
+func (s *Service) StartDataCompareJob(req DataCompareRequest) (job.Record, error) {
+	if s.jobs == nil {
+		return job.Record{}, core.NewError(core.CodeInternal, "Job Center 未初始化", nil)
+	}
+	if err := validateCompareEndpoints(req.Source, req.Target, false); err != nil {
+		return job.Record{}, err
+	}
+	title := "双向数据比对"
+	if len(req.Tables) == 1 {
+		title = fmt.Sprintf("数据比对 · %s", req.Tables[0])
+	} else if len(req.Tables) > 1 {
+		title = fmt.Sprintf("数据比对 (%d 张表)", len(req.Tables))
+	}
+	rec := s.jobs.Submit(job.KindDataCompare, title, func(ctx context.Context, rep *job.Reporter) error {
+		rep.SetStage("初始化源端与目标端只读连接与表结构")
+		report, err := s.compareDataInternal(ctx, req, rep)
+		if err != nil {
+			return err
+		}
+		artDir, err := s.jobs.ArtifactDir(rep.JobID())
+		if err != nil {
+			return err
+		}
+		fileName := fmt.Sprintf("data_compare_report_%s.json", time.Now().Format("20060102_150405"))
+		filePath := filepath.Join(artDir, fileName)
+		payload, err := json.Marshal(report)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filePath, payload, 0o600); err != nil {
+			return err
+		}
+		rep.SetArtifact(filePath, fileName)
+		rep.Log("比对完成（%dms）：共 %d 张表，+%d 新增 · ~%d 变更 · %d 目标独有",
+			report.DurationMs, len(report.Tables), report.TotalInsert, report.TotalUpdate, report.TotalDelete)
+		return nil
+	})
+	return rec, nil
+}
+
+func (s *Service) compareDataInternal(ctx context.Context, req DataCompareRequest, rep *job.Reporter) (*DataCompareReport, error) {
 	start := time.Now()
 	maxDiff := req.MaxDiffRows
 	if maxDiff <= 0 {
@@ -296,6 +347,9 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 		return nil, rErr
 	}
 
+	if rep != nil {
+		rep.SetStage("并行拉取双端表结构并生成比对计划")
+	}
 	plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, resolvedRules, req.Transforms)
 	if err != nil {
 		return nil, err
@@ -308,168 +362,141 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 		Tables:         make([]DataTableDiff, 0, len(plans)+len(skipped)),
 	}
 	report.Tables = append(report.Tables, skipped...)
+	if rep != nil {
+		rep.SetTables(0, len(plans))
+		if len(skipped) > 0 {
+			rep.Log("计划就绪：待比对 %d 张表，跳过 %d 张表", len(plans), len(skipped))
+		} else {
+			rep.Log("计划就绪：待比对 %d 张表", len(plans))
+		}
+	}
 
-	for _, p := range plans {
-		warnList := p.ruleWarnings
-		if warnList == nil {
-			warnList = []string{}
-		}
-		td := DataTableDiff{
-			Table:             p.tableName,
-			SyncMode:          p.syncMode,
-			PrimaryKey:        p.dstPKCols,
-			CommonColumns:     p.dstCommonCols,
-			IgnoredColumns:    p.ignoredCols,
-			RuleWarnings:      warnList,
-			ColumnDiffStats:   []ColumnDiffStat{},
-			AppliedTransforms: p.transforms.RuleCount(),
-			Diffs:             []DataRowDiff{},
-		}
-		type colStatAcc struct {
-			count           int64
-			reasonCounts    map[string]int64
-			offsetMinCounts map[int]int64
-			maxDriftSec     int
-			hasSample       bool
-			sampleSrc       any
-			sampleDst       any
-		}
-		colAcc := make(map[int]*colStatAcc)
-		colOpts := resolveColumnCompareOptions(req.Options, p.tableName, p.dstCommonCols)
+	if len(plans) == 0 {
+		report.DurationMs = time.Since(start).Milliseconds()
+		return report, nil
+	}
 
-		err = s.streamUnifiedTableDiff(ctx, env, p, req.Options, true, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
-			switch kind {
-			case "identical":
-				td.SourceRows++
-				td.TargetRows++
-				td.IdenticalRows++
-			case "insert":
-				td.SourceRows++
-				td.InsertCount++
-				if len(td.Diffs) < maxDiff {
-					writeVals := p.applyTransformsForWrite(srcRow, req.Options)
-					td.Diffs = append(td.Diffs, DataRowDiff{
-						Kind:           "insert",
-						KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
-						SourceRow:      rowToWireJSON(writeVals),
-						ChangedColumns: p.dstCommonCols,
-						PreviewSQL:     buildInsertDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, writeVals),
-					})
-				} else {
-					td.Truncated = true
-				}
-			case "delete":
-				td.TargetRows++
-				td.DeleteCount++
-				if p.syncMode != "full_sync" {
-					td.TargetOnlyRetained++
-				}
-				if len(td.Diffs) < maxDiff {
-					td.Diffs = append(td.Diffs, DataRowDiff{
-						Kind:           "delete",
-						KeyValues:      extractWireValues(dstRow, p.pkIdxInCols),
-						TargetRow:      rowToWireJSON(dstRow),
-						ChangedColumns: []string{},
-						PreviewSQL:     buildDeleteDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstPKCols, extractValues(dstRow, p.pkIdxInCols)),
-					})
-				} else {
-					td.Truncated = true
-				}
-			case "update":
-				td.SourceRows++
-				td.TargetRows++
-				td.UpdateCount++
-				// 全量扫描期间以 O(列数) 内存累加高频变更列聚合归因（不受 maxDiff 截断影响）
-				for _, ci := range changedIdx {
-					acc, ok := colAcc[ci]
-					if !ok {
-						acc = &colStatAcc{
-							reasonCounts:    make(map[string]int64, 2),
-							offsetMinCounts: make(map[int]int64, 2),
-						}
-						colAcc[ci] = acc
-					}
-					acc.count++
-					diag := diagnoseCellDiffDetail(srcRow[ci], dstRow[ci], colOpts[ci])
-					acc.reasonCounts[diag.reason]++
-					if diag.suggestedOffsetMin != 0 {
-						acc.offsetMinCounts[diag.suggestedOffsetMin]++
-					}
-					if diag.suggestedTolSec > acc.maxDriftSec {
-						acc.maxDriftSec = diag.suggestedTolSec
-					}
-					if !acc.hasSample {
-						acc.hasSample = true
-						acc.sampleSrc = srcRow[ci].ToWireJSON()
-						acc.sampleDst = dstRow[ci].ToWireJSON()
-					}
-				}
-				if len(td.Diffs) < maxDiff {
-					changedNames := make([]string, len(changedIdx))
-					for i, ci := range changedIdx {
-						changedNames[i] = p.dstCommonCols[ci]
-					}
-					writeVals := p.applyTransformsForWrite(srcRow, req.Options)
-					td.Diffs = append(td.Diffs, DataRowDiff{
-						Kind:           "update",
-						KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
-						SourceRow:      rowToWireJSON(writeVals),
-						TargetRow:      rowToWireJSON(dstRow),
-						ChangedColumns: changedNames,
-						PreviewSQL:     buildUpdateDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, changedIdx, writeVals),
-					})
-				} else {
-					td.Truncated = true
-				}
+	workers := req.Concurrency
+	if workers <= 0 {
+		workers = 3
+	}
+	if workers > 4 {
+		workers = 4
+	}
+	canParallel := env.srcKind == "database" && env.dstKind == "database" &&
+		env.srcDialect != core.DialectSQLite && env.dstDialect != core.DialectSQLite &&
+		len(plans) > 1 && workers > 1
+	if !canParallel {
+		workers = 1
+	} else if len(plans) < workers {
+		workers = len(plans)
+	}
+
+	results := make([]DataTableDiff, len(plans))
+	var scannedRows atomic.Int64
+	var doneTables atomic.Int32
+	var activeMu sync.Mutex
+	activeTables := make(map[int]string, workers)
+
+	updateActiveStage := func() {
+		if rep == nil {
+			return
+		}
+		activeMu.Lock()
+		names := make([]string, 0, len(activeTables))
+		for _, n := range activeTables {
+			names = append(names, n)
+		}
+		activeMu.Unlock()
+		sort.Strings(names)
+		done := int(doneTables.Load())
+		if len(names) > 0 {
+			rep.SetStage(fmt.Sprintf("正在比对 (%d/%d)：%s", done, len(plans), strings.Join(names, ", ")))
+		} else {
+			rep.SetStage(fmt.Sprintf("已完成 %d/%d 张表比对", done, len(plans)))
+		}
+	}
+
+	runOnePlan := func(idx int, workerEnv *unifiedCompareEnv) {
+		p := plans[idx]
+		if rep != nil {
+			activeMu.Lock()
+			activeTables[idx] = p.tableName
+			activeMu.Unlock()
+			updateActiveStage()
+		}
+		td := s.compareSingleTablePlan(ctx, workerEnv, p, req.Options, maxDiff, func(delta int64) {
+			total := scannedRows.Add(delta)
+			if rep != nil {
+				rep.SetRows(total, 0)
 			}
-			return nil
 		})
-		if len(colAcc) > 0 {
-			stats := make([]ColumnDiffStat, 0, len(colAcc))
-			for ci, acc := range colAcc {
-				topReason := "value_changed"
-				var topCnt int64
-				for r, cnt := range acc.reasonCounts {
-					if cnt > topCnt || (cnt == topCnt && r < topReason) {
-						topCnt = cnt
-						topReason = r
-					}
-				}
-				var bestOffsetMin int
-				var bestOffsetCnt int64
-				for off, cnt := range acc.offsetMinCounts {
-					if cnt > bestOffsetCnt {
-						bestOffsetCnt = cnt
-						bestOffsetMin = off
-					}
-				}
-				st := ColumnDiffStat{
-					Column:       p.dstCommonCols[ci],
-					DiffCount:    acc.count,
-					TopReason:    topReason,
-					ReasonCounts: acc.reasonCounts,
-					SampleSource: acc.sampleSrc,
-					SampleTarget: acc.sampleDst,
-				}
-				if topReason == "tz_shifted" && bestOffsetMin != 0 {
-					st.SuggestedOffsetMinutes = bestOffsetMin
-				}
-				if topReason == "temporal_drift" && acc.maxDriftSec > 0 {
-					st.SuggestedToleranceSeconds = acc.maxDriftSec
-				}
-				stats = append(stats, st)
+		results[idx] = td
+		if rep != nil {
+			done := int(doneTables.Add(1))
+			activeMu.Lock()
+			delete(activeTables, idx)
+			activeMu.Unlock()
+			rep.SetTables(done, len(plans))
+			updateActiveStage()
+			if td.SkippedReason != "" {
+				rep.Warn(fmt.Sprintf("表 %s：%s", td.Table, td.SkippedReason))
+			} else if td.InsertCount > 0 || td.UpdateCount > 0 || td.DeleteCount > 0 {
+				rep.Log("表 %s 完成（+%d / ~%d / 目标独有 %d / 一致 %d）",
+					td.Table, td.InsertCount, td.UpdateCount, td.DeleteCount, td.IdenticalRows)
 			}
-			sort.Slice(stats, func(i, j int) bool {
-				if stats[i].DiffCount != stats[j].DiffCount {
-					return stats[i].DiffCount > stats[j].DiffCount
+		}
+	}
+
+	if workers == 1 {
+		for idx := range plans {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			runOnePlan(idx, env)
+		}
+	} else {
+		if rep != nil {
+			rep.Log("启用 %d 路并发流式扫描，提升多表比对速度", workers)
+		}
+		jobsCh := make(chan int, len(plans))
+		for i := range plans {
+			jobsCh <- i
+		}
+		close(jobsCh)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			workerIdx := w
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				wEnv := env
+				if workerIdx > 0 {
+					extraEnv, extraClose, oErr := s.openUnifiedCompareEnv(ctx, req.Source, req.Target)
+					if oErr != nil {
+						// 额外短连接打开失败时优雅退化，由主 worker 继续消费队列，不中断比对
+						return
+					}
+					defer extraClose()
+					wEnv = extraEnv
 				}
-				return stats[i].Column < stats[j].Column
-			})
-			td.ColumnDiffStats = stats
+				for idx := range jobsCh {
+					if ctx.Err() != nil {
+						return
+					}
+					runOnePlan(idx, wEnv)
+				}
+			}()
 		}
-		if err != nil {
-			td.SkippedReason = "比对中断: " + err.Error()
-		}
+		wg.Wait()
+	}
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	for _, td := range results {
 		report.TotalInsert += td.InsertCount
 		report.TotalUpdate += td.UpdateCount
 		report.TotalDelete += td.DeleteCount
@@ -478,6 +505,191 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 
 	report.DurationMs = time.Since(start).Milliseconds()
 	return report, nil
+}
+
+func (s *Service) compareSingleTablePlan(
+	ctx context.Context,
+	env *unifiedCompareEnv,
+	p tableComparePlan,
+	opts CompareOptions,
+	maxDiff int,
+	onRowsDelta func(delta int64),
+) DataTableDiff {
+	warnList := p.ruleWarnings
+	if warnList == nil {
+		warnList = []string{}
+	}
+	td := DataTableDiff{
+		Table:             p.tableName,
+		SyncMode:          p.syncMode,
+		PrimaryKey:        p.dstPKCols,
+		CommonColumns:     p.dstCommonCols,
+		IgnoredColumns:    p.ignoredCols,
+		RuleWarnings:      warnList,
+		ColumnDiffStats:   []ColumnDiffStat{},
+		AppliedTransforms: p.transforms.RuleCount(),
+		Diffs:             []DataRowDiff{},
+	}
+	type colStatAcc struct {
+		count           int64
+		reasonCounts    map[string]int64
+		offsetMinCounts map[int]int64
+		maxDriftSec     int
+		hasSample       bool
+		sampleSrc       any
+		sampleDst       any
+	}
+	colAcc := make(map[int]*colStatAcc)
+	colOpts := resolveColumnCompareOptions(opts, p.tableName, p.dstCommonCols)
+	var localTick int64
+
+	err := s.streamUnifiedTableDiff(ctx, env, p, opts, true, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
+		localTick++
+		if localTick >= 200 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if onRowsDelta != nil {
+				onRowsDelta(localTick)
+			}
+			localTick = 0
+		}
+		switch kind {
+		case "identical":
+			td.SourceRows++
+			td.TargetRows++
+			td.IdenticalRows++
+		case "insert":
+			td.SourceRows++
+			td.InsertCount++
+			if len(td.Diffs) < maxDiff {
+				writeVals := p.applyTransformsForWrite(srcRow, opts)
+				td.Diffs = append(td.Diffs, DataRowDiff{
+					Kind:           "insert",
+					KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
+					SourceRow:      rowToWireJSON(writeVals),
+					ChangedColumns: p.dstCommonCols,
+					PreviewSQL:     buildInsertDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, writeVals),
+				})
+			} else {
+				td.Truncated = true
+			}
+		case "delete":
+			td.TargetRows++
+			td.DeleteCount++
+			if p.syncMode != "full_sync" {
+				td.TargetOnlyRetained++
+			}
+			if len(td.Diffs) < maxDiff {
+				td.Diffs = append(td.Diffs, DataRowDiff{
+					Kind:           "delete",
+					KeyValues:      extractWireValues(dstRow, p.pkIdxInCols),
+					TargetRow:      rowToWireJSON(dstRow),
+					ChangedColumns: []string{},
+					PreviewSQL:     buildDeleteDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstPKCols, extractValues(dstRow, p.pkIdxInCols)),
+				})
+			} else {
+				td.Truncated = true
+			}
+		case "update":
+			td.SourceRows++
+			td.TargetRows++
+			td.UpdateCount++
+			// 全量扫描期间以 O(列数) 内存累加高频变更列聚合归因（不受 maxDiff 截断影响）
+			for _, ci := range changedIdx {
+				acc, ok := colAcc[ci]
+				if !ok {
+					acc = &colStatAcc{
+						reasonCounts:    make(map[string]int64, 2),
+						offsetMinCounts: make(map[int]int64, 2),
+					}
+					colAcc[ci] = acc
+				}
+				acc.count++
+				diag := diagnoseCellDiffDetail(srcRow[ci], dstRow[ci], colOpts[ci])
+				acc.reasonCounts[diag.reason]++
+				if diag.suggestedOffsetMin != 0 {
+					acc.offsetMinCounts[diag.suggestedOffsetMin]++
+				}
+				if diag.suggestedTolSec > acc.maxDriftSec {
+					acc.maxDriftSec = diag.suggestedTolSec
+				}
+				if !acc.hasSample {
+					acc.hasSample = true
+					acc.sampleSrc = srcRow[ci].ToWireJSON()
+					acc.sampleDst = dstRow[ci].ToWireJSON()
+				}
+			}
+			if len(td.Diffs) < maxDiff {
+				changedNames := make([]string, len(changedIdx))
+				for i, ci := range changedIdx {
+					changedNames[i] = p.dstCommonCols[ci]
+				}
+				writeVals := p.applyTransformsForWrite(srcRow, opts)
+				td.Diffs = append(td.Diffs, DataRowDiff{
+					Kind:           "update",
+					KeyValues:      extractWireValues(srcRow, p.pkIdxInCols),
+					SourceRow:      rowToWireJSON(writeVals),
+					TargetRow:      rowToWireJSON(dstRow),
+					ChangedColumns: changedNames,
+					PreviewSQL:     buildUpdateDML(env.dstDialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, changedIdx, writeVals),
+				})
+			} else {
+				td.Truncated = true
+			}
+		}
+		return nil
+	})
+	if localTick > 0 && onRowsDelta != nil {
+		onRowsDelta(localTick)
+	}
+	if len(colAcc) > 0 {
+		stats := make([]ColumnDiffStat, 0, len(colAcc))
+		for ci, acc := range colAcc {
+			topReason := "value_changed"
+			var topCnt int64
+			for r, cnt := range acc.reasonCounts {
+				if cnt > topCnt || (cnt == topCnt && r < topReason) {
+					topCnt = cnt
+					topReason = r
+				}
+			}
+			var bestOffsetMin int
+			var bestOffsetCnt int64
+			for off, cnt := range acc.offsetMinCounts {
+				if cnt > bestOffsetCnt {
+					bestOffsetCnt = cnt
+					bestOffsetMin = off
+				}
+			}
+			st := ColumnDiffStat{
+				Column:       p.dstCommonCols[ci],
+				DiffCount:    acc.count,
+				TopReason:    topReason,
+				ReasonCounts: acc.reasonCounts,
+				SampleSource: acc.sampleSrc,
+				SampleTarget: acc.sampleDst,
+			}
+			if topReason == "tz_shifted" && bestOffsetMin != 0 {
+				st.SuggestedOffsetMinutes = bestOffsetMin
+			}
+			if topReason == "temporal_drift" && acc.maxDriftSec > 0 {
+				st.SuggestedToleranceSeconds = acc.maxDriftSec
+			}
+			stats = append(stats, st)
+		}
+		sort.Slice(stats, func(i, j int) bool {
+			if stats[i].DiffCount != stats[j].DiffCount {
+				return stats[i].DiffCount > stats[j].DiffCount
+			}
+			return stats[i].Column < stats[j].Column
+		})
+		td.ColumnDiffStats = stats
+	}
+	if err != nil {
+		td.SkippedReason = "比对中断: " + err.Error()
+	}
+	return td
 }
 
 // PreviewDataSyncSQL 生成勾选表、逐表策略与行级覆写生效后的目标方言同步 DML 脚本预览

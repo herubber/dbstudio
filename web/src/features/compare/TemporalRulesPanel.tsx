@@ -284,8 +284,26 @@ export function TemporalRulesPanel({
                 ))}
               </div>
             </div>
+            <div className="pt-1 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/50">
+              <label
+                className={`inline-flex items-center gap-1.5 text-[11px] cursor-pointer ${
+                  globalOffsetMin === 0 ? 'opacity-55' : 'text-[var(--text-primary)]'
+                }`}
+                title="当某表/某列同时混有「-8h 历史偏移老行」与「0h 正常行（如 0001-01-01Z / 2023-03-24T16:00:00Z）」时，勾选此项可让双离散点同时判等，且绝不吞掉其他时差的真实修改"
+              >
+                <input
+                  type="checkbox"
+                  disabled={!(options.temporal_semantic_equal ?? true) || globalOffsetMin === 0}
+                  checked={Boolean(options.temporal_allow_zero_offset)}
+                  onChange={(e) =>
+                    onOptionsChange({ ...options, temporal_allow_zero_offset: e.target.checked })
+                  }
+                />
+                <span>同时兼容 0 偏移（混合正常行与历史偏移行）</span>
+              </label>
+            </div>
             <div className="text-[10px] text-[var(--text-muted)]">
-              适合历史双重时区扣减（如源 `15:51+08` vs 目 `07:51+08` 设 `-480`）。仅作用于比对判等，写入新行仍保持源端原值；如需写入也平移，请前往「列级值变换」添加 `time_shift`。
+              适合历史双重时区扣减（如源 `15:51+08` vs 目 `07:51+08` 设 `-480`）。若同库混有正常 `Z` 行请勾选上方「兼容 0 偏移」；仅作用于比对判等，写入改值请去「列级值变换」添加 `time_shift`。
             </div>
           </div>
 
@@ -410,7 +428,10 @@ export function TemporalRulesPanel({
               <div className="col-span-2">列名 (或 *)</div>
               <div className="col-span-2">截断精度</div>
               <div className="col-span-2">时区模式</div>
-              <div className="col-span-2">固定偏移 (分钟)</div>
+              <div className="col-span-1">偏移(分)</div>
+              <div className="col-span-1" title="偏移非 0 时是否同时允许原瞬间 (0 偏移) 判等">
+                兼0偏移
+              </div>
               <div className="col-span-1">误差(秒)</div>
               <div className="col-span-1 text-center">操作</div>
             </div>
@@ -470,9 +491,32 @@ export function TemporalRulesPanel({
                       offset_minutes: e.target.value === '' ? undefined : Number(e.target.value),
                     })
                   }
-                  placeholder="继承 (-480=-8h)"
-                  className="col-span-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                  placeholder="-480"
+                  title="固定偏移（分钟，如 -480=-8h，留空继承全局）"
+                  className="col-span-1 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
                 />
+                <select
+                  aria-label={`表 ${ov.table || '*'} 列 ${ov.column || '*'} 是否兼容0偏移`}
+                  value={
+                    ov.allow_zero_offset === undefined
+                      ? ''
+                      : ov.allow_zero_offset
+                        ? 'true'
+                        : 'false'
+                  }
+                  onChange={(e) =>
+                    updateOverride(idx, {
+                      allow_zero_offset:
+                        e.target.value === '' ? undefined : e.target.value === 'true',
+                    })
+                  }
+                  title="当固定偏移非 0 时，是否同时允许原瞬间(0 偏移)判等（兼容混合新老行）"
+                  className="col-span-1 px-1 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
+                >
+                  <option value="">继承</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
                 <input
                   type="number"
                   min={0}

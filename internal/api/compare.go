@@ -103,6 +103,14 @@ type ValidateWhereHTTPResponse struct {
 	Body compare.ValidateWhereResult
 }
 
+type CellRuleTestHTTPRequest struct {
+	Body compare.CellRuleTestRequest
+}
+
+type CellRuleTestHTTPResponse struct {
+	Body compare.CellRuleTestResult
+}
+
 type SyncProfileWatermarkHTTPRequest struct {
 	ID   string `path:"id" doc:"增量迁移方案 ID"`
 	Body struct {
@@ -173,6 +181,40 @@ func (s *Server) registerCompareRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &DataCompareHTTPResponse{Body: *rep}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-data-start",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/data/start",
+		Summary:     "第 1 步（异步可取消版）：提交后台并发数据比对任务至 Job Center，实时推流进度并产出完整差异报告 JSON",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *DataCompareHTTPRequest) (*JobRecordResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		rec, err := s.compare.StartDataCompareJob(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-test-cell-rule",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/test-cell-rule",
+		Summary:     "单元格级比对与列变换规则实时试算（纯内存复用正式比对引擎，零数据库 IO）",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *CellRuleTestHTTPRequest) (*CellRuleTestHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.TestCellRule(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &CellRuleTestHTTPResponse{Body: *res}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

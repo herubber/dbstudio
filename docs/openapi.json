@@ -800,6 +800,80 @@
         ],
         "type": "object"
       },
+      "CellRuleTestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CompareOptions"
+          },
+          "source_value": {},
+          "table": {
+            "type": "string"
+          },
+          "target_value": {},
+          "transforms": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnTransformRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "table",
+          "column"
+        ],
+        "type": "object"
+      },
+      "CellRuleTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "detected_separator_diff": {
+            "type": "boolean"
+          },
+          "detected_temporal": {
+            "type": "boolean"
+          },
+          "effective_options": {
+            "$ref": "#/components/schemas/CompareOptions"
+          },
+          "equal": {
+            "type": "boolean"
+          },
+          "explanation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "suggested_offset_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "suggested_tolerance_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "transform_applied": {
+            "type": "boolean"
+          },
+          "transformed_source": {}
+        },
+        "required": [
+          "equal",
+          "transform_applied",
+          "explanation",
+          "effective_options",
+          "detected_temporal",
+          "detected_separator_diff"
+        ],
+        "type": "object"
+      },
       "ChatAgentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1233,6 +1307,9 @@
             "type": "string"
           },
           "normalize_line_endings": {
+            "type": "boolean"
+          },
+          "temporal_allow_zero_offset": {
             "type": "boolean"
           },
           "temporal_offset_minutes": {
@@ -1733,6 +1810,10 @@
       "DataCompareRequest": {
         "additionalProperties": false,
         "properties": {
+          "concurrency": {
+            "format": "int64",
+            "type": "integer"
+          },
           "last_sync_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -4381,7 +4462,8 @@
               "backup",
               "restore",
               "transfer",
-              "data_sync"
+              "data_sync",
+              "data_compare"
             ],
             "type": "string"
           },
@@ -6003,6 +6085,9 @@
       "TemporalColumnRule": {
         "additionalProperties": false,
         "properties": {
+          "allow_zero_offset": {
+            "type": "boolean"
+          },
           "column": {
             "type": "string"
           },
@@ -7151,6 +7236,47 @@
         ]
       }
     },
+    "/api/v1/compare/data/start": {
+      "post": {
+        "operationId": "compare-data-start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataCompareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "第 1 步（异步可取消版）：提交后台并发数据比对任务至 Job Center，实时推流进度并产出完整差异报告 JSON",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
     "/api/v1/compare/inspect-tables": {
       "post": {
         "operationId": "compare-inspect-tables",
@@ -7435,6 +7561,47 @@
           }
         },
         "summary": "第 2 步：应用用户审核勾选的结构同步 DDL 至目标库",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/test-cell-rule": {
+      "post": {
+        "operationId": "compare-test-cell-rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CellRuleTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CellRuleTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "单元格级比对与列变换规则实时试算（纯内存复用正式比对引擎，零数据库 IO）",
         "tags": [
           "compare"
         ]

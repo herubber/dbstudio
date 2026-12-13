@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"dbstudio/internal/catalog"
 	"dbstudio/internal/core"
@@ -234,34 +235,36 @@ func (s *Service) buildUnifiedComparePlans(
 		return s.buildFileSourcePlan(ctx, env, requestedTables, ruleMap, transforms)
 	}
 
-	// 列举源端表集合（database 或 dbbak）
+	// 列举源端与目标端表集合（双端均为数据库时并行查询，减少网络 RTT）
 	srcMap := make(map[string]string)
 	srcBakMap := make(map[string]pipeline.BackupTableEntry)
-	if env.srcKind == "database" {
-		srcList, err := s.catalog.ListTables(ctx, env.srcSess.SessionID, env.srcRef.Schema)
-		if err != nil {
-			return nil, nil, err
+	dstMap := make(map[string]string)
+	dstBakMap := make(map[string]pipeline.BackupTableEntry)
+
+	if env.srcKind == "database" && env.dstKind == "database" {
+		var srcList, dstList []catalog.TableSummary
+		var srcErr, dstErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			srcList, srcErr = s.catalog.ListTables(ctx, env.srcSess.SessionID, env.srcRef.Schema)
+		}()
+		go func() {
+			defer wg.Done()
+			dstList, dstErr = s.catalog.ListTables(ctx, env.dstSess.SessionID, env.dstRef.Schema)
+		}()
+		wg.Wait()
+		if srcErr != nil {
+			return nil, nil, srcErr
+		}
+		if dstErr != nil {
+			return nil, nil, dstErr
 		}
 		for _, t := range srcList {
 			if t.Kind == catalog.KindTable {
 				srcMap[strings.ToLower(t.Name)] = t.Name
 			}
-		}
-	} else {
-		for _, entry := range env.srcBakMan.Tables {
-			low := strings.ToLower(entry.Name)
-			srcMap[low] = entry.Name
-			srcBakMap[low] = entry
-		}
-	}
-
-	// 列举目标端表集合（database 或 dbbak）
-	dstMap := make(map[string]string)
-	dstBakMap := make(map[string]pipeline.BackupTableEntry)
-	if env.dstKind == "database" {
-		dstList, err := s.catalog.ListTables(ctx, env.dstSess.SessionID, env.dstRef.Schema)
-		if err != nil {
-			return nil, nil, err
 		}
 		for _, t := range dstList {
 			if t.Kind == catalog.KindTable {
@@ -269,10 +272,40 @@ func (s *Service) buildUnifiedComparePlans(
 			}
 		}
 	} else {
-		for _, entry := range env.dstBakMan.Tables {
-			low := strings.ToLower(entry.Name)
-			dstMap[low] = entry.Name
-			dstBakMap[low] = entry
+		if env.srcKind == "database" {
+			srcList, err := s.catalog.ListTables(ctx, env.srcSess.SessionID, env.srcRef.Schema)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, t := range srcList {
+				if t.Kind == catalog.KindTable {
+					srcMap[strings.ToLower(t.Name)] = t.Name
+				}
+			}
+		} else {
+			for _, entry := range env.srcBakMan.Tables {
+				low := strings.ToLower(entry.Name)
+				srcMap[low] = entry.Name
+				srcBakMap[low] = entry
+			}
+		}
+
+		if env.dstKind == "database" {
+			dstList, err := s.catalog.ListTables(ctx, env.dstSess.SessionID, env.dstRef.Schema)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, t := range dstList {
+				if t.Kind == catalog.KindTable {
+					dstMap[strings.ToLower(t.Name)] = t.Name
+				}
+			}
+		} else {
+			for _, entry := range env.dstBakMan.Tables {
+				low := strings.ToLower(entry.Name)
+				dstMap[low] = entry.Name
+				dstBakMap[low] = entry
+			}
 		}
 	}
 
@@ -292,8 +325,16 @@ func (s *Service) buildUnifiedComparePlans(
 		sort.Strings(targetNames)
 	}
 
-	rawSchemas := make([]catalog.TableSchema, 0, len(targetNames))
-	planByLower := make(map[string]tableComparePlan, len(targetNames))
+	type pendingTableItem struct {
+		name     string
+		low      string
+		sName    string
+		dName    string
+		rule     TableSyncRule
+		srcWhere string
+		dstWhere string
+	}
+	pending := make([]pendingTableItem, 0, len(targetNames))
 
 	for _, name := range targetNames {
 		low := strings.ToLower(name)
@@ -322,39 +363,142 @@ func (s *Service) buildUnifiedComparePlans(
 			skipped = append(skipped, skippedTableDiff(name, rule.SyncMode, "仅在一端存在，请先完成结构同步或确认目标表名称"))
 			continue
 		}
+		pending = append(pending, pendingTableItem{
+			name:     name,
+			low:      low,
+			sName:    sName,
+			dName:    dName,
+			rule:     rule,
+			srcWhere: srcWhere,
+			dstWhere: dstWhere,
+		})
+	}
 
-		var srcTS, dstTS *catalog.TableSchema
-		var srcBakEntry, dstBakEntry *pipeline.BackupTableEntry
+	type fetchedPair struct {
+		srcTS       *catalog.TableSchema
+		dstTS       *catalog.TableSchema
+		srcBakEntry *pipeline.BackupTableEntry
+		dstBakEntry *pipeline.BackupTableEntry
+		skipMsg     string
+		skipTable   string
+	}
+	fetched := make([]fetchedPair, len(pending))
+
+	introspectOne := func(idx int, srcSessID, dstSessID string) {
+		it := pending[idx]
+		var fp fetchedPair
 		if env.srcKind == "database" {
-			ts, sErr := s.catalog.IntrospectTable(ctx, env.srcSess.SessionID, env.srcRef.Schema, sName)
+			ts, sErr := s.catalog.IntrospectTable(ctx, srcSessID, env.srcRef.Schema, it.sName)
 			if sErr != nil || ts == nil {
-				skipped = append(skipped, skippedTableDiff(sName, rule.SyncMode, "读取源表结构失败"))
-				continue
+				fp.skipTable = it.sName
+				fp.skipMsg = "读取源表结构失败"
+				fetched[idx] = fp
+				return
 			}
-			srcTS = ts
+			fp.srcTS = ts
 		} else {
-			ent := srcBakMap[low]
-			srcBakEntry = &ent
+			ent := srcBakMap[it.low]
+			fp.srcBakEntry = &ent
 			tsCopy := ent.SchemaDef
-			srcTS = &tsCopy
+			fp.srcTS = &tsCopy
 		}
 
 		if env.dstKind == "database" {
-			ts, dErr := s.catalog.IntrospectTable(ctx, env.dstSess.SessionID, env.dstRef.Schema, dName)
+			ts, dErr := s.catalog.IntrospectTable(ctx, dstSessID, env.dstRef.Schema, it.dName)
 			if dErr != nil || ts == nil {
-				skipped = append(skipped, skippedTableDiff(dName, rule.SyncMode, "读取目标表结构失败"))
-				continue
+				fp.skipTable = it.dName
+				fp.skipMsg = "读取目标表结构失败"
+				fetched[idx] = fp
+				return
 			}
-			dstTS = ts
+			fp.dstTS = ts
 		} else {
-			ent := dstBakMap[low]
-			dstBakEntry = &ent
+			ent := dstBakMap[it.low]
+			fp.dstBakEntry = &ent
 			tsCopy := ent.SchemaDef
-			dstTS = &tsCopy
+			fp.dstTS = &tsCopy
+		}
+		fetched[idx] = fp
+	}
+
+	// 多表且两端为非 SQLite 数据库时，使用最多 3 个独立短连接并发拉取表结构，将 50+ 表自省 RTT 压缩 3 倍
+	canParallelIntrospect := env.srcKind == "database" && env.dstKind == "database" &&
+		env.srcDialect != core.DialectSQLite && env.dstDialect != core.DialectSQLite &&
+		len(pending) > 3
+	if canParallelIntrospect {
+		workers := 3
+		if len(pending) < workers {
+			workers = len(pending)
+		}
+		jobsCh := make(chan int, len(pending))
+		for i := range pending {
+			jobsCh <- i
+		}
+		close(jobsCh)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			workerIdx := w
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				srcSID := env.srcSess.SessionID
+				dstSID := env.dstSess.SessionID
+				if workerIdx > 0 {
+					sSess, sClose, sErr := s.openEphemeral(ctx, env.srcRef)
+					if sErr != nil {
+						return
+					}
+					defer sClose()
+					dSess, dClose, dErr := s.openEphemeral(ctx, env.dstRef)
+					if dErr != nil {
+						return
+					}
+					defer dClose()
+					srcSID = sSess.SessionID
+					dstSID = dSess.SessionID
+				}
+				for idx := range jobsCh {
+					if ctx.Err() != nil {
+						return
+					}
+					introspectOne(idx, srcSID, dstSID)
+				}
+			}()
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+	} else {
+		for idx := range pending {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			introspectOne(idx, env.srcSess.SessionID, env.dstSess.SessionID)
+		}
+	}
+
+	rawSchemas := make([]catalog.TableSchema, 0, len(pending))
+	planByLower := make(map[string]tableComparePlan, len(pending))
+
+	for idx, it := range pending {
+		fp := fetched[idx]
+		if fp.skipMsg != "" || fp.srcTS == nil || fp.dstTS == nil {
+			tbl := fp.skipTable
+			if tbl == "" {
+				tbl = it.name
+			}
+			msg := fp.skipMsg
+			if msg == "" {
+				msg = "读取表结构失败"
+			}
+			skipped = append(skipped, skippedTableDiff(tbl, it.rule.SyncMode, msg))
+			continue
 		}
 
 		plan, skipItem, buildErr := buildMatchedTablePlan(
-			dName, srcTS, dstTS, rule, transforms, srcBakEntry, dstBakEntry, srcWhere, dstWhere,
+			it.dName, fp.srcTS, fp.dstTS, it.rule, transforms, fp.srcBakEntry, fp.dstBakEntry, it.srcWhere, it.dstWhere,
 		)
 		if buildErr != nil {
 			return nil, nil, buildErr
@@ -364,8 +508,8 @@ func (s *Service) buildUnifiedComparePlans(
 			continue
 		}
 
-		rawSchemas = append(rawSchemas, *dstTS)
-		planByLower[strings.ToLower(dstTS.Name)] = plan
+		rawSchemas = append(rawSchemas, *fp.dstTS)
+		planByLower[strings.ToLower(fp.dstTS.Name)] = plan
 	}
 
 	// 按目标库外键依赖拓扑排序，保证主表优先于子表

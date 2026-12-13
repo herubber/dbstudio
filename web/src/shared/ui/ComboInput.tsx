@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
+import { FloatingPopover } from './FloatingPopover';
 
 export interface ComboOption {
   value: string;
@@ -46,18 +47,6 @@ export function ComboInput({
   const [open, setOpen] = useState(false);
   const [typingFilter, setTypingFilter] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-        setTypingFilter(false);
-      }
-    };
-    window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
-  }, [open]);
 
   const filtered = useMemo(() => {
     if (!typingFilter) return options;
@@ -167,8 +156,17 @@ export function ComboInput({
         </div>
       </div>
 
-      {open && !disabled && (
-        <div className="absolute left-0 right-0 mt-1 z-50 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
+      <FloatingPopover
+        open={open && !disabled}
+        anchorRef={containerRef}
+        onClose={() => {
+          setOpen(false);
+          setTypingFilter(false);
+        }}
+        minWidth={180}
+        estimatedHeight={240}
+      >
+        <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
           <div className="max-h-52 overflow-y-auto py-1">
             {loading && options.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
@@ -224,7 +222,7 @@ export function ComboInput({
             </div>
           )}
         </div>
-      )}
+      </FloatingPopover>
     </div>
   );
 }

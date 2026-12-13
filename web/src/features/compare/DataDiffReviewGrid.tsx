@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -9,8 +9,10 @@ import {
   Download,
   Edit3,
   FileCode2,
+  FolderDown,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
@@ -93,6 +95,20 @@ export function resolveEffectiveRow(
 
 interface Props {
   report: DataCompareReport;
+  /** 每次发起全量新比对或导入新快照时递增，用于区分「全量重置」与「单表原地刷新」 */
+  reportSessionKey: number;
+  /** 最近一次单表/局部重跑更新的表名批次，仅重置这些表的勾选与改值，保留其他表进度 */
+  partialRefresh?: { nonce: number; tables: string[] };
+  /** 从比对快照还原的逐行勾选与手工改值状态 */
+  restoredReview?: {
+    nonce: number;
+    rowChecked?: Record<string, boolean>;
+    rowEdits?: Record<string, RowEditState>;
+  };
+  /** 供父组件导出快照时实时读取当前逐行勾选与单元格改值状态 */
+  reviewStateGetterRef?: MutableRefObject<
+    (() => { rowChecked: Record<string, boolean>; rowEdits: Record<string, RowEditState> }) | null
+  >;
   maxDiffRows: number;
   selectedDataTables: Record<string, boolean>;
   onSelectedDataTablesChange: (next: Record<string, boolean>) => void;
@@ -109,18 +125,30 @@ interface Props {
   backupBeforeSync: boolean;
   onBackupBeforeSyncChange: (v: boolean) => void;
   busy: boolean;
+  /** 正在单表/局部重跑的表名集合 */
+  rerunningTables?: Record<string, boolean>;
   /** 打开策略抽屉并聚焦到某张表 */
   onConfigureTableRule: (tableName: string) => void;
-  /** P0 差异列归因一键消噪回调 */
+  /** P0 差异列归因一键消噪与单元格规则试算回调 */
   compareOpts: CompareOptions;
-  onIgnoreColumn: (tableName: string, colName: string) => void;
-  onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string) => void;
-  onUpsertTemporalOverride: (rule: TemporalColumnRule, hint: string) => void;
+  transforms: ColumnTransformRule[];
+  onIgnoreColumn: (tableName: string, colName: string, rerunTable?: string) => void;
+  onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string, rerunTable?: string) => void;
+  onUpsertTemporalOverride: (rule: TemporalColumnRule, hint: string, rerunTable?: string) => void;
+  onAddTransformRule: (
+    rule: ColumnTransformRule,
+    enableBeforeCompare: boolean,
+    hint: string,
+    rerunTable?: string,
+  ) => void;
   onJumpToTransform: (tableName: string, colName: string, suggestedOp: ColumnTransformRule['op']) => void;
+  onRerunSingleTable?: (tableName: string) => void;
+  onRerunDiffTables?: () => void;
   onRerunCompare?: () => void;
   pendingRerunHint?: string | null;
-  /** 导出全量差异复核表 */
+  /** 导出全量差异复核表 / 导出完整比对快照 */
   onExportDiffReview: (format: 'xlsx' | 'csv') => void;
+  onExportSnapshot?: () => void;
   /** 预览可视化勾选精确行 DML + 逆向 Undo SQL */
   onPreviewCheckedRows: (patches: DataTablePatch[]) => void;
   /** 所见即所得执行可视化勾选并修改过的精确行 */
@@ -139,6 +167,10 @@ interface Props {
  */
 export function DataDiffReviewGrid({
   report,
+  reportSessionKey,
+  partialRefresh,
+  restoredReview,
+  reviewStateGetterRef,
   maxDiffRows,
   selectedDataTables,
   onSelectedDataTablesChange,
@@ -155,15 +187,21 @@ export function DataDiffReviewGrid({
   backupBeforeSync,
   onBackupBeforeSyncChange,
   busy,
+  rerunningTables = {},
   onConfigureTableRule,
   compareOpts,
+  transforms,
   onIgnoreColumn,
   onPatchCompareOptions,
   onUpsertTemporalOverride,
+  onAddTransformRule,
   onJumpToTransform,
+  onRerunSingleTable,
+  onRerunDiffTables,
   onRerunCompare,
   pendingRerunHint,
   onExportDiffReview,
+  onExportSnapshot,
   onPreviewCheckedRows,
   onApplyCheckedRows,
   onPreviewStreamSQL,
@@ -178,27 +216,82 @@ export function DataDiffReviewGrid({
   const [rowEdits, setRowEdits] = useState<Record<string, RowEditState>>({});
   const [editingCell, setEditingCell] = useState<CellEditContext | null>(null);
 
-  // 每次生成新比对报告时，按安全默认策略初始化全部预览行的勾选状态（默认勾选 INSERT/UPDATE，保护目标独有行默认不勾选）
+  // 暴露给父组件导出快照时读取当前审核勾选与修改进度
+  useEffect(() => {
+    if (!reviewStateGetterRef) return;
+    reviewStateGetterRef.current = () => ({ rowChecked, rowEdits });
+    return () => {
+      reviewStateGetterRef.current = null;
+    };
+  }, [reviewStateGetterRef, rowChecked, rowEdits]);
+
+  const computeDefaultCheckedForTable = (tb: DataTableDiff): Record<string, boolean> => {
+    const out: Record<string, boolean> = {};
+    if (tb.skipped_reason) return out;
+    const mode = tb.sync_mode || '';
+    const defIns = mode === 'insert_only' || mode === 'upsert' || mode === 'full_sync' ? true : syncInsert;
+    const defUpd = mode === 'upsert' || mode === 'full_sync' ? true : mode === 'insert_only' ? false : syncUpdate;
+    const defDel = mode === 'full_sync' ? true : mode === 'insert_only' || mode === 'upsert' ? false : syncDelete;
+    tb.diffs.forEach((row, idx) => {
+      const key = rowKey(tb.table, idx);
+      if (row.kind === 'insert') out[key] = defIns;
+      else if (row.kind === 'update') out[key] = defUpd;
+      else out[key] = defDel;
+    });
+    return out;
+  };
+
+  // 全量新比对会话时重置全部预览行勾选状态（局部单表重跑不触发全量重置，保留其他表进度）
   useEffect(() => {
     const nextChecked: Record<string, boolean> = {};
     for (const tb of report.tables) {
-      if (tb.skipped_reason) continue;
-      const mode = tb.sync_mode || '';
-      const defIns = mode === 'insert_only' || mode === 'upsert' || mode === 'full_sync' ? true : syncInsert;
-      const defUpd = mode === 'upsert' || mode === 'full_sync' ? true : mode === 'insert_only' ? false : syncUpdate;
-      const defDel = mode === 'full_sync' ? true : mode === 'insert_only' || mode === 'upsert' ? false : syncDelete;
-      tb.diffs.forEach((row, idx) => {
-        const key = rowKey(tb.table, idx);
-        if (row.kind === 'insert') nextChecked[key] = defIns;
-        else if (row.kind === 'update') nextChecked[key] = defUpd;
-        else nextChecked[key] = defDel;
-      });
+      Object.assign(nextChecked, computeDefaultCheckedForTable(tb));
     }
     setRowChecked(nextChecked);
     setRowEdits({});
     setEditingCell(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report]);
+  }, [reportSessionKey]);
+
+  // 单表 / 局部重跑完成时，仅刷新被更新那几张表的勾选与改值，绝不影响其他表
+  useEffect(() => {
+    if (!partialRefresh || partialRefresh.nonce === 0 || partialRefresh.tables.length === 0) return;
+    const targetLow = new Set(partialRefresh.tables.map((t) => t.toLowerCase()));
+    setRowChecked((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const tbl = k.split('::')[0]?.toLowerCase() ?? '';
+        if (!targetLow.has(tbl)) next[k] = v;
+      }
+      for (const tb of report.tables) {
+        if (targetLow.has(tb.table.toLowerCase())) {
+          Object.assign(next, computeDefaultCheckedForTable(tb));
+        }
+      }
+      return next;
+    });
+    setRowEdits((prev) => {
+      const next: Record<string, RowEditState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const tbl = k.split('::')[0]?.toLowerCase() ?? '';
+        if (!targetLow.has(tbl)) next[k] = v;
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partialRefresh?.nonce]);
+
+  // 导入比对快照时还原逐行勾选与单元格改值进度
+  useEffect(() => {
+    if (!restoredReview || restoredReview.nonce === 0) return;
+    if (restoredReview.rowChecked) {
+      setRowChecked(restoredReview.rowChecked);
+    }
+    if (restoredReview.rowEdits) {
+      setRowEdits(restoredReview.rowEdits);
+    }
+    setEditingCell(null);
+  }, [restoredReview]);
 
   // 当用户切换全局 INSERT / UPDATE / DELETE 开关时，同步联动更新对应类型行的勾选状态（方便一键批量勾选或取消）
   const toggleGlobalKind = (kind: 'insert' | 'update' | 'delete', checked: boolean) => {
@@ -691,6 +784,28 @@ export function DataDiffReviewGrid({
                           {!skipped && !hasDiff && (
                             <span className="text-[10px] text-[var(--accent-success)]">一致</span>
                           )}
+                          {onRerunSingleTable && (
+                            <button
+                              type="button"
+                              disabled={Boolean(rerunningTables[tb.table.toLowerCase()])}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRerunSingleTable(tb.table);
+                              }}
+                              title={`仅重跑此表 (${tb.table})，原地刷新，不动其他表`}
+                              className={`p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--accent-primary)] cursor-pointer ${
+                                rerunningTables[tb.table.toLowerCase()]
+                                  ? 'opacity-100 text-[var(--accent-primary)]'
+                                  : 'opacity-0 group-hover:opacity-100'
+                              }`}
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${
+                                  rerunningTables[tb.table.toLowerCase()] ? 'animate-spin' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -818,11 +933,18 @@ export function DataDiffReviewGrid({
               <DiffColumnInsightsBar
                 table={currentTable}
                 compareOpts={compareOpts}
-                onIgnoreColumn={onIgnoreColumn}
-                onPatchCompareOptions={onPatchCompareOptions}
-                onUpsertTemporalOverride={onUpsertTemporalOverride}
+                onIgnoreColumn={(t, c) => onIgnoreColumn(t, c)}
+                onPatchCompareOptions={(p, h) => onPatchCompareOptions(p, h)}
+                onUpsertTemporalOverride={(r, h) => onUpsertTemporalOverride(r, h)}
                 onJumpToTransform={onJumpToTransform}
+                onRerunCurrentTable={onRerunSingleTable}
+                onRerunDiffTables={onRerunDiffTables}
                 onRerunCompare={onRerunCompare}
+                diffTablesCount={
+                  report.tables.filter(
+                    (t) => !t.skipped_reason && (t.insert_count > 0 || t.update_count > 0 || t.delete_count > 0),
+                  ).length
+                }
                 pendingRerunHint={pendingRerunHint}
               />
 
@@ -1098,6 +1220,18 @@ export function DataDiffReviewGrid({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onExportSnapshot && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onExportSnapshot}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
+              title="将当前比对结果、规则与逐行勾选/改值进度压缩导出为 .dbdiff.json.gz 快照，下次 0 秒打开续审"
+            >
+              <FolderDown className="w-3.5 h-3.5 text-sky-400" />
+              导出快照
+            </button>
+          )}
           <button
             type="button"
             disabled={busy}
@@ -1172,12 +1306,18 @@ export function DataDiffReviewGrid({
         </div>
       </div>
 
-      {/* 单元格三向裁决与在线编辑弹窗 */}
+      {/* 单元格三向裁决、在线编辑与所见即所得规则实时试算弹窗 */}
       <CellDiffEditorModal
         target={editingCell}
         onClose={() => setEditingCell(null)}
         onCommit={handleCommitCellEdit}
         onResetCell={handleResetCellEdit}
+        compareOpts={compareOpts}
+        transforms={transforms}
+        onSaveTemporalOverride={onUpsertTemporalOverride}
+        onPatchCompareOptions={onPatchCompareOptions}
+        onAddTransformRule={onAddTransformRule}
+        onIgnoreColumn={onIgnoreColumn}
       />
     </>
   );

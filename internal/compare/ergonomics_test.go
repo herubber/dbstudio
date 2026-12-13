@@ -1,11 +1,14 @@
 package compare
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"dbstudio/internal/core"
+	"dbstudio/internal/job"
 	"dbstudio/internal/pipeline"
 	"dbstudio/internal/storage"
 )
@@ -427,4 +430,163 @@ func TestDBBak_MultiCompressionModes(t *testing.T) {
 		}
 	}
 }
+
+// TestTemporalAllowZeroOffset_AndOverShiftDiagnosis 验证真实跨库混合新老行场景：
+// 同一列同时存在 -8h 历史偏移行、0001-01-01 LMT 秒偏移正常行与 2023-03-25+08 正常行
+func TestTemporalAllowZeroOffset_AndOverShiftDiagnosis(t *testing.T) {
+	// 样本 1：历史双重扣减 -8h 老行
+	s1 := core.TemporalValueOf("2021-11-19T15:51:09.0454242+08:00", "timestamptz", 0)
+	d1 := core.TemporalValueOf("2021-11-19 07:51:09.045424+08", "timestamptz", 0)
+	// 样本 2：公元 1 年上海 LMT 秒偏移（08:05:43+08:05:43 == 00:00:00Z）
+	s2 := core.TemporalValueOf("0001-01-01T00:00:00Z", "timestamptz", 0)
+	d2 := core.TemporalValueOf("0001-01-01 08:05:43+08:05:43", "timestamptz", 0)
+	// 样本 3：正常 UTC vs +08 同一瞬间（16:00Z == 次日 00:00+08）
+	s3 := core.TemporalValueOf("2023-03-24T16:00:00Z", "timestamptz", 0)
+	d3 := core.TemporalValueOf("2023-03-25 00:00:00+08", "timestamptz", 0)
+	// 样本 4：真实业务修改（相差 5 分钟）
+	s4 := core.TemporalValueOf("2023-03-24T16:05:00Z", "timestamptz", 0)
+	d4 := core.TemporalValueOf("2023-03-25 00:00:00+08", "timestamptz", 0)
+
+	// 1. 仅配 -480 且不开启 AllowZeroOffset：样本 1 相等，但样本 2/3 被反推成不等且精准归因为 offset_over_shifted
+	onlyShift := CompareOptions{TemporalOffsetMinutes: -480}
+	if !valuesEqualWithOptions(s1, d1, onlyShift) {
+		t.Fatalf("样本 1 在 -480m 下应判等")
+	}
+	if valuesEqualWithOptions(s2, d2, onlyShift) {
+		t.Fatalf("未开 AllowZeroOffset 时样本 2 应被 -480m 推成不等")
+	}
+	if diag := diagnoseCellDiffDetail(s2, d2, onlyShift); diag.reason != "offset_over_shifted" {
+		t.Fatalf("样本 2 预期诊断 offset_over_shifted，实际: %+v", diag)
+	}
+	if diag := diagnoseCellDiffDetail(s3, d3, onlyShift); diag.reason != "offset_over_shifted" {
+		t.Fatalf("样本 3 预期诊断 offset_over_shifted，实际: %+v", diag)
+	}
+
+	// 2. 开启 TemporalAllowZeroOffset：样本 1/2/3 全部判等，而真实修改（样本 4）绝不被误吞
+	mixedOpts := CompareOptions{TemporalOffsetMinutes: -480, TemporalAllowZeroOffset: true}
+	if !valuesEqualWithOptions(s1, d1, mixedOpts) {
+		t.Fatalf("混合模式应兼容 -8h 老行")
+	}
+	if !valuesEqualWithOptions(s2, d2, mixedOpts) {
+		t.Fatalf("混合模式应兼容 0001-01-01 +08:05:43 正常行")
+	}
+	if !valuesEqualWithOptions(s3, d3, mixedOpts) {
+		t.Fatalf("混合模式应兼容 2023-03-24T16:00:00Z vs 2023-03-25 00:00:00+08 正常行")
+	}
+	if valuesEqualWithOptions(s4, d4, mixedOpts) {
+		t.Fatalf("混合模式绝不可误吞相差 5 分钟的真实业务修改")
+	}
+}
+
+// TestCellRuleEval_TemporalAndSeparatorTransform 验证单元格实时规则试算引擎与正式引擎完全一致
+func TestCellRuleEval_TemporalAndSeparatorTransform(t *testing.T) {
+	svc := &Service{}
+
+	// 1. 路径分隔符差异：先识别 separator_diff，再叠加 replace(\ -> /) 后判等通过
+	res1, err := svc.TestCellRule(CellRuleTestRequest{
+		Table:       "AttachFile",
+		Column:      "FilePath",
+		SourceValue: `uploads\20230317\demo.pdf`,
+		TargetValue: `uploads/20230317/demo.pdf`,
+		Options:     CompareOptions{ApplyTransformsBeforeCompare: true},
+	})
+	if err != nil {
+		t.Fatalf("TestCellRule 失败: %v", err)
+	}
+	if res1.Equal || !res1.DetectedSeparatorDiff || res1.Reason != "separator_diff" {
+		t.Fatalf("预期未加变换时识别 separator_diff，实际: %+v", res1)
+	}
+
+	res2, err := svc.TestCellRule(CellRuleTestRequest{
+		Table:       "AttachFile",
+		Column:      "FilePath",
+		SourceValue: `uploads\20230317\demo.pdf`,
+		TargetValue: `uploads/20230317/demo.pdf`,
+		Options:     CompareOptions{ApplyTransformsBeforeCompare: true},
+		Transforms: []pipeline.ColumnTransformRule{
+			{Table: "AttachFile", Column: "FilePath", Op: "replace", From: `\`, To: `/`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("TestCellRule 带变换失败: %v", err)
+	}
+	if !res2.Equal || !res2.TransformApplied || res2.TransformedSource != "uploads/20230317/demo.pdf" {
+		t.Fatalf("预期叠加 replace 后判等通过，实际: %+v", res2)
+	}
+
+	// 2. 时间单元格在全局 -480 下触发 offset_over_shifted，勾选 AllowZeroOffset 后立刻通过
+	res3, err := svc.TestCellRule(CellRuleTestRequest{
+		Table:       "Department",
+		Column:      "UpdateTime",
+		SourceValue: "0001-01-01T00:00:00Z",
+		TargetValue: "0001-01-01 08:05:43+08:05:43",
+		Options:     CompareOptions{TemporalOffsetMinutes: -480},
+	})
+	if err != nil {
+		t.Fatalf("时间试算失败: %v", err)
+	}
+	if res3.Equal || res3.Reason != "offset_over_shifted" || !res3.DetectedTemporal {
+		t.Fatalf("预期识别 offset_over_shifted，实际: %+v", res3)
+	}
+
+	allowTrue := true
+	offNeg8 := -480
+	res4, err := svc.TestCellRule(CellRuleTestRequest{
+		Table:       "Department",
+		Column:      "UpdateTime",
+		SourceValue: "0001-01-01T00:00:00Z",
+		TargetValue: "0001-01-01 08:05:43+08:05:43",
+		Options: CompareOptions{
+			TemporalOverrides: []TemporalColumnRule{
+				{Table: "Department", Column: "UpdateTime", OffsetMinutes: &offNeg8, AllowZeroOffset: &allowTrue},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("单列覆盖试算失败: %v", err)
+	}
+	if !res4.Equal {
+		t.Fatalf("开启 AllowZeroOffset 单列覆盖后应判等通过，实际: %+v", res4)
+	}
+}
+
+// TestStartDataCompareJob_AsyncAndArtifact 验证异步数据比对任务进度、产物落盘与结构化报告还原
+func TestStartDataCompareJob_AsyncAndArtifact(t *testing.T) {
+	h := newTestCompareHarness(t)
+	srcID := h.addSQLiteDB(t, "async_src",
+		`CREATE TABLE t1 (id INTEGER PRIMARY KEY, val TEXT)`,
+		`INSERT INTO t1 VALUES (1, 'a'), (2, 'b_new')`,
+		`CREATE TABLE t2 (id INTEGER PRIMARY KEY, val TEXT)`,
+		`INSERT INTO t2 VALUES (10, 'only_src')`,
+	)
+	dstID := h.addSQLiteDB(t, "async_dst",
+		`CREATE TABLE t1 (id INTEGER PRIMARY KEY, val TEXT)`,
+		`INSERT INTO t1 VALUES (1, 'a'), (2, 'b_old')`,
+		`CREATE TABLE t2 (id INTEGER PRIMARY KEY, val TEXT)`,
+	)
+
+	rec, err := h.cmp.StartDataCompareJob(DataCompareRequest{
+		Source: EndpointRef{Kind: "database", ConnID: srcID},
+		Target: EndpointRef{Kind: "database", ConnID: dstID},
+	})
+	if err != nil {
+		t.Fatalf("提交异步数据比对任务失败: %v", err)
+	}
+	if rec.Kind != job.KindDataCompare {
+		t.Fatalf("预期任务类型为 data_compare，实际: %s", rec.Kind)
+	}
+	artPath := h.waitJobArtifact(t, rec.ID)
+	raw, err := os.ReadFile(artPath)
+	if err != nil {
+		t.Fatalf("读取异步比对产物失败: %v", err)
+	}
+	var report DataCompareReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("反序列化 DataCompareReport 失败: %v", err)
+	}
+	if report.TotalInsert != 1 || report.TotalUpdate != 1 || len(report.Tables) != 2 {
+		t.Fatalf("异步比对汇总不符预期: %+v", report)
+	}
+}
+
 
