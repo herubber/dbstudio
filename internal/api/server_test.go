@@ -403,6 +403,15 @@ func TestBasePathIndexHTMLInjectionAndRedirect(t *testing.T) {
 	if !strings.Contains(body2, `<base href="/dbstudio/" />`) || !strings.Contains(body2, `window.__DBSTUDIO_BASE__="/dbstudio"`) {
 		t.Fatalf("通过 X-Forwarded-Prefix 自动识别前缀失败: body=%s", body2)
 	}
+
+	// 场景 3：不存在的静态资源（.js / assets/*）必须返回 404，严禁 SPA fallback 返回 text/html
+	for _, missing := range []string{"/assets/not-found.js", "/dbstudio/assets/not-found.js", "/vendor.css"} {
+		recMiss := httptest.NewRecorder()
+		srvAuto.Handler().ServeHTTP(recMiss, httptest.NewRequest(http.MethodGet, missing, nil))
+		if recMiss.Code != http.StatusNotFound {
+			t.Fatalf("缺失静态资源 %s 应返回 404，实际 code=%d ct=%q", missing, recMiss.Code, recMiss.Header().Get("Content-Type"))
+		}
+	}
 }
 
 func strconvQuote(s string) string {

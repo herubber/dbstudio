@@ -247,9 +247,30 @@ func (s *Server) registerStaticFallback() {
 				return
 			}
 		}
-		// SPA 路由回退至 index.html（同样注入反代子路径基址）
+		// 对 /assets/* 或明确带静态文件扩展名的未命中请求直接返回 404，
+		// 绝不回退返回 index.html（避免浏览器报隐晦的 MIME type text/html 错误掩盖真实路径问题）。
+		if isStaticAssetPath(cleaned) {
+			http.NotFound(w, r)
+			return
+		}
+		// 其余无扩展名 SPA 前端路由回退至 index.html（同样注入反代子路径基址）
 		serveIndexHTML(w, r, webFS, s.cfg.BasePath)
 	})
+}
+
+func isStaticAssetPath(cleaned string) bool {
+	if strings.HasPrefix(cleaned, "assets/") {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(cleaned))
+	switch ext {
+	case ".js", ".mjs", ".cjs", ".css", ".map", ".wasm",
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".avif",
+		".woff", ".woff2", ".ttf", ".eot", ".otf",
+		".json", ".xml", ".txt", ".pdf", ".zip":
+		return true
+	}
+	return false
 }
 
 // serveIndexHTML 输出 index.html，并在配置了 --base-path 或反代透传 X-Forwarded-Prefix 时动态注入
