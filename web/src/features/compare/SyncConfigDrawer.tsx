@@ -33,6 +33,7 @@ import {
   type ValidateWhereItemResult,
 } from '@/shared/api/types';
 import { ColumnTagPicker } from '@/shared/ui/ColumnTagPicker';
+import { FloatingPopover } from '@/shared/ui/FloatingPopover';
 import { Modal } from '@/shared/ui/Modal';
 import { toast } from '@/shared/ui/Toast';
 import { TransformRulesEditor } from '@/shared/ui/TransformRulesEditor';
@@ -40,6 +41,7 @@ import { downloadTextFile } from '@/features/result-grid/cellFormat';
 import {
   autoQuoteWhereColumns,
   extractReferencedColumnsFromWhere,
+  quoteIdentForDialect,
 } from './dialectWhereUtils';
 import { TemporalRulesPanel } from './TemporalRulesPanel';
 import { WhereInputAssist } from './WhereInputAssist';
@@ -172,6 +174,14 @@ export function SyncConfigDrawer({
   const [validatingAll, setValidatingAll] = useState(false);
   const [countMatches, setCountMatches] = useState(false);
   const [testSinceExpr, setTestSinceExpr] = useState('');
+
+  // 特征徽章明细浮层状态（点击 时间×N 或 L1/L2 弹出具体时间列名与外键父表详情）
+  const badgeAnchorRef = useRef<HTMLElement | null>(null);
+  const [badgePopover, setBadgePopover] = useState<{
+    kind: 'temporal' | 'fk';
+    table: string;
+    meta: CompareTableMeta;
+  } | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -1022,8 +1032,9 @@ export function SyncConfigDrawer({
                 <input
                   value={testSinceExpr}
                   onChange={(e) => setTestSinceExpr(e.target.value)}
-                  placeholder="测试 {{since}} 如 -24h (留空用当前时间)"
-                  className="w-48 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[10px]"
+                  title="测试 {{since}} 占位符代入值（支持相对时长如 -24h / -7d 或具体日期时间；留空默认按当前时刻代入 WHERE 预检）"
+                  placeholder="测试 {{since}} 如 -24h (默认当前)"
+                  className="w-60 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[10px]"
                 />
                 <label
                   className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)] cursor-pointer"
@@ -1051,6 +1062,13 @@ export function SyncConfigDrawer({
                 </button>
               </div>
             </div>
+
+            {/* 文件 / .dbbak 源端过滤分工提示 */}
+            {(sourceEndpoint.kind === 'file' || sourceEndpoint.kind === 'dbbak') && (
+              <div className="px-2.5 py-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-200">
+                提示：当前源端为 <strong>{sourceEndpoint.kind === 'file' ? '数据文件' : '.dbbak 备份包'}</strong>，源端行过滤可在主界面源端面板使用「可视化行条件过滤」配置；下方忽略列、匹配键、时间语义、列变换与目标库 WHERE 均同样完整生效。
+              </div>
+            )}
 
             {/* 顶部批量操作条（多选 ≥ 1 张表时出现） */}
             {selectedTableList.length > 0 && (
@@ -1110,7 +1128,8 @@ export function SyncConfigDrawer({
                     <input
                       value={batchSrcWhere}
                       onChange={(e) => setBatchSrcWhere(e.target.value)}
-                      placeholder="批量源端 WHERE (空=清空)"
+                      title="为已勾选的表批量设置源端 WHERE 条件（留空点击「应用源」可批量清空；自动按源库方言补齐列名引号）"
+                      placeholder="批量源端 WHERE (留空=清空)"
                       className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
                     />
                     <button
@@ -1127,6 +1146,7 @@ export function SyncConfigDrawer({
                     <input
                       value={batchDstWhere}
                       onChange={(e) => setBatchDstWhere(e.target.value)}
+                      title="为已勾选的表批量设置目标端 WHERE（增量场景建议留空，引擎将自动走目标主键 IN 分批点查防撞主键）"
                       placeholder="批量目标 WHERE"
                       className="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
                     />
@@ -1319,21 +1339,47 @@ export function SyncConfigDrawer({
                                 </span>
                               ) : null}
                               {meta.temporal_columns.length > 0 && (
-                                <span
-                                  className="px-1 rounded bg-sky-500/15 text-sky-300"
-                                  title={`时间列: ${meta.temporal_columns.join(', ')}`}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    badgeAnchorRef.current = e.currentTarget;
+                                    setBadgePopover((prev) =>
+                                      prev?.kind === 'temporal' && prev.table === tName
+                                        ? null
+                                        : { kind: 'temporal', table: tName, meta },
+                                    );
+                                  }}
+                                  className="px-1 rounded bg-sky-500/18 hover:bg-sky-500/30 text-sky-300 cursor-pointer transition-colors"
+                                  title={`时间列 (${meta.temporal_columns.length}): ${meta.temporal_columns.join(', ')} — 点击查看明细并一键插入 WHERE 或配时间规则`}
                                 >
                                   时间×{meta.temporal_columns.length}
-                                </span>
+                                </button>
                               )}
                               {(meta.fk_level > 0 || meta.has_self_fk) && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1 rounded bg-purple-500/15 text-purple-300"
-                                  title={meta.has_self_fk ? '包含自引用外键（同步自动收敛）' : `外键拓扑层级 L${meta.fk_level}`}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    badgeAnchorRef.current = e.currentTarget;
+                                    setBadgePopover((prev) =>
+                                      prev?.kind === 'fk' && prev.table === tName
+                                        ? null
+                                        : { kind: 'fk', table: tName, meta },
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-0.5 px-1 rounded bg-purple-500/18 hover:bg-purple-500/30 text-purple-300 cursor-pointer transition-colors"
+                                  title={
+                                    meta.fk_parents?.length
+                                      ? `外键拓扑层级 L${meta.fk_level} · 依赖父表: ${meta.fk_parents.join(', ')}（点击查看详情）`
+                                      : meta.has_self_fk
+                                        ? '包含自引用外键（同步自动多轮收敛，点击查看详情）'
+                                        : `外键拓扑层级 L${meta.fk_level}（点击查看详情）`
+                                  }
                                 >
                                   <Layers className="w-2 h-2" />
                                   {meta.has_self_fk ? '自引用' : `L${meta.fk_level}`}
-                                </span>
+                                </button>
                               )}
                               {(meta.source_only_count > 0 || meta.target_only_count > 0) && (
                                 <span
@@ -1448,8 +1494,166 @@ export function SyncConfigDrawer({
             </div>
 
             <div className="text-[11px] text-[var(--text-muted)]">
-              提示：支持用顶部「按包含字段筛选」+「全选」一次性批量设 WHERE/忽略列；支持 `{'{{since}}'}` 与自动记忆的上次同步高水位线 `{'{{last_sync_at}}'}`；目标端 WHERE 留空且仅源端有窗口时自动走主键 `IN` 分批点查，既免扫大表又绝不撞主键。
+              提示：点击「时间×N」或「L1/L2」徽章可查看具体时间列与外键依赖父表；支持用顶部「按包含字段筛选」+「全选」批量设 WHERE/忽略列；支持 `{'{{since}}'}` 与高水位线 `{'{{last_sync_at}}'}`；目标端 WHERE 留空且仅源端有窗口时自动走主键 `IN` 分批点查，既免扫大表又绝不撞主键。
             </div>
+
+            {/* 特征徽章点击明细浮层（时间列列表 / 外键依赖父表详情） */}
+            <FloatingPopover
+              open={Boolean(badgePopover)}
+              anchorRef={badgeAnchorRef}
+              onClose={() => setBadgePopover(null)}
+              width={320}
+              estimatedHeight={200}
+            >
+              {badgePopover && (
+                <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2.5 space-y-2 text-[11px]">
+                  {badgePopover.kind === 'temporal' ? (
+                    <>
+                      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
+                        <span className="font-semibold text-sky-300 inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          {badgePopover.table} 的时间列 ({badgePopover.meta.temporal_columns.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBadgePopover(null)}
+                          className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          关闭
+                        </button>
+                      </div>
+                      <div className="space-y-1 max-h-48 overflow-y-auto">
+                        {badgePopover.meta.temporal_columns.map((colName) => {
+                          const colMeta = badgePopover.meta.columns.find(
+                            (c) => c.name.toLowerCase() === colName.toLowerCase(),
+                          );
+                          const srcColName = colMeta?.source_name || colName;
+                          return (
+                            <div
+                              key={colName}
+                              className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)]/70"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono-code font-medium truncate">{colName}</div>
+                                {colMeta?.data_type && (
+                                  <div className="text-[9px] text-[var(--text-muted)] font-mono-code">
+                                    {colMeta.source_type || colMeta.data_type}
+                                    {colMeta.target_type && colMeta.target_type !== colMeta.source_type
+                                      ? ` → ${colMeta.target_type}`
+                                      : ''}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const q = quoteIdentForDialect(srcColName, inspectMeta?.source_dialect);
+                                    upsertTableRule(badgePopover.table, {
+                                      source_where: `${q} >= '{{since}}'`,
+                                    });
+                                    setBadgePopover(null);
+                                    toast.success(`已为 ${badgePopover.table} 填入源端窗口条件 ${q} >= '{{since}}'`);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-sky-500/18 hover:bg-sky-500/30 text-sky-200 text-[10px] cursor-pointer"
+                                  title="直接写入该表的源端增量 WHERE"
+                                >
+                                  + WHERE
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const existing = options.temporal_overrides ?? [];
+                                    const hasIt = existing.some(
+                                      (ov) =>
+                                        (ov.table || '*').toLowerCase() === badgePopover.table.toLowerCase() &&
+                                        ov.column.toLowerCase() === colName.toLowerCase(),
+                                    );
+                                    if (!hasIt) {
+                                      onOptionsChange({
+                                        ...options,
+                                        temporal_semantic_equal: true,
+                                        temporal_overrides: [
+                                          ...existing,
+                                          { table: badgePopover.table, column: colName },
+                                        ],
+                                      });
+                                    }
+                                    setBadgePopover(null);
+                                    setTab('semantics');
+                                  }}
+                                  className="px-1.5 py-0.5 rounded border border-[var(--accent-primary)]/50 text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/15 text-[10px] cursor-pointer"
+                                  title="跳转到「比对语义与时间规则」为此列单独定制偏移/容差/哨兵空值规则"
+                                >
+                                  配规则
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
+                        <span className="font-semibold text-purple-300 inline-flex items-center gap-1">
+                          <Layers className="w-3.5 h-3.5" />
+                          {badgePopover.table} 外键拓扑详情
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBadgePopover(null)}
+                          className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          关闭
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+                        <div>
+                          外键层级：
+                          <strong className="text-purple-300 font-mono-code">L{badgePopover.meta.fk_level}</strong>
+                          {badgePopover.meta.has_self_fk && (
+                            <span className="ml-1.5 px-1 py-0.2 rounded bg-purple-500/20 text-purple-200 text-[10px]">
+                              含自引用外键（自动多轮收敛）
+                            </span>
+                          )}
+                        </div>
+                        {badgePopover.meta.fk_parents && badgePopover.meta.fk_parents.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              直接依赖父表（写入时引擎自动先写父表、删除时先删子表）：
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {badgePopover.meta.fk_parents.map((pName) => (
+                                <button
+                                  key={pName}
+                                  type="button"
+                                  onClick={() => {
+                                    setTableSearch(pName);
+                                    setBadgePopover(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/35 text-purple-200 font-mono-code text-[10px] cursor-pointer"
+                                  title={`点击筛选定位到父表 ${pName}`}
+                                >
+                                  {pName}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            仅存在表内自引用外键，不依赖其他外部父表。
+                          </div>
+                        )}
+                        <div className="text-[10px] text-[var(--text-muted)] pt-1 border-t border-[var(--border-subtle)]/60">
+                          若单独同步子表且目标库缺父表行，请连带同步父表或在割接保护/执行弹窗中勾选「临时关闭外键检查」。
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </FloatingPopover>
           </div>
         )}
 

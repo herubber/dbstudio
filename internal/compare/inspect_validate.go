@@ -64,6 +64,7 @@ type CompareTableMeta struct {
 	SourceOnlyCount int                 `json:"source_only_count"`
 	TargetOnlyCount int                 `json:"target_only_count"`
 	FKLevel         int                 `json:"fk_level"`
+	FKParents       []string            `json:"fk_parents" nullable:"false"`
 	HasSelfFK       bool                `json:"has_self_fk"`
 }
 
@@ -563,6 +564,14 @@ func buildCompareTableMeta(
 		TemporalColumns: []string{},
 		Columns:         []CompareColumnMeta{},
 		FKLevel:         fkLevel,
+		FKParents:       []string{},
+	}
+	fkRefSchema := dstTS
+	if fkRefSchema == nil {
+		fkRefSchema = srcTS
+	}
+	if parents := extractFKParentNames(fkRefSchema); len(parents) > 0 {
+		meta.FKParents = parents
 	}
 	switch {
 	case srcTS != nil && dstTS != nil:

@@ -25,6 +25,7 @@ interface ReasonMeta {
 
 const REASON_META: Record<string, ReasonMeta> = {
   offset_over_shifted: { label: '固定偏移反推不等', badgeCls: 'bg-orange-500/22 text-orange-300 border-orange-500/45' },
+  temporal_sentinel_null: { label: '哨兵空时间 vs NULL', badgeCls: 'bg-teal-500/22 text-teal-300 border-teal-500/45' },
   tz_offset: { label: '时区表示差异', badgeCls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
   tz_shifted: { label: '固定时差偏移', badgeCls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
   temporal_precision: { label: '时间精度差', badgeCls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
@@ -124,6 +125,44 @@ export function DiffColumnInsightsBar({
             </button>
           </span>
         );
+      case 'temporal_sentinel_null': {
+        const sampleText = String(st.sample_source ?? st.sample_target ?? '');
+        const sentinelDate = sampleText.startsWith('1900-01-01')
+          ? '1900-01-01'
+          : sampleText.startsWith('1970-01-01')
+            ? '1970-01-01'
+            : '0001-01-01';
+        return (
+          <span className="inline-flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                onUpsertTemporalOverride(
+                  { table: table.table, column: st.column, null_sentinels: [sentinelDate] },
+                  `已设置 ${table.table}.${st.column} 的哨兵时间 ${sentinelDate} 等价于 NULL`,
+                )
+              }
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-teal-500/22 hover:bg-teal-500/35 text-teal-200 cursor-pointer"
+            >
+              <Clock className="w-2.5 h-2.5" /> 仅此列 {sentinelDate}=NULL
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = compareOpts.temporal_null_sentinels ?? [];
+                const next = cur.includes(sentinelDate) ? cur : [...cur, sentinelDate];
+                onPatchCompareOptions(
+                  { temporal_semantic_equal: true, temporal_null_sentinels: next },
+                  `已全局将哨兵时间 ${sentinelDate} 视为等价于 NULL`,
+                );
+              }}
+              className="px-1.5 py-0.2 rounded border border-teal-500/40 text-teal-200 hover:bg-teal-500/20 cursor-pointer"
+            >
+              全局 {sentinelDate}=NULL
+            </button>
+          </span>
+        );
+      }
       case 'empty_vs_null':
         if (compareOpts.treat_empty_as_null) return null;
         return (

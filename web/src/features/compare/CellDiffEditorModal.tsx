@@ -128,6 +128,7 @@ export function CellDiffEditorModal({
   const [tOffsetMin, setTOffsetMin] = useState(0);
   const [tAllowZero, setTAllowZero] = useState(false);
   const [tTolSec, setTTolSec] = useState(0);
+  const [tSentinels, setTSentinels] = useState<string[]>([]);
 
   // 列变换试算草稿
   const [txOp, setTxOp] = useState<ColumnTransformRule['op']>('replace');
@@ -169,6 +170,7 @@ export function CellDiffEditorModal({
     setTOffsetMin(baseOpts.temporal_offset_minutes ?? 0);
     setTAllowZero(Boolean(baseOpts.temporal_allow_zero_offset));
     setTTolSec(baseOpts.temporal_tolerance_seconds ?? 0);
+    setTSentinels(baseOpts.temporal_null_sentinels ?? []);
     setTxtEmptyNull(Boolean(baseOpts.treat_empty_as_null));
     setTxtLineEnd(Boolean(baseOpts.normalize_line_endings));
     setTxtTrimTrail(Boolean(baseOpts.trim_trailing_spaces));
@@ -210,8 +212,9 @@ export function CellDiffEditorModal({
         setTOffsetMin(eff.temporal_offset_minutes ?? 0);
         setTAllowZero(Boolean(eff.temporal_allow_zero_offset));
         setTTolSec(eff.temporal_tolerance_seconds ?? 0);
+        setTSentinels(eff.temporal_null_sentinels ?? []);
 
-        if (data.detected_temporal) {
+        if (data.detected_temporal || data.reason === 'temporal_sentinel_null') {
           setSandboxMode('temporal');
         } else if (data.detected_separator_diff || data.reason === 'separator_diff' || data.reason === 'whitespace_diff') {
           setSandboxMode('transform');
@@ -250,6 +253,7 @@ export function CellDiffEditorModal({
         offset_minutes: tOffsetMin,
         allow_zero_offset: tAllowZero,
         tolerance_seconds: Math.max(0, tTolSec),
+        null_sentinels: tSentinels.length > 0 ? tSentinels : undefined,
       };
       if (scope === 'global') {
         baseOpts.temporal_semantic_equal = true;
@@ -259,6 +263,7 @@ export function CellDiffEditorModal({
         baseOpts.temporal_offset_minutes = tOffsetMin;
         baseOpts.temporal_allow_zero_offset = tAllowZero;
         baseOpts.temporal_tolerance_seconds = Math.max(0, tTolSec);
+        baseOpts.temporal_null_sentinels = tSentinels.length > 0 ? tSentinels : undefined;
       } else {
         const filtered = (baseOpts.temporal_overrides ?? []).filter(
           (r) =>
@@ -305,6 +310,7 @@ export function CellDiffEditorModal({
     tOffsetMin,
     tAllowZero,
     tTolSec,
+    tSentinels,
     txOp,
     txFrom,
     txTo,
@@ -358,6 +364,7 @@ export function CellDiffEditorModal({
     tOffsetMin,
     tAllowZero,
     tTolSec,
+    tSentinels,
     txOp,
     txFrom,
     txTo,
@@ -392,8 +399,9 @@ export function CellDiffEditorModal({
             temporal_offset_minutes: tOffsetMin,
             temporal_allow_zero_offset: tAllowZero,
             temporal_tolerance_seconds: Math.max(0, tTolSec),
+            temporal_null_sentinels: tSentinels.length > 0 ? tSentinels : undefined,
           },
-          `已更新全局时间规则（偏移 ${tOffsetMin}m${tAllowZero ? '·兼0h' : ''} / 误差 ±${tTolSec}s）`,
+          `已更新全局时间规则（偏移 ${tOffsetMin}m${tAllowZero ? '·兼0h' : ''} / 误差 ±${tTolSec}s${tSentinels.length > 0 ? ' / 哨兵=NULL' : ''}）`,
           rerunTarget,
         );
       } else {
@@ -408,8 +416,9 @@ export function CellDiffEditorModal({
             offset_minutes: tOffsetMin,
             allow_zero_offset: tAllowZero,
             tolerance_seconds: Math.max(0, tTolSec),
+            null_sentinels: tSentinels.length > 0 ? tSentinels : undefined,
           },
-          `已添加时间规则覆盖 ${tbl}.${target.colName}（偏移 ${tOffsetMin}m${tAllowZero ? '·兼0h' : ''} / 误差 ±${tTolSec}s）`,
+          `已添加时间规则覆盖 ${tbl}.${target.colName}（偏移 ${tOffsetMin}m${tAllowZero ? '·兼0h' : ''} / 误差 ±${tTolSec}s${tSentinels.length > 0 ? ' / 哨兵=NULL' : ''}）`,
           rerunTarget,
         );
       }
@@ -608,6 +617,24 @@ export function CellDiffEditorModal({
                           一键预填 ±{baselineRes.suggested_tolerance_seconds}s 容差
                         </button>
                       )}
+                      {baselineRes?.reason === 'temporal_sentinel_null' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSandboxMode('temporal');
+                            const rawSample = String(target.originalSourceValue ?? target.targetValue ?? '');
+                            const dt = rawSample.startsWith('1900-01-01')
+                              ? '1900-01-01'
+                              : rawSample.startsWith('1970-01-01')
+                                ? '1970-01-01'
+                                : '0001-01-01';
+                            setTSentinels((prev) => (prev.includes(dt) ? prev : [...prev, dt]));
+                          }}
+                          className="px-2 py-0.5 rounded bg-teal-500/25 hover:bg-teal-500/40 text-teal-100 text-[10px] cursor-pointer"
+                        >
+                          一键启用哨兵空时间 = NULL 试算
+                        </button>
+                      )}
                       {baselineRes?.detected_separator_diff && (
                         <button
                           type="button"
@@ -803,6 +830,30 @@ export function CellDiffEditorModal({
                           className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
                         />
                       </div>
+                    </div>
+
+                    <div className="pt-1 border-t border-[var(--border-subtle)]/60 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="text-[var(--text-muted)]">哨兵默认时间等价 NULL：</span>
+                      {['0001-01-01', '1900-01-01', '1970-01-01'].map((dt) => {
+                        const on = tSentinels.includes(dt);
+                        return (
+                          <button
+                            key={dt}
+                            type="button"
+                            onClick={() =>
+                              setTSentinels((prev) => (on ? prev.filter((x) => x !== dt) : [...prev, dt]))
+                            }
+                            className={`px-1.5 py-0.2 rounded border font-mono-code cursor-pointer ${
+                              on
+                                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
+                                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            {on ? '✓ ' : '+ '}
+                            {dt}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

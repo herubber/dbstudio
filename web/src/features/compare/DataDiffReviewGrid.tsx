@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowDownWideNarrow,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -9,7 +10,6 @@ import {
   Download,
   Edit3,
   FileCode2,
-  FolderDown,
   Loader2,
   Play,
   RefreshCw,
@@ -146,9 +146,8 @@ interface Props {
   onRerunDiffTables?: () => void;
   onRerunCompare?: () => void;
   pendingRerunHint?: string | null;
-  /** 导出全量差异复核表 / 导出完整比对快照 */
+  /** 导出全量差异复核表 */
   onExportDiffReview: (format: 'xlsx' | 'csv') => void;
-  onExportSnapshot?: () => void;
   /** 预览可视化勾选精确行 DML + 逆向 Undo SQL */
   onPreviewCheckedRows: (patches: DataTablePatch[]) => void;
   /** 所见即所得执行可视化勾选并修改过的精确行 */
@@ -201,7 +200,6 @@ export function DataDiffReviewGrid({
   onRerunCompare,
   pendingRerunHint,
   onExportDiffReview,
-  onExportSnapshot,
   onPreviewCheckedRows,
   onApplyCheckedRows,
   onPreviewStreamSQL,
@@ -209,6 +207,7 @@ export function DataDiffReviewGrid({
 }: Props) {
   const [tableSearch, setTableSearch] = useState('');
   const [onlyDiffTables, setOnlyDiffTables] = useState(false);
+  const [tableSortBy, setTableSortBy] = useState<'diff_desc' | 'name'>('diff_desc');
   const [onlyChangedCols, setOnlyChangedCols] = useState(false);
 
   // 逐行勾选状态与单元格级在线编辑状态
@@ -315,13 +314,25 @@ export function DataDiffReviewGrid({
 
   const filteredTables = useMemo(() => {
     const q = tableSearch.trim().toLowerCase();
-    return report.tables.filter((tb) => {
+    const list = report.tables.filter((tb) => {
       const hasDiff = tb.insert_count > 0 || tb.update_count > 0 || tb.delete_count > 0;
       if (onlyDiffTables && (!hasDiff || Boolean(tb.skipped_reason))) return false;
       if (q && !tb.table.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [report.tables, tableSearch, onlyDiffTables]);
+    if (tableSortBy === 'diff_desc') {
+      return [...list].sort((a, b) => {
+        const aSkip = a.skipped_reason ? 1 : 0;
+        const bSkip = b.skipped_reason ? 1 : 0;
+        if (aSkip !== bSkip) return aSkip - bSkip;
+        const aDiff = a.insert_count + a.update_count + a.delete_count;
+        const bDiff = b.insert_count + b.update_count + b.delete_count;
+        if (aDiff !== bDiff) return bDiff - aDiff;
+        return a.table.localeCompare(b.table);
+      });
+    }
+    return [...list].sort((a, b) => a.table.localeCompare(b.table));
+  }, [report.tables, tableSearch, onlyDiffTables, tableSortBy]);
 
   const currentTable: DataTableDiff | null = useMemo(() => {
     if (!activeDataTable) return null;
@@ -690,14 +701,29 @@ export function DataDiffReviewGrid({
         {/* 左侧表汇总勾选栏 */}
         <div className="w-[310px] shrink-0 border-r border-[var(--border-subtle)] flex flex-col bg-[var(--bg-surface)]">
           <div className="shrink-0 p-1.5 border-b border-[var(--border-subtle)] space-y-1.5">
-            <div className="relative">
-              <Search className="w-3 h-3 absolute left-2 top-2 text-[var(--text-muted)]" />
-              <input
-                value={tableSearch}
-                onChange={(e) => setTableSearch(e.target.value)}
-                placeholder="筛选表名..."
-                className="w-full pl-6 pr-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
-              />
+            <div className="flex items-center gap-1">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3 h-3 absolute left-2 top-2 text-[var(--text-muted)]" />
+                <input
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  placeholder="筛选表名..."
+                  className="w-full pl-6 pr-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setTableSortBy((s) => (s === 'diff_desc' ? 'name' : 'diff_desc'))}
+                title={tableSortBy === 'diff_desc' ? '当前按差异行数降序排列（点击切换为按表名字母排序）' : '当前按表名字母排序（点击切换为按差异行数降序）'}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded border text-[10px] shrink-0 cursor-pointer ${
+                  tableSortBy === 'diff_desc'
+                    ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <ArrowDownWideNarrow className="w-3 h-3" />
+                {tableSortBy === 'diff_desc' ? '差异↓' : '表名'}
+              </button>
             </div>
             <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -1220,18 +1246,6 @@ export function DataDiffReviewGrid({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {onExportSnapshot && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onExportSnapshot}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-              title="将当前比对结果、规则与逐行勾选/改值进度压缩导出为 .dbdiff.json.gz 快照，下次 0 秒打开续审"
-            >
-              <FolderDown className="w-3.5 h-3.5 text-sky-400" />
-              导出快照
-            </button>
-          )}
           <button
             type="button"
             disabled={busy}

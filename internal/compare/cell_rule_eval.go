@@ -84,6 +84,10 @@ func (s *Service) TestCellRule(req CellRuleTestRequest) (*CellRuleTestResult, er
 	if equal {
 		if transformApplied {
 			res.Explanation = "应用列变换后，源端预览值与目标端在当前规则下判等通过。"
+		} else if len(colOpts.TemporalNullSentinels) > 0 &&
+			(srcVal.Kind == core.KindNull || dstVal.Kind == core.KindNull) &&
+			srcVal.Kind != dstVal.Kind {
+			res.Explanation = fmt.Sprintf("判等通过（哨兵空时间 %s 已视为等价于 NULL）。", strings.Join(colOpts.TemporalNullSentinels, ", "))
 		} else if colOpts.TemporalOffsetMinutes != 0 && colOpts.TemporalAllowZeroOffset {
 			res.Explanation = fmt.Sprintf("判等通过（已启用 %s 偏移并同时兼容 0 偏移混合行）。", formatOffsetMinutesLabel(colOpts.TemporalOffsetMinutes))
 		} else if colOpts.TemporalOffsetMinutes != 0 {
@@ -125,6 +129,8 @@ func explainCellDiffDiagnosis(diag cellDiffDiagnosis, opts CompareOptions) strin
 		return fmt.Sprintf("存在小幅时间偏差（约 %d 秒），若属合理误差可设置允许误差容差 ±%ds。", diag.suggestedTolSec, diag.suggestedTolSec)
 	case "separator_diff":
 		return `检测到反斜杠 (\) 与正斜杠 (/) 分隔符差异，可添加列变换 replace (\ → /) 并开启「比对前应用变换」。`
+	case "temporal_sentinel_null":
+		return "一端为 NULL、另一端为默认哨兵时间（如 0001-01-01 / 1900-01-01），配置「哨兵时间等价 NULL」即可消除此假差异。"
 	case "empty_vs_null":
 		return "一端为 NULL、另一端为空字符串，开启「空串等价 NULL」即可判等。"
 	case "line_endings":

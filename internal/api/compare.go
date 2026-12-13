@@ -286,6 +286,23 @@ func (s *Server) registerCompareRoutes() {
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-data-apply-rows-start",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/data/apply-rows/start",
+		Summary:     "异步可取消精确行同步（Job Center 实时进度、外键拓扑与循环外键收敛、持久化落盘 Undo 回滚脚本）",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *DataRowPatchHTTPRequest) (*JobRecordResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		rec, err := s.compare.StartDataRowPatchJob(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "compare-data-export-diff",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/compare/data/export-diff",

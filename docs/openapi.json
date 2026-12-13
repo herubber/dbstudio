@@ -1312,6 +1312,15 @@
           "temporal_allow_zero_offset": {
             "type": "boolean"
           },
+          "temporal_null_sentinels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "temporal_offset_minutes": {
             "format": "int64",
             "type": "integer"
@@ -1381,6 +1390,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "fk_parents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "has_self_fk": {
             "type": "boolean"
           },
@@ -1432,6 +1447,7 @@
           "source_only_count",
           "target_only_count",
           "fk_level",
+          "fk_parents",
           "has_self_fk"
         ],
         "type": "object"
@@ -2018,6 +2034,9 @@
               "$ref": "#/components/schemas/DataRowPatchTableAudit"
             },
             "type": "array"
+          },
+          "undo_artifact": {
+            "type": "string"
           },
           "undo_statements": {
             "items": {
@@ -6094,6 +6113,15 @@
           "naive_timezone": {
             "type": "string"
           },
+          "null_sentinels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "offset_minutes": {
             "format": "int64",
             "type": "integer"
@@ -7108,6 +7136,47 @@
           }
         },
         "summary": "所见即所得执行可视化逐行勾选并手工微调过的精确行变更（支持前置 .dbbak 备份、SAVEPOINT 容错与逆向 Undo SQL）",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/data/apply-rows/start": {
+      "post": {
+        "operationId": "compare-data-apply-rows-start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataRowPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "异步可取消精确行同步（Job Center 实时进度、外键拓扑与循环外键收敛、持久化落盘 Undo 回滚脚本）",
         "tags": [
           "compare"
         ]

@@ -790,6 +790,53 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
   const asyncReport = await (await fetch(`${baseUrl}/api/v1/jobs/${asyncCmpJob.id}/artifact`)).json();
   assert(Array.isArray(asyncReport.tables) && asyncReport.tables.length === 1, `异步比对产物异常: ${JSON.stringify(asyncReport)}`);
 
+  // 7e. 哨兵空时间等价 NULL 试算 + 异步精确行同步 Job 与持久化 Undo SQL 产物
+  const sentinelRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/test-cell-rule`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        table: 'orders',
+        column: 'AuditTime',
+        source_value: '0001-01-01T00:00:00Z',
+        target_value: null,
+        options: { temporal_null_sentinels: ['0001-01-01'] },
+      }),
+    })
+  ).json();
+  assert(sentinelRes.equal === true, `哨兵空时间等价 NULL 试算异常: ${JSON.stringify(sentinelRes)}`);
+
+  const asyncPatchJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/data/apply-rows/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        tables: [
+          {
+            table: 'departments',
+            primary_key: ['id'],
+            columns: ['id', 'dept_name'],
+            rows: [{ kind: 'insert', key_values: [199], row_values: [199, '异步精确同步测试部门'] }],
+          },
+        ],
+      }),
+    })
+  ).json();
+  assert(asyncPatchJob.id, `异步精确行同步任务启动失败: ${JSON.stringify(asyncPatchJob)}`);
+  let donePatchJob: any = null;
+  for (let i = 0; i < 40; i++) {
+    donePatchJob = await (await fetch(`${baseUrl}/api/v1/jobs/${asyncPatchJob.id}`)).json();
+    if (donePatchJob.status === 'completed' || donePatchJob.status === 'failed') break;
+    await Bun.sleep(150);
+  }
+  assert(
+    donePatchJob?.status === 'completed' && donePatchJob?.artifact_name?.endsWith('.sql'),
+    `异步精确行任务未生成持久化 Undo 产物: ${JSON.stringify(donePatchJob)}`,
+  );
+  const undoSqlText = await (await fetch(`${baseUrl}/api/v1/jobs/${asyncPatchJob.id}/artifact`)).text();
+  assert(undoSqlText.includes('DELETE FROM') && undoSqlText.includes('199'), `持久化 Undo SQL 内容异常: ${undoSqlText}`);
+
   // 8. Phase 7：执行计划静态诊断 + DBA 监控/权限/变量 + Cron 校验 + 真单二进制 CLI `task-trigger` 触发定期备份
   const expRep = await (
     await fetch(`${baseUrl}/api/v1/dba/explain`, {
@@ -1120,13 +1167,15 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await syncCfgDialog.getByRole('button', { name: /比对语义与时间规则/ }).click();
     await syncCfgDialog.getByLabel('全局固定时间偏移分钟数').waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByText('同时兼容 0 偏移（混合正常行与历史偏移行）').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByText(/哨兵默认时间等价 NULL/).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByLabel('全局允许时间误差秒数').waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '添加单表/单列规则' }).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
-    // 验证页签保活：从双向比对工作室切到「新建查询」页签再切回，仍保持在「数据比对与裁决」模式（状态零丢失）
+    // 验证页签保活与顶栏成对快照按钮：从双向比对工作室切到「新建查询」页签再切回，仍保持在「数据比对与裁决」模式（状态零丢失）
     await page.locator('header').getByRole('button', { name: '新建查询' }).click();
     await page.locator('.cm-content').waitFor({ timeout: 10_000 });
     await page.getByText(/双向比对 ·/).first().click();
+    await page.getByRole('button', { name: '导出快照' }).waitFor({ timeout: 5_000 });
     await page.getByRole('button', { name: '导入快照' }).waitFor({ timeout: 5_000 });
     await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
     // 验证保存迁移方案使用统一模态弹窗而非浏览器原生 prompt

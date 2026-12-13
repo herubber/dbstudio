@@ -226,6 +226,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/data/apply-rows/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 异步可取消精确行同步（Job Center 实时进度、外键拓扑与循环外键收敛、持久化落盘 Undo 回滚脚本） */
+        post: operations["compare-data-apply-rows-start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/data/export-diff": {
         parameters: {
             query?: never;
@@ -1908,6 +1925,7 @@ export interface components {
             naive_timezone?: string;
             normalize_line_endings?: boolean;
             temporal_allow_zero_offset?: boolean;
+            temporal_null_sentinels?: string[] | null;
             /** Format: int64 */
             temporal_offset_minutes?: number;
             temporal_overrides?: components["schemas"]["TemporalColumnRule"][] | null;
@@ -1929,6 +1947,7 @@ export interface components {
             estimated_rows?: number;
             /** Format: int64 */
             fk_level: number;
+            fk_parents: string[];
             has_self_fk: boolean;
             /** @enum {string} */
             presence: "common" | "source_only" | "target_only";
@@ -2126,6 +2145,7 @@ export interface components {
             /** Format: int64 */
             failed_count: number;
             tables: components["schemas"]["DataRowPatchTableAudit"][];
+            undo_artifact?: string;
             undo_statements: string[];
             warnings: string[];
         };
@@ -3241,6 +3261,7 @@ export interface components {
             allow_zero_offset?: boolean;
             column: string;
             naive_timezone?: string;
+            null_sentinels?: string[] | null;
             /** Format: int64 */
             offset_minutes?: number;
             /** @enum {string} */
@@ -3816,6 +3837,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataRowPatchApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-data-apply-rows-start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataRowPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
                 };
             };
             /** @description Error */

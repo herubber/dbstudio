@@ -30,6 +30,21 @@ const TOLERANCE_PRESETS: Array<{ sec: number; label: string }> = [
   { sec: 300, label: '±5分钟' },
 ];
 
+const SENTINEL_PRESETS = ['0001-01-01', '1900-01-01', '1970-01-01'];
+
+function parseSentinelCSV(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,，;\s]+/)) {
+    const t = part.trim();
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
 /**
  * 通用比对语义与灵活时间规则面板：
  * - 上半区：全局统一设置（精度 / 时区模式 / 固定偏移 / 误差范围 / 文本消噪）；
@@ -368,6 +383,56 @@ export function TemporalRulesPanel({
           </div>
         )}
 
+        {/* 哨兵默认空时间等价 NULL（解决 0001-01-01 / 1900-01-01 ↔ NULL 假差异） */}
+        <div className="p-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-[var(--text-primary)]">
+              哨兵默认时间等价 NULL（如老库 `0001-01-01` ↔ 新库 `NULL`）
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {SENTINEL_PRESETS.map((dt) => {
+                const cur = options.temporal_null_sentinels ?? [];
+                const active = cur.includes(dt);
+                return (
+                  <button
+                    key={dt}
+                    type="button"
+                    disabled={!(options.temporal_semantic_equal ?? true)}
+                    onClick={() => {
+                      const next = active ? cur.filter((x) => x !== dt) : [...cur, dt];
+                      onOptionsChange({
+                        ...options,
+                        temporal_null_sentinels: next.length > 0 ? next : undefined,
+                      });
+                    }}
+                    className={`px-1.5 py-0.5 rounded border font-mono-code text-[10px] cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
+                        : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {active ? '✓ ' : '+ '}
+                    {dt}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <input
+            disabled={!(options.temporal_semantic_equal ?? true)}
+            value={(options.temporal_null_sentinels ?? []).join(', ')}
+            onChange={(e) => {
+              const list = parseSentinelCSV(e.target.value);
+              onOptionsChange({
+                ...options,
+                temporal_null_sentinels: list.length > 0 ? list : undefined,
+              });
+            }}
+            placeholder="自定义哨兵日期前缀（逗号分隔，如 0001-01-01, 1900-01-01；留空不启用）"
+            className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] disabled:opacity-45"
+          />
+        </div>
+
         {/* 文本类通用消噪开关 */}
         <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-[var(--border-subtle)]/70 text-[11px] text-[var(--text-secondary)]">
           <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -436,109 +501,147 @@ export function TemporalRulesPanel({
               <div className="col-span-1 text-center">操作</div>
             </div>
             {overrides.map((ov, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                <ComboInput
-                  value={ov.table ?? '*'}
-                  onChange={(v) => updateOverride(idx, { table: v })}
-                  options={tableOptions}
-                  placeholder="表名或 *"
-                  className="col-span-2"
-                  inputClassName="py-1 font-mono-code text-[11px]"
-                />
-                <ComboInput
-                  value={ov.column}
-                  onChange={(v) => updateOverride(idx, { column: v })}
-                  options={getColumnOptionsForTable(ov.table)}
-                  placeholder="时间列名或 *"
-                  className="col-span-2"
-                  inputClassName="py-1 font-mono-code text-[11px]"
-                />
-                <select
-                  value={ov.precision ?? ''}
-                  onChange={(e) =>
-                    updateOverride(idx, {
-                      precision: (e.target.value || undefined) as TemporalColumnRule['precision'],
-                    })
-                  }
-                  className="col-span-2 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
-                >
-                  <option value="">继承全局</option>
-                  <option value="microsecond">微秒 (6位)</option>
-                  <option value="millisecond">毫秒 (3位)</option>
-                  <option value="second">秒级</option>
-                  <option value="exact">严格精确</option>
-                </select>
-                <select
-                  value={ov.tz_mode ?? ''}
-                  onChange={(e) =>
-                    updateOverride(idx, {
-                      tz_mode: (e.target.value || undefined) as TemporalColumnRule['tz_mode'],
-                    })
-                  }
-                  className="col-span-2 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
-                >
-                  <option value="">继承全局</option>
-                  <option value="utc_instant">UTC 绝对瞬间</option>
-                  <option value="assume_tz">无时区按指定时区</option>
-                  <option value="wall_clock">仅比本地墙钟</option>
-                </select>
-                <input
-                  type="number"
-                  step={30}
-                  value={ov.offset_minutes ?? ''}
-                  onChange={(e) =>
-                    updateOverride(idx, {
-                      offset_minutes: e.target.value === '' ? undefined : Number(e.target.value),
-                    })
-                  }
-                  placeholder="-480"
-                  title="固定偏移（分钟，如 -480=-8h，留空继承全局）"
-                  className="col-span-1 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
-                />
-                <select
-                  aria-label={`表 ${ov.table || '*'} 列 ${ov.column || '*'} 是否兼容0偏移`}
-                  value={
-                    ov.allow_zero_offset === undefined
-                      ? ''
-                      : ov.allow_zero_offset
-                        ? 'true'
-                        : 'false'
-                  }
-                  onChange={(e) =>
-                    updateOverride(idx, {
-                      allow_zero_offset:
-                        e.target.value === '' ? undefined : e.target.value === 'true',
-                    })
-                  }
-                  title="当固定偏移非 0 时，是否同时允许原瞬间(0 偏移)判等（兼容混合新老行）"
-                  className="col-span-1 px-1 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
-                >
-                  <option value="">继承</option>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </select>
-                <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  value={ov.tolerance_seconds ?? ''}
-                  onChange={(e) =>
-                    updateOverride(idx, {
-                      tolerance_seconds:
-                        e.target.value === '' ? undefined : Math.max(0, Math.floor(Number(e.target.value))),
-                    })
-                  }
-                  placeholder="继承"
-                  className="col-span-1 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setOverrides(overrides.filter((_, i) => i !== idx))}
-                  className="col-span-1 p-1 rounded text-[var(--text-muted)] hover:text-[var(--accent-danger)] hover:bg-[var(--bg-hover)] flex justify-center cursor-pointer"
-                  title="删除此条时间覆盖规则"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+              <div
+                key={idx}
+                className="space-y-1 p-1.5 rounded border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/50"
+              >
+                <div className="grid grid-cols-12 gap-1.5 items-center">
+                  <ComboInput
+                    value={ov.table ?? '*'}
+                    onChange={(v) => updateOverride(idx, { table: v })}
+                    options={tableOptions}
+                    placeholder="表名或 *"
+                    className="col-span-2"
+                    inputClassName="py-1 font-mono-code text-[11px]"
+                  />
+                  <ComboInput
+                    value={ov.column}
+                    onChange={(v) => updateOverride(idx, { column: v })}
+                    options={getColumnOptionsForTable(ov.table)}
+                    placeholder="时间列名或 *"
+                    className="col-span-2"
+                    inputClassName="py-1 font-mono-code text-[11px]"
+                  />
+                  <select
+                    value={ov.precision ?? ''}
+                    onChange={(e) =>
+                      updateOverride(idx, {
+                        precision: (e.target.value || undefined) as TemporalColumnRule['precision'],
+                      })
+                    }
+                    className="col-span-2 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                  >
+                    <option value="">继承全局</option>
+                    <option value="microsecond">微秒 (6位)</option>
+                    <option value="millisecond">毫秒 (3位)</option>
+                    <option value="second">秒级</option>
+                    <option value="exact">严格精确</option>
+                  </select>
+                  <select
+                    value={ov.tz_mode ?? ''}
+                    onChange={(e) =>
+                      updateOverride(idx, {
+                        tz_mode: (e.target.value || undefined) as TemporalColumnRule['tz_mode'],
+                      })
+                    }
+                    className="col-span-2 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                  >
+                    <option value="">继承全局</option>
+                    <option value="utc_instant">UTC 绝对瞬间</option>
+                    <option value="assume_tz">无时区按指定时区</option>
+                    <option value="wall_clock">仅比本地墙钟</option>
+                  </select>
+                  <input
+                    type="number"
+                    step={30}
+                    value={ov.offset_minutes ?? ''}
+                    onChange={(e) =>
+                      updateOverride(idx, {
+                        offset_minutes: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                    placeholder="-480"
+                    title="固定偏移（分钟，如 -480=-8h，留空继承全局）"
+                    className="col-span-1 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                  />
+                  <select
+                    aria-label={`表 ${ov.table || '*'} 列 ${ov.column || '*'} 是否兼容0偏移`}
+                    value={
+                      ov.allow_zero_offset === undefined
+                        ? ''
+                        : ov.allow_zero_offset
+                          ? 'true'
+                          : 'false'
+                    }
+                    onChange={(e) =>
+                      updateOverride(idx, {
+                        allow_zero_offset:
+                          e.target.value === '' ? undefined : e.target.value === 'true',
+                      })
+                    }
+                    title="当固定偏移非 0 时，是否同时允许原瞬间(0 偏移)判等（兼容混合新老行）"
+                    className="col-span-1 px-1 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
+                  >
+                    <option value="">继承</option>
+                    <option value="true">是</option>
+                    <option value="false">否</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={ov.tolerance_seconds ?? ''}
+                    onChange={(e) =>
+                      updateOverride(idx, {
+                        tolerance_seconds:
+                          e.target.value === '' ? undefined : Math.max(0, Math.floor(Number(e.target.value))),
+                      })
+                    }
+                    placeholder="继承"
+                    className="col-span-1 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setOverrides(overrides.filter((_, i) => i !== idx))}
+                    className="col-span-1 p-1 rounded text-[var(--text-muted)] hover:text-[var(--accent-danger)] hover:bg-[var(--bg-hover)] flex justify-center cursor-pointer"
+                    title="删除此条时间覆盖规则"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[10px]">
+                  <span className="text-[var(--text-muted)]">此列哨兵空时间=NULL：</span>
+                  <input
+                    value={(ov.null_sentinels ?? []).join(', ')}
+                    onChange={(e) => {
+                      const list = parseSentinelCSV(e.target.value);
+                      updateOverride(idx, { null_sentinels: list.length > 0 ? list : undefined });
+                    }}
+                    placeholder="留空继承全局（如 0001-01-01, 1900-01-01）"
+                    className="flex-1 min-w-[200px] px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[10px]"
+                  />
+                  {SENTINEL_PRESETS.map((dt) => {
+                    const cur = ov.null_sentinels ?? [];
+                    const has = cur.includes(dt);
+                    return (
+                      <button
+                        key={dt}
+                        type="button"
+                        onClick={() => {
+                          const next = has ? cur.filter((x) => x !== dt) : [...cur, dt];
+                          updateOverride(idx, { null_sentinels: next.length > 0 ? next : undefined });
+                        }}
+                        className={`px-1 py-0.2 rounded border font-mono-code cursor-pointer ${
+                          has
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
+                            : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {dt}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             ))}
           </div>

@@ -589,4 +589,134 @@ func TestStartDataCompareJob_AsyncAndArtifact(t *testing.T) {
 	}
 }
 
+// TestTemporalNullSentinels_GlobalAndPerColumn 验证哨兵空时间（如 0001-01-01 / 1900-01-01）与 NULL 互判等价及归因
+func TestTemporalNullSentinels_GlobalAndPerColumn(t *testing.T) {
+	svc := &Service{}
+	zeroDotNet := core.TemporalValueOf("0001-01-01T00:00:00Z", "timestamptz", 0)
+	normalDate := core.TemporalValueOf("2026-12-13T10:00:00Z", "timestamptz", 0)
+	nullVal := core.NullValue()
+
+	// 未配置哨兵时：不相等，且归因为 temporal_sentinel_null
+	if valuesEqualWithOptions(zeroDotNet, nullVal, CompareOptions{}) {
+		t.Fatalf("未配哨兵规则时 0001-01-01 不应等于 NULL")
+	}
+	if diag := diagnoseCellDiffDetail(zeroDotNet, nullVal, CompareOptions{}); diag.reason != "temporal_sentinel_null" {
+		t.Fatalf("预期诊断 temporal_sentinel_null，实际: %+v", diag)
+	}
+
+	// 单表/单列配置哨兵 0001-01-01：精准判等，普通日期绝不误判为 NULL
+	perColOpts := CompareOptions{
+		TemporalOverrides: []TemporalColumnRule{
+			{Table: "orders", Column: "AuditTime", NullSentinels: []string{"0001-01-01"}},
+		},
+	}
+	res1, err := svc.TestCellRule(CellRuleTestRequest{
+		Table:       "orders",
+		Column:      "AuditTime",
+		SourceValue: "0001-01-01T00:00:00Z",
+		TargetValue: nil,
+		Options:     perColOpts,
+	})
+	if err != nil || !res1.Equal {
+		t.Fatalf("配置单列哨兵 0001-01-01 后应判等 NULL，实际 err=%v res=%+v", err, res1)
+	}
+	if valuesEqualWithOptions(normalDate, nullVal, CompareOptions{TemporalNullSentinels: []string{"0001-01-01"}}) {
+		t.Fatalf("普通日期绝不可误判为 NULL")
+	}
+}
+
+// TestStartDataRowPatchJob_FKOrderSelfRefAndPersistentUndo 验证外键拓扑序、自引用多轮收敛、持久 Undo 产物与 DisableFKChecks 空安全
+func TestStartDataRowPatchJob_FKOrderSelfRefAndPersistentUndo(t *testing.T) {
+	h := newTestCompareHarness(t)
+	dstID := h.addSQLiteDB(t, "fk_patch_dst",
+		`PRAGMA foreign_keys = ON`,
+		`CREATE TABLE dept (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES dept(id), name TEXT)`,
+		`CREATE TABLE emp (id INTEGER PRIMARY KEY, dept_id INTEGER NOT NULL REFERENCES dept(id), name TEXT)`,
+	)
+
+	// 1. 验证 InspectCompareTables 返回 fk_parents
+	insp, err := h.cmp.InspectCompareTables(h.ctx, InspectCompareTablesRequest{
+		Source: EndpointRef{Kind: "database", ConnID: dstID},
+		Target: EndpointRef{Kind: "database", ConnID: dstID},
+	})
+	if err != nil {
+		t.Fatalf("InspectCompareTables 失败: %v", err)
+	}
+	var foundEmpFK bool
+	for _, tb := range insp.Tables {
+		if strings.EqualFold(tb.Table, "emp") {
+			for _, p := range tb.FKParents {
+				if strings.EqualFold(p, "dept") {
+					foundEmpFK = true
+				}
+			}
+		}
+	}
+	if !foundEmpFK {
+		t.Fatalf("预期 emp.fk_parents 包含 dept，实际: %+v", insp.Tables)
+	}
+
+	// 2. 故意逆序传入子表 emp 在父表 dept 之前，且 dept 子节点在父节点之前；测试异步执行 + 持久 Undo SQL
+	rec, err := h.cmp.StartDataRowPatchJob(DataRowPatchRequest{
+		Target: EndpointRef{Kind: "database", ConnID: dstID},
+		Tables: []DataTablePatch{
+			{
+				Table:      "emp",
+				PrimaryKey: []string{"id"},
+				Columns:    []string{"id", "dept_id", "name"},
+				Rows: []DataRowPatchItem{
+					{Kind: "insert", KeyValues: []any{100}, RowValues: []any{100, 2, "张三"}},
+				},
+			},
+			{
+				Table:      "dept",
+				PrimaryKey: []string{"id"},
+				Columns:    []string{"id", "parent_id", "name"},
+				Rows: []DataRowPatchItem{
+					// 子部门故意排在总部门前，检验自引用多轮收敛
+					{Kind: "insert", KeyValues: []any{2}, RowValues: []any{2, 1, "研发部"}},
+					{Kind: "insert", KeyValues: []any{1}, RowValues: []any{1, nil, "总部"}},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("提交异步精确行任务失败: %v", err)
+	}
+	undoArtPath := h.waitJobArtifact(t, rec.ID)
+	undoBytes, err := os.ReadFile(undoArtPath)
+	if err != nil {
+		t.Fatalf("读取持久化 Undo 脚本失败: %v", err)
+	}
+	undoText := string(undoBytes)
+	// Undo 顺序应先删子表 emp，再删父表 dept
+	lowUndo := strings.ToLower(undoText)
+	empIdx := strings.Index(lowUndo, "delete from emp")
+	deptIdx := strings.Index(lowUndo, "delete from dept")
+	if empIdx < 0 || deptIdx < 0 || empIdx > deptIdx {
+		t.Fatalf("持久化 Undo SQL 应先删子表 emp 再删父表 dept，实际:\n%s", undoText)
+	}
+
+	// 3. 验证同步 ApplyDataRowPatch 开启 DisableFKChecks: true 不发生 rep==nil panic
+	res, err := h.cmp.ApplyDataRowPatch(h.ctx, DataRowPatchRequest{
+		Target:          EndpointRef{Kind: "database", ConnID: dstID},
+		DisableFKChecks: true,
+		Tables: []DataTablePatch{
+			{
+				Table:      "dept",
+				PrimaryKey: []string{"id"},
+				Columns:    []string{"id", "parent_id", "name"},
+				Rows: []DataRowPatchItem{
+					{Kind: "delete", KeyValues: []any{1}, TargetRow: []any{1, nil, "总部"}},
+					{Kind: "delete", KeyValues: []any{2}, TargetRow: []any{2, 1, "研发部"}},
+				},
+			},
+		},
+	})
+	if err != nil || res.AppliedDelete != 2 {
+		t.Fatalf("开启 DisableFKChecks 的同步精确删除应成功且无 panic: err=%v res=%+v", err, res)
+	}
+}
+
+
 

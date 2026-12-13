@@ -450,7 +450,8 @@ export function SourceEndpointPanel({
                   <input
                     value={state.matchKeysText}
                     onChange={(e) => onChange({ ...state, matchKeysText: e.target.value })}
-                    placeholder="匹配键列(留空自动用主键，多列逗号分隔)"
+                    title="自定义匹配键列（留空自动使用目标表主键；联合主键用逗号分隔）"
+                    placeholder="匹配键列（留空用主键）"
                     className="flex-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
                   />
                 </div>
@@ -462,7 +463,8 @@ export function SourceEndpointPanel({
                   <input
                     value={state.matchKeysText}
                     onChange={(e) => onChange({ ...state, matchKeysText: e.target.value })}
-                    placeholder="自定义匹配键列（留空自动取目标表主键，多列逗号分隔）"
+                    title="自定义匹配键列（留空自动取目标表主键；联合主键用逗号分隔）"
+                    placeholder="匹配键列（留空用主键，多列逗号分隔）"
                     className="flex-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
                   />
                 </div>

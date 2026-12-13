@@ -246,6 +246,7 @@ export function WhereInputAssist({
           aria-label={ariaLabel}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          title={value || placeholder || ''}
           placeholder={placeholder}
           className="flex-1 min-w-0 px-2 py-1 bg-transparent outline-none font-mono-code text-[11px]"
         />

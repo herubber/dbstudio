@@ -506,36 +506,48 @@ func toggleSessionFKChecks(ctx context.Context, conn driver.Conn, d core.Dialect
 	if !disable {
 		return func() {}
 	}
+	logInfo := func(format string, args ...any) {
+		if rep != nil {
+			rep.Log(format, args...)
+		}
+	}
+	logWarn := func(msg string) {
+		if rep != nil {
+			rep.Warn(msg)
+		}
+	}
 	switch d.Family() {
 	case core.FamilyMySQLLike:
 		if _, err := conn.ExecPlain(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err == nil {
-			rep.Log("已在当前会话临时关闭外键检查 (SET FOREIGN_KEY_CHECKS = 0)")
+			logInfo("已在当前会话临时关闭外键检查 (SET FOREIGN_KEY_CHECKS = 0)")
 			return func() {
 				_, _ = conn.ExecPlain(context.Background(), "SET FOREIGN_KEY_CHECKS = 1")
 			}
 		} else {
-			rep.Warn(fmt.Sprintf("临时关闭 MySQL 外键检查失败：%v", err))
+			logWarn(fmt.Sprintf("临时关闭 MySQL 外键检查失败：%v", err))
 		}
 	case core.FamilySQLite:
 		if _, err := conn.ExecPlain(ctx, "PRAGMA foreign_keys = OFF"); err == nil {
-			rep.Log("已在当前会话临时关闭外键检查 (PRAGMA foreign_keys = OFF)")
+			logInfo("已在当前会话临时关闭外键检查 (PRAGMA foreign_keys = OFF)")
 			return func() {
 				_, _ = conn.ExecPlain(context.Background(), "PRAGMA foreign_keys = ON")
 			}
 		} else {
-			rep.Warn(fmt.Sprintf("临时关闭 SQLite 外键检查失败：%v", err))
+			logWarn(fmt.Sprintf("临时关闭 SQLite 外键检查失败：%v", err))
 		}
 	case core.FamilyPGLike:
 		if _, err := conn.ExecPlain(ctx, "SET session_replication_role = 'replica'"); err == nil {
-			rep.Log("已在当前会话临时关闭外键触发器检查 (session_replication_role = replica)")
+			logInfo("已在当前会话临时关闭外键触发器检查 (session_replication_role = replica)")
 			return func() {
 				_, _ = conn.ExecPlain(context.Background(), "SET session_replication_role = 'origin'")
 			}
 		} else {
-			rep.Warn(fmt.Sprintf("当前 PG/Kingbase 账号无权限切换 session_replication_role，将依赖外键拓扑顺序导入：%v", err))
+			// 无 superuser 权限时尝试延迟可推迟约束检查，仍安全降级为拓扑+多轮收敛
+			_, _ = conn.ExecPlain(ctx, "SET CONSTRAINTS ALL DEFERRED")
+			logWarn(fmt.Sprintf("当前 PG/Kingbase 账号无权限切换 session_replication_role，已回退为外键拓扑顺序+多轮收敛写入：%v", err))
 		}
 	default:
-		rep.Warn("当前数据库方言不支持会话级临时关闭外键检查，将严格依赖外键拓扑顺序导入")
+		logWarn("当前数据库方言不支持会话级临时关闭外键检查，将严格依赖外键拓扑顺序+多轮收敛写入")
 	}
 	return func() {}
 }

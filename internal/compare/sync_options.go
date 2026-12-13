@@ -24,9 +24,10 @@ type TemporalColumnRule struct {
 	Precision        string `json:"precision,omitempty" enum:"microsecond,millisecond,second,exact,"`
 	TZMode           string `json:"tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
 	NaiveTimezone    string `json:"naive_timezone,omitempty"`
-	OffsetMinutes    *int   `json:"offset_minutes,omitempty"`    // 源端相对目标端的固定偏移（分钟），如 -480 表示 source - 8h == target
-	AllowZeroOffset  *bool  `json:"allow_zero_offset,omitempty"` // 当 OffsetMinutes != 0 时，是否同时允许原瞬间(0 偏移)判等（兼容同列混有正常行与历史偏移行）
-	ToleranceSeconds *int   `json:"tolerance_seconds,omitempty"` // 允许误差范围（秒，>=0），如 5 表示 ±5s 内判等
+	OffsetMinutes    *int     `json:"offset_minutes,omitempty"`    // 源端相对目标端的固定偏移（分钟），如 -480 表示 source - 8h == target
+	AllowZeroOffset  *bool    `json:"allow_zero_offset,omitempty"` // 当 OffsetMinutes != 0 时，是否同时允许原瞬间(0 偏移)判等（兼容同列混有正常行与历史偏移行）
+	ToleranceSeconds *int     `json:"tolerance_seconds,omitempty"` // 允许误差范围（秒，>=0），如 5 表示 ±5s 内判等
+	NullSentinels    []string `json:"null_sentinels,omitempty"`    // 哨兵空时间日期前缀（如 0001-01-01 / 1900-01-01），命中时视为等价于 NULL
 }
 
 // CompareOptions 异构数据语义等价比对配置（消除 MSSQL/PG/Kingbase/Oracle 跨库假差异）
@@ -48,6 +49,8 @@ type CompareOptions struct {
 	TemporalAllowZeroOffset bool `json:"temporal_allow_zero_offset,omitempty"`
 	// TemporalToleranceSeconds 全局允许时间误差范围（秒，默认 0）：按 |(source + offset) - target| <= tolerance 判等
 	TemporalToleranceSeconds int `json:"temporal_tolerance_seconds,omitempty"`
+	// TemporalNullSentinels 全局哨兵默认时间等价 NULL 清单（如 ["0001-01-01", "1900-01-01"]）：命中的时间值与 NULL 互判相等
+	TemporalNullSentinels []string `json:"temporal_null_sentinels,omitempty"`
 	// TemporalOverrides 针对单表/单列的精细时间比对覆盖规则（优先级：精确表+精确列 > 精确表+* > *+精确列 > *+* > 全局）
 	TemporalOverrides []TemporalColumnRule `json:"temporal_overrides,omitempty"`
 	// TreatEmptyAsNull 将空串 "" 与 NULL 视为等价（适配 Kingbase Oracle 模式 / Oracle / DM8）
@@ -276,6 +279,9 @@ func resolveColumnCompareOptions(global CompareOptions, tableName string, colNam
 				if ov.ToleranceSeconds != nil && *ov.ToleranceSeconds >= 0 {
 					eff.TemporalToleranceSeconds = *ov.ToleranceSeconds
 				}
+				if len(ov.NullSentinels) > 0 {
+					eff.TemporalNullSentinels = ov.NullSentinels
+				}
 				out[i] = eff
 			}
 		}
@@ -314,6 +320,11 @@ func resolveTableSyncFlags(syncMode string, globalIns, globalUpd, globalDel bool
 func valuesEqualWithOptions(a, b core.Value, opts CompareOptions) bool {
 	if opts.TreatEmptyAsNull {
 		if isEmptyOrNull(a, opts.TrimTrailingSpaces) && isEmptyOrNull(b, opts.TrimTrailingSpaces) {
+			return true
+		}
+	}
+	if len(opts.TemporalNullSentinels) > 0 {
+		if isNullOrTemporalSentinel(a, opts.TemporalNullSentinels) && isNullOrTemporalSentinel(b, opts.TemporalNullSentinels) {
 			return true
 		}
 	}
@@ -381,6 +392,43 @@ func valuesEqualWithOptions(a, b core.Value, opts CompareOptions) bool {
 
 	return normalizeCompareText(pipeline.FormatValuePlainText(a), opts) ==
 		normalizeCompareText(pipeline.FormatValuePlainText(b), opts)
+}
+
+func isNullOrTemporalSentinel(v core.Value, sentinels []string) bool {
+	if v.Kind == core.KindNull {
+		return true
+	}
+	raw := extractTemporalRaw(v)
+	if raw == "" {
+		return false
+	}
+	var parsedDateLocal, parsedDateUTC string
+	if parsed, _, ok := parseTemporalInstant(raw); ok {
+		parsedDateLocal = parsed.Format("2006-01-02")
+		parsedDateUTC = parsed.UTC().Format("2006-01-02")
+	}
+	for _, s := range sentinels {
+		pat := strings.TrimSpace(s)
+		if pat == "" {
+			continue
+		}
+		if raw == pat || strings.HasPrefix(raw, pat) {
+			return true
+		}
+		if parsedDateLocal != "" && (parsedDateLocal == pat || parsedDateUTC == pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCommonNullSentinelDate(v core.Value) (string, bool) {
+	for _, d := range []string{"0001-01-01", "1900-01-01", "1970-01-01"} {
+		if isNullOrTemporalSentinel(v, []string{d}) && v.Kind != core.KindNull {
+			return d, true
+		}
+	}
+	return "", false
 }
 
 func isEmptyOrNull(v core.Value, trimSpaces bool) bool {
@@ -520,6 +568,14 @@ func diagnoseCellDiffDetail(a, b core.Value, opts CompareOptions) cellDiffDiagno
 		return cellDiffDiagnosis{reason: "empty_vs_null"}
 	}
 	if a.Kind == core.KindNull || b.Kind == core.KindNull {
+		// 识别经典哨兵默认空日期（0001-01-01 / 1900-01-01 / 1970-01-01）与 NULL 差异
+		nonNull := a
+		if a.Kind == core.KindNull {
+			nonNull = b
+		}
+		if _, ok := isCommonNullSentinelDate(nonNull); ok {
+			return cellDiffDiagnosis{reason: "temporal_sentinel_null"}
+		}
 		return cellDiffDiagnosis{reason: "value_changed"}
 	}
 
