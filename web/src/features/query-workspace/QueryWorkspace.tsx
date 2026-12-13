@@ -107,12 +107,16 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id]);
 
+  // 同步防重入锁：覆盖 /api/v1/query/split 异步切分空窗期，杜绝快捷键冒泡或手抖双击导致同一条 DML 连跑两次
+  const runInFlightRef = useRef(false);
+
   const triggerRun = async (mode: 'all' | 'current') => {
-    if (rt.running) return;
+    if (rt.running || runInFlightRef.current) return;
     if (tab.sessionStatus === 'disconnected') {
       toast.warning('当前页签已断开连接', '请先点击「重新连接」后再运行 SQL');
       return;
     }
+    runInFlightRef.current = true;
     try {
       const stmts = await prepareStatementsForRun(tab.driver, tab.sql, {
         selectedSQL: mode === 'all' ? selectionRef.current.selectedText : undefined,
@@ -137,6 +141,8 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       await runStatementsInTab(tab.id, stmts);
     } catch (err) {
       toast.error('语句解析失败', extractApiError(err));
+    } finally {
+      runInFlightRef.current = false;
     }
   };
 
@@ -146,6 +152,10 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
+      // 1) 若 CodeMirror 编辑器已消费 Mod-r（e.defaultPrevented === true），绝不二次触发！
+      // 2) 仅当前激活的查询页签响应全局快捷键，防止多页签并发触发
+      if (e.defaultPrevented) return;
+      if (useWorkbenchStore.getState().activeTabId !== tab.id) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -155,7 +165,7 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, []);
+  }, [tab.id]);
 
   const handleRebindDatabase = async (nextDB: string) => {
     if (!nextDB || nextDB === tab.database || tab.sessionStatus !== 'open') return;
@@ -503,12 +513,35 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
               ))}
             </div>
 
-            {rt.running && (
+            {rt.running ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-primary)] pr-2">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 流式执行中...
               </span>
-            )}
+            ) : rt.summaries.length > 0 ? (() => {
+              const last = rt.summaries[rt.summaries.length - 1]!;
+              const ts = new Date(last.timestamp).toTimeString().slice(0, 8);
+              const isOk = last.status === 'ok';
+              const isErr = last.status === 'error';
+              return (
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-mono-code pr-2 ${
+                    isErr
+                      ? 'text-[var(--accent-danger)]'
+                      : isOk
+                        ? 'text-[var(--accent-success)]'
+                        : 'text-[var(--text-secondary)]'
+                  }`}
+                  title={last.errorMessage || last.sql}
+                >
+                  {isOk && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                  {isErr && <XCircle className="w-3 h-3 shrink-0" />}
+                  <span>
+                    {ts} · {isErr ? '执行失败' : last.rowsFetched > 0 ? `返回 ${last.rowsFetched} 行` : `影响 ${last.affectedRows} 行`} · {last.totalMs}ms
+                  </span>
+                </span>
+              );
+            })() : null}
           </div>
 
           <div className="flex-1 min-h-0 overflow-hidden">
@@ -534,6 +567,7 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] bg-[var(--grid-header-bg)] text-left text-[var(--text-secondary)]">
                         <th className="py-1.5 px-2.5 w-20">状态</th>
+                        <th className="py-1.5 px-2.5 w-20">时间</th>
                         <th className="py-1.5 px-2.5">SQL 语句</th>
                         <th className="py-1.5 px-2.5 w-24 text-right">返回/影响</th>
                         <th className="py-1.5 px-2.5 w-20 text-right">查询</th>
@@ -566,6 +600,9 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                                 <XCircle className="w-3.5 h-3.5" /> 失败
                               </span>
                             )}
+                          </td>
+                          <td className="py-1.5 px-2.5 font-mono-code text-[var(--text-muted)]">
+                            {new Date(s.timestamp).toTimeString().slice(0, 8)}
                           </td>
                           <td className="py-1.5 px-2.5 font-mono-code max-w-md truncate" title={s.errorMessage || s.sql}>
                             <div>{s.sql}</div>

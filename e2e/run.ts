@@ -1122,7 +1122,24 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
       await page.locator('aside').getByText('e2e_products').isVisible(),
       '按 Ctrl+R 运行 SQL 后左侧对象树不得刷新或折叠',
     );
-    console.log('  [4/11] SQL 格式化 + Ctrl+R 运行流式查询 + 左侧树零刷回归通过');
+    // 4b. 回归测试：等上一条流式查询彻底结束后，在已有 SELECT 网格结果时按 Ctrl+R 执行非幂等纯 UPDATE，
+    // 必须仅执行 1 次（col_3 变为 '外设_x' 而非 '外设_x_x'）、自动切到「摘要」并弹成功反馈（绝不死停旧网格）
+    await page.getByRole('button', { name: '运行', exact: true }).waitFor({ timeout: 5_000 });
+    const cmContent = page.locator('.cm-content').first();
+    await cmContent.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type(`UPDATE e2e_products SET col_3 = col_3 || '_x' WHERE id = 1;`);
+    await page.keyboard.press('Control+r');
+    await page.getByText('执行成功：影响 1 行', { exact: false }).first().waitFor({ timeout: 10_000 });
+    await page.getByRole('cell', { name: '1 行' }).first().waitFor({ timeout: 5_000 });
+    // 复查确认仅被执行了 1 次（外设 -> 外设_x，而非连跑两次变 外设_x_x），同时恢复查询网格供步骤 5 使用
+    await page.getByRole('button', { name: '运行', exact: true }).waitFor({ timeout: 5_000 });
+    await cmContent.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type(`SELECT id, name, col_3 FROM e2e_products ORDER BY id;`);
+    await page.keyboard.press('Control+r');
+    await page.getByText('外设_x', { exact: true }).first().waitFor({ timeout: 10_000 });
+    console.log('  [4/11] SQL 格式化 + Ctrl+R 单次触发流式查询/DML自动切摘要与提示 + 左侧树零刷回归通过');
 
     // 5. 测试三视图切换（网格 → 表单 → JSON）与「导出 → 编辑器」打开独立文本页签
     currentStep = 'grid-form-json-export';

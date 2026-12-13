@@ -34,10 +34,18 @@ export const useWSConnectionStore = create<WSConnectionStore>((set) => ({
   setRtt: (rttMs) => set({ rttMs }),
 }));
 
+interface StreamJobOutcome {
+  ok: boolean;
+  hasResult: boolean;
+  affectedRows: number;
+  rowsFetched: number;
+  totalMs: number;
+}
+
 interface PendingStreamJob {
   tabId: string;
   sql: string;
-  resolve: (ok: boolean) => void;
+  resolve: (res: StreamJobOutcome) => void;
 }
 
 /** 正在流式运行的 query_id -> 任务句柄 */
@@ -83,7 +91,7 @@ export function initWSQueryBridge(): () => void {
           ),
         }));
         appendLog(job.tabId, '连接中断：WebSocket 意外断开，正在自动重连...');
-        job.resolve(false);
+        job.resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
       }
     }
   });
@@ -186,7 +194,9 @@ export function initWSQueryBridge(): () => void {
           return {
             ...prev,
             activeQueryId: prev.activeQueryId === p.query_id ? null : prev.activeQueryId,
-            activeBottomTab: p.has_result ? 'result' : prev.columns.length > 0 ? prev.activeBottomTab : 'summary',
+            // 有结果集切回「结果」；纯 DML/DDL（UPDATE/INSERT/DELETE 等无结果集语句）立刻切到「摘要」，
+            // 避免停留在上一次 SELECT 的旧网格上让用户误以为未执行而重复点击！
+            activeBottomTab: p.has_result ? 'result' : p.status === 'error' ? 'messages' : 'summary',
             summaries,
             messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] ${statusLine}`],
           };
@@ -195,7 +205,13 @@ export function initWSQueryBridge(): () => void {
         if (p.tx) {
           useWorkbenchStore.getState().updateTab(job.tabId, { tx: p.tx });
         }
-        job.resolve(p.status === 'ok');
+        job.resolve({
+          ok: p.status === 'ok',
+          hasResult: Boolean(p.has_result),
+          affectedRows: p.affected_rows ?? 0,
+          rowsFetched: p.rows_fetched ?? 0,
+          totalMs: p.total_ms ?? 0,
+        });
         break;
       }
 
@@ -219,7 +235,7 @@ export function initWSQueryBridge(): () => void {
           ),
           messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] 错误：${msg}`],
         }));
-        job.resolve(false);
+        job.resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
         break;
       }
 
@@ -436,8 +452,16 @@ export async function runStatementsInTab(
   }));
   appendLog(tabId, `开始执行 ${statements.length} 条语句...`);
 
+  let batchHasResult = false;
+  let batchExecuted = 0;
+  let batchAffected = 0;
+  let batchTotalMs = 0;
+  let batchHadError = false;
+  let batchWasCancelled = false;
+
   for (let i = 0; i < statements.length; i++) {
     if (cancelledQueues.has(tabId)) {
+      batchWasCancelled = true;
       appendLog(tabId, `已取消后续 ${statements.length - i} 条语句`);
       break;
     }
@@ -463,7 +487,7 @@ export async function runStatementsInTab(
       summaries: [...prev.summaries, summaryRow],
     }));
 
-    const ok = await new Promise<boolean>((resolve) => {
+    const outcome = await new Promise<StreamJobOutcome>((resolve) => {
       activeJobsByQueryId.set(qid, { tabId, sql: stmt.span.sql, resolve });
       const sent = streamWS.send(
         'query.start',
@@ -487,24 +511,43 @@ export async function runStatementsInTab(
           ),
         }));
         appendLog(tabId, '发送失败：WebSocket 尚未连接');
-        resolve(false);
+        resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
       }
     });
 
-    if (!ok) {
+    if (!outcome.ok) {
+      batchHadError = true;
       if (i + 1 < statements.length && !cancelledQueues.has(tabId)) {
         appendLog(tabId, `第 ${i + 1} 条语句执行中止，已停止执行剩余 ${statements.length - i - 1} 条语句`);
       }
       break;
     }
+    batchExecuted++;
+    if (outcome.hasResult) batchHasResult = true;
+    batchAffected += outcome.affectedRows;
+    batchTotalMs += outcome.totalMs;
   }
 
+  if (cancelledQueues.has(tabId)) {
+    batchWasCancelled = true;
+  }
   cancelledQueues.delete(tabId);
   tabRuntime.update(tabId, (prev) => ({
     ...prev,
     running: false,
     activeQueryId: null,
+    // 若整批纯 DML/DDL 无结果集，确保停在「摘要」让用户立刻看到执行结果
+    activeBottomTab: !batchHasResult && !batchHadError && batchExecuted > 0 ? 'summary' : prev.activeBottomTab,
   }));
+
+  // 对纯 DML/DDL（如 UPDATE/INSERT/DELETE/DDL）弹即时成功反馈，彻底消除“以为没执行而连点两次”的风险
+  if (!batchHasResult && !batchHadError && !batchWasCancelled && batchExecuted > 0) {
+    if (batchExecuted === 1) {
+      toast.success(`执行成功：影响 ${batchAffected.toLocaleString()} 行（${batchTotalMs}ms）`);
+    } else {
+      toast.success(`已执行 ${batchExecuted} 条语句：共影响 ${batchAffected.toLocaleString()} 行（${batchTotalMs}ms）`);
+    }
+  }
 }
 
 /** 触发驱动级真取消（MySQL KILL QUERY / PG CancelRequest / MSSQL Attention） */
