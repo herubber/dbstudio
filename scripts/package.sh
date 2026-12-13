@@ -572,21 +572,31 @@ EOF
 
 write_windows_scripts() {
   local pkg_dir="$1"
-  cat > "${pkg_dir}/start.bat" <<EOF
+  # 严格输出 CRLF (\r\n) 且使用纯 ASCII，彻底规避 Windows CMD (GBK/936) 执行 chcp 65001 切换代码页
+  # 或解析 LF 换行符与多字节中文时引发的脚本字节偏移截断问题。
+  {
+    cat <<EOF
 @echo off
-chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 if not exist "data" mkdir "data"
-if "%DBSTUDIO_ADDR%"=="" set DBSTUDIO_ADDR=${LISTEN_ADDR}
-if "%DBSTUDIO_DATA_DIR%"=="" set DBSTUDIO_DATA_DIR=%~dp0data
-if "%DBSTUDIO_BASE_PATH%"=="" set DBSTUDIO_BASE_PATH=${BASE_PATH_DEFAULT}
+
+rem Support optional local dbstudio.env (KEY=VALUE lines)
+if exist "dbstudio.env" (
+  for /f "usebackq eol=# tokens=1,* delims==" %%A in ("dbstudio.env") do (
+    if not "%%~A"=="" set "%%~A=%%~B"
+  )
+)
+
+if "%DBSTUDIO_ADDR%"=="" set "DBSTUDIO_ADDR=${LISTEN_ADDR}"
+if "%DBSTUDIO_DATA_DIR%"=="" set "DBSTUDIO_DATA_DIR=%~dp0data"
+if "%DBSTUDIO_BASE_PATH%"=="" set "DBSTUDIO_BASE_PATH=${BASE_PATH_DEFAULT}"
 
 echo ========================================================
-echo   DBStudio 启动中...
-echo   访问地址: http://%DBSTUDIO_ADDR%%DBSTUDIO_BASE_PATH%/
-echo   数据目录: %DBSTUDIO_DATA_DIR%
-echo   按 Ctrl+C 优雅停止服务
+echo   DBStudio Server Starting...
+echo   URL      : http://%DBSTUDIO_ADDR%%DBSTUDIO_BASE_PATH%/
+echo   Data Dir : %DBSTUDIO_DATA_DIR%
+echo   Press Ctrl+C to stop gracefully
 echo ========================================================
 if "%DBSTUDIO_BASE_PATH%"=="" (
   "%~dp0dbstudio.exe" serve --addr "%DBSTUDIO_ADDR%" --data-dir "%DBSTUDIO_DATA_DIR%"
@@ -595,6 +605,7 @@ if "%DBSTUDIO_BASE_PATH%"=="" (
 )
 pause
 EOF
+  } | sed 's/$/\r/' > "${pkg_dir}/start.bat"
 }
 
 write_deploy_doc() {

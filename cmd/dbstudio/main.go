@@ -81,6 +81,12 @@ func runServe(args []string) int {
 	basePath := fs.String("base-path", defaultBase, "反向代理虚拟路径前缀（如 /dbstudio）")
 	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
 	_ = fs.Parse(args)
+	if *addr == "" {
+		*addr = defaultAddr
+	}
+	if *dataDir == "" {
+		*dataDir = defaultDataDir
+	}
 
 	store, err := storage.Open(*dataDir, nil)
 	if err != nil {
@@ -170,6 +176,9 @@ func runTaskTrigger(args []string) int {
 	taskID := fs.String("task-id", "", "要触发执行的定期任务 ID")
 	listOnly := fs.Bool("list", false, "列出全部已配置的定期任务及对应 Crontab 命令")
 	_ = fs.Parse(args)
+	if *dataDir == "" {
+		*dataDir = defaultDataDir
+	}
 
 	store, err := storage.Open(*dataDir, nil)
 	if err != nil {
