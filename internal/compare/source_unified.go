@@ -512,11 +512,13 @@ func (s *Service) buildUnifiedComparePlans(
 		planByLower[strings.ToLower(fp.dstTS.Name)] = plan
 	}
 
-	// 按目标库外键依赖拓扑排序，保证主表优先于子表
-	ordered, _ := pipeline.TopoSortTables(rawSchemas)
+	// 按目标库外键依赖拓扑排序，保证主表优先于子表，并透出是否存在跨表循环外键
+	ordered, hasCycle := pipeline.TopoSortTables(rawSchemas)
 	plans = make([]tableComparePlan, 0, len(ordered))
 	for _, ts := range ordered {
 		if p, ok := planByLower[strings.ToLower(ts.Name)]; ok {
+			p.hasCycleFK = hasCycle
+			p.fkParents = extractFKParentNames(&p.dstSchema)
 			plans = append(plans, p)
 		}
 	}

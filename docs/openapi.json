@@ -209,6 +209,35 @@
         ],
         "type": "object"
       },
+      "ArtifactRef": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "backup",
+              "patch",
+              "undo_sql",
+              "report",
+              "export",
+              "file"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "size"
+        ],
+        "type": "object"
+      },
       "AssistSQLRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2029,6 +2058,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "patch_artifact": {
+            "type": "string"
+          },
           "tables": {
             "items": {
               "$ref": "#/components/schemas/DataRowPatchTableAudit"
@@ -2261,6 +2293,10 @@
           },
           "disable_fk_checks": {
             "type": "boolean"
+          },
+          "expected_rows": {
+            "format": "int64",
+            "type": "integer"
           },
           "include_delete": {
             "type": "boolean"
@@ -4227,6 +4263,224 @@
         ],
         "type": "object"
       },
+      "PatchApplyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_name": {
+            "type": "string"
+          },
+          "backup_before_sync": {
+            "type": "boolean"
+          },
+          "direction": {
+            "enum": [
+              "forward",
+              "rollback"
+            ],
+            "type": "string"
+          },
+          "disable_fk_checks": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "skip_errors": {
+            "type": "boolean"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointRef"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "direction"
+        ],
+        "type": "object"
+      },
+      "PatchInspectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_name": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PatchInspectResult": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "file_size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_cycle_fk": {
+            "type": "boolean"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "source_dialect": {
+            "type": "string"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "sync_mode": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/PatchTableMeta"
+            },
+            "type": "array"
+          },
+          "target_conn_id": {
+            "type": "string"
+          },
+          "target_database": {
+            "type": "string"
+          },
+          "target_dialect": {
+            "type": "string"
+          },
+          "target_schema": {
+            "type": "string"
+          },
+          "total_delete": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_insert": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_update": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "file_size_bytes",
+          "format_version",
+          "created_at",
+          "sync_mode",
+          "target_dialect",
+          "chunk_count",
+          "total_insert",
+          "total_update",
+          "total_delete",
+          "total_rows",
+          "tables"
+        ],
+        "type": "object"
+      },
+      "PatchTableMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delete_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fk_parents": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_self_fk": {
+            "type": "boolean"
+          },
+          "insert_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pk_cols": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pk_idx": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "table_idx": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "update_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table_idx",
+          "table",
+          "columns",
+          "pk_cols",
+          "pk_idx",
+          "insert_count",
+          "update_count",
+          "delete_count"
+        ],
+        "type": "object"
+      },
       "PlanDiagnostic": {
         "additionalProperties": false,
         "properties": {
@@ -4453,6 +4707,15 @@
             "format": "int64",
             "type": "integer"
           },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "audit_summary": {
             "$ref": "#/components/schemas/AuditSummary"
           },
@@ -4482,7 +4745,9 @@
               "restore",
               "transfer",
               "data_sync",
-              "data_compare"
+              "data_compare",
+              "patch_replay",
+              "patch_rollback"
             ],
             "type": "string"
           },
@@ -7382,6 +7647,88 @@
           }
         },
         "summary": "单次短连接批量自省双端表列元数据、主键、时间列、外键层级与方言引号规格",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/patch/apply": {
+      "post": {
+        "operationId": "compare-patch-apply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "从 .dbpatch 变更包提交后台流式正向重放或严格 LIFO 精确回滚任务（支持按表筛选、批量优化与外键收敛）",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/patch/inspect": {
+      "post": {
+        "operationId": "compare-patch-inspect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchInspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchInspectResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "预检分片增量变更包 (.dbpatch) 的清单摘要、涉及表及提交行数",
         "tags": [
           "compare"
         ]

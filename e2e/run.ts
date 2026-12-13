@@ -507,6 +507,59 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
       syncDone.audit_summary?.post_sql?.length === 1,
     `后台数据同步或审计摘要异常: ${JSON.stringify(syncDone)}`,
   );
+  // 7.2a 验证多产物共存 (.dbbak + .dbpatch) 以及 .dbpatch 预检 / 导出回滚 SQL / 一键精确回滚 / 一键正向重放完整闭环
+  const syncArtifacts: Array<{ kind: string; name: string }> = syncDone.artifacts ?? [];
+  const patchArt = syncArtifacts.find((a) => a.kind === 'patch');
+  const bakArt = syncArtifacts.find((a) => a.kind === 'backup');
+  assert(
+    Boolean(patchArt && bakArt),
+    `全量流式同步应同时产出 .dbbak 与 .dbpatch 互不覆盖: ${JSON.stringify(syncArtifacts)}`,
+  );
+  const patchInsp = await (
+    await fetch(`${baseUrl}/api/v1/compare/patch/inspect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ job_id: syncJob.id, artifact_name: patchArt!.name }),
+    })
+  ).json();
+  assert(patchInsp.total_rows === 2, `.dbpatch 预检统计异常: ${JSON.stringify(patchInsp)}`);
+  const exportRbSQL = await (
+    await fetch(
+      `${baseUrl}/api/v1/compare/patch/export-sql?job_id=${encodeURIComponent(syncJob.id)}&artifact_name=${encodeURIComponent(patchArt!.name)}&direction=rollback&inline=1`,
+    )
+  ).text();
+  assert(
+    exportRbSQL.includes('精确逆向回滚脚本') && exportRbSQL.toLowerCase().includes('departments'),
+    `流式导出回滚 SQL 内容异常: ${exportRbSQL.slice(0, 200)}`,
+  );
+  const patchRbJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/patch/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        job_id: syncJob.id,
+        artifact_name: patchArt!.name,
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        direction: 'rollback',
+      }),
+    })
+  ).json();
+  const patchRbDone = await waitJobDone(patchRbJob.id);
+  assert(patchRbDone.status === 'completed' && patchRbDone.rows_done === 2, `.dbpatch 精确回滚失败: ${JSON.stringify(patchRbDone)}`);
+  const patchReplayJob = await (
+    await fetch(`${baseUrl}/api/v1/compare/patch/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        job_id: syncJob.id,
+        artifact_name: patchArt!.name,
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        direction: 'forward',
+      }),
+    })
+  ).json();
+  const patchReplayDone = await waitJobDone(patchReplayJob.id);
+  assert(patchReplayDone.status === 'completed' && patchReplayDone.rows_done === 2, `.dbpatch 正向重放失败: ${JSON.stringify(patchReplayDone)}`);
 
   // 7.2b 离线 CSV 冲突 UPSERT + 列级值变换 验证
   const upsertFd = new FormData();

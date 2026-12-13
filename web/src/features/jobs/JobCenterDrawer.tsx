@@ -9,7 +9,9 @@ import {
   FileJson,
   FileText,
   Loader2,
+  PackageCheck,
   RefreshCw,
+  RotateCcw,
   Square,
   Trash2,
   X,
@@ -17,10 +19,12 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
 import { resolveBasePath } from '@/shared/api/basePath';
-import type { JobRecord } from '@/shared/api/types';
+import type { ConnectionProfile, JobArtifactRef, JobRecord } from '@/shared/api/types';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
+import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import { downloadTextFile, formatByteSize } from '@/features/result-grid/cellFormat';
+import { PatchActionModal, type PatchActionSource } from '@/features/compare/PatchActionModal';
 import { useJobStore } from './jobStore';
 
 function buildAuditMarkdown(job: JobRecord): string {
@@ -62,6 +66,8 @@ const KIND_LABELS: Record<string, string> = {
   transfer: '在线传输',
   data_sync: '数据同步',
   data_compare: '数据比对',
+  patch_replay: '变更包重放',
+  patch_rollback: '变更包回滚',
 };
 
 /** 统一后台任务中心抽屉（实时 WS 推流、进度条、吞吐速率、阶段日志、取消与产物下载） */
@@ -74,6 +80,8 @@ export function JobCenterDrawer() {
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedAudit, setExpandedAudit] = useState<Record<string, boolean>>({});
+  const [patchModalSource, setPatchModalSource] = useState<PatchActionSource | null>(null);
+  const [patchModalDirection, setPatchModalDirection] = useState<'rollback' | 'forward'>('rollback');
 
   useEffect(() => {
     if (open) {
@@ -97,7 +105,44 @@ export function JobCenterDrawer() {
     removeJobLocal(jobId);
   };
 
-  const buildArtifactURL = (jobId: string) => `${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(jobId)}/artifact`;
+  const buildArtifactURL = (jobId: string, name?: string) => {
+    const base = `${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(jobId)}/artifact`;
+    return name ? `${base}?name=${encodeURIComponent(name)}` : base;
+  };
+
+  const resolveJobArtifacts = (job: JobRecord): JobArtifactRef[] => {
+    if (job.artifacts && job.artifacts.length > 0) {
+      return job.artifacts;
+    }
+    if (job.artifact_name) {
+      return [
+        {
+          kind: job.artifact_name.toLowerCase().endsWith('.dbpatch')
+            ? 'patch'
+            : job.artifact_name.toLowerCase().endsWith('.dbbak')
+              ? 'backup'
+              : 'file',
+          name: job.artifact_name,
+          size: job.artifact_size ?? 0,
+        },
+      ];
+    }
+    return [];
+  };
+
+  const handleOpenPatchSQLInEditor = async (title: string, script: string, connId?: string, db?: string, schema?: string) => {
+    if (connId) {
+      const { data } = await apiClient.GET('/api/v1/connections');
+      const found = ((data?.connections ?? []) as ConnectionProfile[]).find((c) => c.conn_id === connId);
+      if (found) {
+        openNewQueryTab(found, db || found.database || '', schema || '', script);
+        setOpen(false);
+        return;
+      }
+    }
+    openTextOutputTab(title, script, 'sql');
+    setOpen(false);
+  };
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 w-[480px] max-w-[95vw] flex flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
@@ -325,29 +370,70 @@ export function JobCenterDrawer() {
                   </div>
                 )}
 
-                {/* 底部产物下载与日志折叠 */}
-                <div className="flex items-center justify-between pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setExpandedLogs((p) => ({ ...p, [job.id]: !p[job.id] }))}
-                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                    执行日志 ({job.logs.length})
-                  </button>
+                {/* 多产物持久化下载与变更包一键回滚/重放区（任务中止/失败时若已落盘同样可下载挽救） */}
+                {(() => {
+                  const artifacts = resolveJobArtifacts(job);
+                  const visibleArtifacts = isActive
+                    ? []
+                    : artifacts.filter((a) => !(job.kind === 'data_compare' && a.kind === 'report'));
+                  return (
+                    <div className="space-y-1.5 pt-0.5">
+                      {visibleArtifacts.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {visibleArtifacts.map((art) => {
+                            const isPatch = art.kind === 'patch' || art.name.toLowerCase().endsWith('.dbpatch');
+                            const isBackup = art.kind === 'backup' || art.name.toLowerCase().endsWith('.dbbak');
+                            return (
+                              <div key={art.name} className="inline-flex items-center gap-1">
+                                {isPatch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPatchModalDirection('rollback');
+                                      setPatchModalSource({ jobId: job.id, artifactName: art.name, filename: art.name });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium cursor-pointer"
+                                    title="打开增量变更包控制台：支持一键精确回滚 (LIFO)、正向重放或流式导出 SQL"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    回滚 / 重放
+                                  </button>
+                                )}
+                                <a
+                                  href={buildArtifactURL(job.id, art.name)}
+                                  download={art.name}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium no-underline ${
+                                    isPatch
+                                      ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20'
+                                      : isBackup
+                                        ? 'border border-sky-500/45 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20'
+                                        : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white'
+                                  }`}
+                                  title={`下载产物 ${art.name}`}
+                                >
+                                  {isPatch ? <PackageCheck className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                                  <span className="truncate max-w-[160px]">{art.name}</span>
+                                  {art.size > 0 ? ` (${formatByteSize(art.size)})` : ''}
+                                </a>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                  {job.artifact_name && job.status === 'completed' && (
-                    <a
-                      href={buildArtifactURL(job.id)}
-                      download={job.artifact_name}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-[11px] font-medium no-underline"
-                    >
-                      <Download className="w-3 h-3" />
-                      下载 {job.artifact_name}
-                      {job.artifact_size ? ` (${formatByteSize(job.artifact_size)})` : ''}
-                    </a>
-                  )}
-                </div>
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedLogs((p) => ({ ...p, [job.id]: !p[job.id] }))}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          执行日志 ({job.logs.length})
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {isExpanded && (
                   <pre className="p-2 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-code text-[11px] text-[var(--text-secondary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
@@ -359,6 +445,21 @@ export function JobCenterDrawer() {
           })
         )}
       </div>
+
+      <PatchActionModal
+        open={Boolean(patchModalSource)}
+        onOpenChange={(v) => {
+          if (!v) setPatchModalSource(null);
+        }}
+        source={patchModalSource}
+        initialDirection={patchModalDirection}
+        onStartedJob={(rec, dir) => {
+          toast.info(dir === 'rollback' ? `已启动后台精确回滚任务 (${rec.title})` : `已启动后台正向重放任务 (${rec.title})`);
+        }}
+        onOpenSQLInEditor={(title, script, connId, db, schema) =>
+          void handleOpenPatchSQLInEditor(title, script, connId, db, schema)
+        }
+      />
     </div>
   );
 }

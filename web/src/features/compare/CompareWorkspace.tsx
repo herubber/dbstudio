@@ -8,7 +8,6 @@ import {
   Clock,
   Code2,
   Database,
-  Download,
   Eye,
   FileCode2,
   FolderDown,
@@ -17,7 +16,10 @@ import {
   Layers,
   ListChecks,
   Loader2,
+  PackageCheck,
+  Play,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldAlert,
   SlidersHorizontal,
@@ -70,6 +72,7 @@ import {
   exportCompareSnapshotFile,
   parseCompareSnapshotFile,
 } from './compareSnapshot';
+import { PatchActionModal, type PatchActionSource } from './PatchActionModal';
 
 interface Props {
   tab: WorkbenchTab;
@@ -105,6 +108,7 @@ export function CompareWorkspace({ tab }: Props) {
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const profileFileInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotFileInputRef = useRef<HTMLInputElement | null>(null);
+  const patchFileInputRef = useRef<HTMLInputElement | null>(null);
   const reviewStateGetterRef = useRef<
     (() => { rowChecked: Record<string, boolean>; rowEdits: Record<string, RowEditState> }) | null
   >(null);
@@ -205,25 +209,37 @@ export function CompareWorkspace({ tab }: Props) {
   const [syncUpdate, setSyncUpdate] = useState(true);
   const [syncDelete, setSyncDelete] = useState(false);
 
-  // 异步精确行执行（Job Center 实时进度 + 外键确认弹窗 + 持久化 Undo 回滚脚本追溯）
-  const [pendingRowApply, setPendingRowApply] = useState<{
-    patches: DataTablePatch[];
+  // 统一同步/变更包执行（支持精确行同步、全量流式同步、.dbpatch 重放/回滚的实时进度、外键安全确认与多产物追溯）
+  const [pendingSyncConfirm, setPendingSyncConfirm] = useState<{
+    kind: 'row_patch' | 'stream_sync';
+    patches?: DataTablePatch[];
+    overrides?: TableRowOverride[];
+    tableNames: string[];
     ins: number;
     upd: number;
     del: number;
+    expectedRows: number;
+    hasDangerDelete: boolean;
     truncatedTables: string[];
     missingParentFKs: Array<{ table: string; parents: string[] }>;
     selfFKTables: string[];
   } | null>(null);
   const [rowApplySkipErrors, setRowApplySkipErrors] = useState(false);
-  const [activeRowPatchJob, setActiveRowPatchJob] = useState<{ jobId: string; tables: string[] } | null>(null);
-  const [lastRowPatchJob, setLastRowPatchJob] = useState<JobRecord | null>(null);
+  const [activeSyncJob, setActiveSyncJob] = useState<{
+    jobId: string;
+    tables: string[];
+    label: string;
+    kind: 'row_patch' | 'stream_sync' | 'patch_replay' | 'patch_rollback';
+  } | null>(null);
+  const [lastSyncJob, setLastSyncJob] = useState<JobRecord | null>(null);
+  const [patchModalSource, setPatchModalSource] = useState<PatchActionSource | null>(null);
+  const [patchModalDirection, setPatchModalDirection] = useState<'rollback' | 'forward'>('rollback');
 
   const activeCompareJob = useJobStore((s) =>
     activeCompareJobId ? s.jobs.find((j) => j.id === activeCompareJobId) ?? null : null,
   );
-  const liveRowPatchJob = useJobStore((s) =>
-    activeRowPatchJob ? s.jobs.find((j) => j.id === activeRowPatchJob.jobId) ?? null : null,
+  const liveSyncJob = useJobStore((s) =>
+    activeSyncJob ? s.jobs.find((j) => j.id === activeSyncJob.jobId) ?? null : null,
   );
 
   const connsQuery = useQuery({
@@ -368,7 +384,7 @@ export function CompareWorkspace({ tab }: Props) {
     if (endpointChanged) {
       setDataReport(null);
       setSchemaReport(null);
-      setLastRowPatchJob(null);
+      setLastSyncJob(null);
     }
   };
 
@@ -383,7 +399,7 @@ export function CompareWorkspace({ tab }: Props) {
     if (endpointChanged) {
       setDataReport(null);
       setSchemaReport(null);
-      setLastRowPatchJob(null);
+      setLastSyncJob(null);
     }
   };
 
@@ -1501,51 +1517,54 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  // ---- 监听异步精确行同步任务进度与结束反馈（WS 实时推流 + 1.2s 兜底校验 + 持久化 Undo 产物） ----
+  // ---- 监听异步同步/重放/回滚任务实时进度与结束反馈（WS 实时推流 + 1.2s 兜底校验 + 多产物与 .dbpatch 追溯） ----
   useEffect(() => {
-    if (!activeRowPatchJob) return;
+    if (!activeSyncJob) return;
     let cancelled = false;
-    const { jobId, tables } = activeRowPatchJob;
+    const { jobId, tables, label } = activeSyncJob;
 
-    const finalizePatchJob = (rec: JobRecord) => {
+    const finalizeSyncJob = (rec: JobRecord) => {
       if (cancelled) return;
-      setLastRowPatchJob(rec);
-      setActiveRowPatchJob(null);
+      setLastSyncJob(rec);
+      setActiveSyncJob(null);
       setDataSyncBusy(false);
 
       const s = rec.audit_summary;
+      const hasPatch = Boolean(
+        rec.artifacts?.some((a) => a.kind === 'patch' || a.name.toLowerCase().endsWith('.dbpatch')) ||
+          rec.artifact_name?.toLowerCase().endsWith('.dbpatch'),
+      );
       if (rec.status === 'completed') {
         if (activeProfileId) {
           void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
         }
         toast.success(
-          `精确行同步完成（${s?.duration_ms ?? 0}ms）：+${s?.total_inserted ?? 0} 新增 · ~${s?.total_updated ?? 0} 变更 · -${s?.total_deleted ?? 0} 删除${
+          `${label}完成（${s?.duration_ms ?? 0}ms）：+${s?.total_inserted ?? 0} 新增 · ~${s?.total_updated ?? 0} 变更 · -${s?.total_deleted ?? 0} 删除${
             (s?.total_failed ?? 0) > 0 ? ` · ${s!.total_failed} 失败` : ''
-          }${rec.artifact_name ? '（Undo 回滚脚本已持久化落盘）' : ''}`,
+          }${hasPatch ? '（已生成可回滚 .dbpatch 变更包）' : ''}`,
         );
-        // 仅局部刷新本次涉及的表验证收敛（不重扫全库）
-        if (tables.length > 0 && dataReport) {
+        if (tables.length > 0 && tables.length <= 30 && dataReport) {
           void handleRerunTables(tables);
         }
       } else if (rec.status === 'cancelled') {
         toast.warning(
-          `精确行同步已停止${rec.artifact_name ? '：已为中断前提交的记录自动生成持久化 Undo 回滚脚本' : ''}`,
+          `${label}已手动停止${hasPatch ? '：已为停止前提交部分自动生成 .dbpatch 变更包，支持一键精确回滚' : ''}`,
         );
       } else if (rec.status === 'failed') {
         toast.error(
-          '精确行同步失败',
-          `${rec.error_message || '执行出错'}${rec.artifact_name ? '（已自动为失败前提交部分生成 Undo 回滚脚本）' : ''}`,
+          `${label}遇到错误中止`,
+          `${rec.error_message || '执行出错'}${hasPatch ? '（已为失败前提交部分生成 .dbpatch 变更包，支持一键精确回滚）' : ''}`,
         );
       }
     };
 
     if (
-      liveRowPatchJob &&
-      (liveRowPatchJob.status === 'completed' ||
-        liveRowPatchJob.status === 'cancelled' ||
-        liveRowPatchJob.status === 'failed')
+      liveSyncJob &&
+      (liveSyncJob.status === 'completed' ||
+        liveSyncJob.status === 'cancelled' ||
+        liveSyncJob.status === 'failed')
     ) {
-      finalizePatchJob(liveRowPatchJob);
+      finalizeSyncJob(liveSyncJob);
       return () => {
         cancelled = true;
       };
@@ -1559,7 +1578,7 @@ export function CompareWorkspace({ tab }: Props) {
           useJobStore.getState().upsertJob(data);
           if (data.status === 'completed' || data.status === 'cancelled' || data.status === 'failed') {
             window.clearInterval(timer);
-            finalizePatchJob(data);
+            finalizeSyncJob(data);
           }
         });
     }, 1200);
@@ -1569,7 +1588,24 @@ export function CompareWorkspace({ tab }: Props) {
       window.clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRowPatchJob, liveRowPatchJob?.status]);
+  }, [activeSyncJob, liveSyncJob?.status]);
+
+  const analyzeFKWarningsForTables = (targetTableNames: string[]) => {
+    const tblSet = new Set(targetTableNames.map((t) => t.toLowerCase()));
+    const missingParentFKs: Array<{ table: string; parents: string[] }> = [];
+    const selfFKTables: string[] = [];
+    if (inspectTablesQuery.data) {
+      for (const meta of inspectTablesQuery.data.tables) {
+        if (!tblSet.has(meta.table.toLowerCase())) continue;
+        if (meta.has_self_fk) selfFKTables.push(meta.table);
+        const missing = (meta.fk_parents ?? []).filter((p) => !tblSet.has(p.toLowerCase()));
+        if (missing.length > 0) {
+          missingParentFKs.push({ table: meta.table, parents: missing });
+        }
+      }
+    }
+    return { missingParentFKs, selfFKTables };
+  };
 
   // ---- 精确行所见即所得执行：打开带外键拓扑分析与安全护栏开关的确认弹窗 ----
   const handleApplyCheckedRows = async (patches: DataTablePatch[]) => {
@@ -1580,9 +1616,9 @@ export function CompareWorkspace({ tab }: Props) {
     let ins = 0;
     let upd = 0;
     let del = 0;
-    const patchTblSet = new Set<string>();
+    const tableNames = patches.map((p) => p.table);
+    const patchTblSet = new Set(tableNames.map((t) => t.toLowerCase()));
     for (const p of patches) {
-      patchTblSet.add(p.table.toLowerCase());
       for (const r of p.rows) {
         if (r.kind === 'insert') ins++;
         else if (r.kind === 'update') upd++;
@@ -1598,83 +1634,137 @@ export function CompareWorkspace({ tab }: Props) {
         }
       }
     }
+    const { missingParentFKs, selfFKTables } = analyzeFKWarningsForTables(tableNames);
 
-    const missingParentFKs: Array<{ table: string; parents: string[] }> = [];
-    const selfFKTables: string[] = [];
-    if (inspectTablesQuery.data) {
-      for (const meta of inspectTablesQuery.data.tables) {
-        if (!patchTblSet.has(meta.table.toLowerCase())) continue;
-        if (meta.has_self_fk) selfFKTables.push(meta.table);
-        const missing = (meta.fk_parents ?? []).filter((p) => !patchTblSet.has(p.toLowerCase()));
-        if (missing.length > 0) {
-          missingParentFKs.push({ table: meta.table, parents: missing });
-        }
-      }
-    }
-
-    setPendingRowApply({
+    setPendingSyncConfirm({
+      kind: 'row_patch',
       patches,
+      tableNames,
       ins,
       upd,
       del,
+      expectedRows: ins + upd + del,
+      hasDangerDelete: del > 0,
       truncatedTables,
       missingParentFKs,
       selfFKTables,
     });
   };
 
-  const handleConfirmStartRowPatch = async () => {
-    if (!pendingRowApply) return;
-    const { patches } = pendingRowApply;
-    setPendingRowApply(null);
+  const handleConfirmStartSync = async () => {
+    if (!pendingSyncConfirm) return;
+    const confirm = pendingSyncConfirm;
+    setPendingSyncConfirm(null);
     setDataSyncBusy(true);
-    setLastRowPatchJob(null);
+    setLastSyncJob(null);
     try {
-      const { data, error } = await apiClient.POST('/api/v1/compare/data/apply-rows/start', {
-        body: {
-          target: buildEndpointRef(dstEp),
-          tables: patches,
-          skip_errors: rowApplySkipErrors,
-          backup_before_sync: backupBeforeSync,
-          disable_fk_checks: disableFKChecks,
-          post_sql: postSQL.trim() || undefined,
-          profile_id: activeProfileId || undefined,
-        },
-      });
-      if (error || !data) {
-        toast.error('提交精确行同步任务失败', extractApiError(error));
-        setDataSyncBusy(false);
-        return;
+      if (confirm.kind === 'row_patch' && confirm.patches) {
+        const { data, error } = await apiClient.POST('/api/v1/compare/data/apply-rows/start', {
+          body: {
+            target: buildEndpointRef(dstEp),
+            tables: confirm.patches,
+            skip_errors: rowApplySkipErrors,
+            backup_before_sync: backupBeforeSync,
+            disable_fk_checks: disableFKChecks,
+            post_sql: postSQL.trim() || undefined,
+            profile_id: activeProfileId || undefined,
+          },
+        });
+        if (error || !data) {
+          toast.error('提交精确行同步任务失败', extractApiError(error));
+          setDataSyncBusy(false);
+          return;
+        }
+        useJobStore.getState().upsertJob(data);
+        setActiveSyncJob({
+          jobId: data.id,
+          tables: confirm.tableNames,
+          label: '精确行同步',
+          kind: 'row_patch',
+        });
+      } else {
+        const overrides = confirm.overrides ?? [];
+        const { data, error } = await apiClient.POST('/api/v1/compare/data/apply', {
+          body: {
+            source: buildEndpointRef(srcEp),
+            target: buildEndpointRef(dstEp),
+            tables: confirm.tableNames,
+            include_insert: syncInsert,
+            include_update: syncUpdate,
+            include_delete: syncDelete,
+            skip_errors: rowApplySkipErrors,
+            options: compareOpts,
+            table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
+            transforms: transforms.length > 0 ? transforms : undefined,
+            row_overrides: overrides.length > 0 ? overrides : undefined,
+            backup_before_sync: backupBeforeSync,
+            disable_fk_checks: disableFKChecks,
+            post_sql: postSQL.trim() || undefined,
+            profile_id: activeProfileId || undefined,
+            expected_rows: confirm.expectedRows > 0 ? confirm.expectedRows : undefined,
+          },
+        });
+        if (error || !data) {
+          toast.error('提交全量流式同步任务失败', extractApiError(error));
+          setDataSyncBusy(false);
+          return;
+        }
+        useJobStore.getState().upsertJob(data);
+        setActiveSyncJob({
+          jobId: data.id,
+          tables: confirm.tableNames,
+          label: '全量流式同步',
+          kind: 'stream_sync',
+        });
       }
-      useJobStore.getState().upsertJob(data);
-      setActiveRowPatchJob({ jobId: data.id, tables: patches.map((p) => p.table) });
     } catch (e) {
-      toast.error('提交精确行同步任务失败', extractApiError(e));
+      toast.error('提交后台同步任务失败', extractApiError(e));
       setDataSyncBusy(false);
     }
   };
 
-  const handleCancelRowPatchJob = async () => {
-    if (!activeRowPatchJob) return;
+  const handleCancelActiveSyncJob = async () => {
+    if (!activeSyncJob) return;
     const { error } = await apiClient.POST('/api/v1/jobs/{job_id}/cancel', {
-      params: { path: { job_id: activeRowPatchJob.jobId } },
+      params: { path: { job_id: activeSyncJob.jobId } },
     });
     if (error) {
       toast.error('发送停止指令失败', extractApiError(error));
       return;
     }
-    toast.info('正在中止精确行同步，完成后将自动生成已提交部分的 Undo 回滚脚本...');
+    toast.info('正在中止任务，已提交部分将自动封包保存至 .dbpatch 供精确回滚...');
   };
 
-  const handleOpenJobUndoInEditor = async (rec: JobRecord) => {
+  const handleOpenJobUndoInEditor = async (rec: JobRecord, artifactName?: string) => {
     try {
-      const resp = await fetch(`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(rec.id)}/artifact`);
+      const qs = artifactName ? `?name=${encodeURIComponent(artifactName)}` : '';
+      const resp = await fetch(`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(rec.id)}/artifact${qs}`);
       if (!resp.ok) throw new Error(`拉取回滚脚本失败 (HTTP ${resp.status})`);
       const script = await resp.text();
-      openScriptInTargetEditor(rec.artifact_name || '精确同步逆向回滚.sql', script);
+      openScriptInTargetEditor(artifactName || rec.artifact_name || '精确同步逆向回滚.sql', script);
       toast.success('已在连接目标库的查询编辑器中打开逆向回滚脚本（核对后按 Ctrl+R 即可执行回滚）');
     } catch (e) {
       toast.error('加载持久化回滚脚本失败', extractApiError(e));
+    }
+  };
+
+  const handleUploadPatchFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const resp = await fetch(`${resolveBasePath()}/api/v1/pipeline/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      const payload = (await resp.json()) as { upload_id?: string; filename?: string; detail?: string };
+      if (!resp.ok || !payload.upload_id) {
+        throw new Error(payload.detail || `上传失败 (HTTP ${resp.status})`);
+      }
+      setPatchModalDirection('rollback');
+      setPatchModalSource({ uploadId: payload.upload_id, filename: payload.filename || file.name });
+    } catch (e) {
+      toast.error('上传 .dbpatch 变更包失败', extractApiError(e));
     }
   };
 
@@ -1752,7 +1842,7 @@ export function CompareWorkspace({ tab }: Props) {
     }
   };
 
-  const handleStartStreamSync = async (overrides: TableRowOverride[]) => {
+  const handleStartStreamSync = async (overrides: TableRowOverride[], expectedRows: number) => {
     if (checkedDataTableNames.length === 0) {
       toast.warning('请先在左侧勾选至少一张要同步的表');
       return;
@@ -1763,57 +1853,37 @@ export function CompareWorkspace({ tab }: Props) {
     const hasIndividualDel = overrides.some((o) => (o.patched_rows ?? []).some((r) => r.kind === 'delete'));
     const hasDangerDelete = syncDelete || hasFullSyncRule || hasIndividualDel;
 
-    const ok = await confirmAction({
-      title: hasDangerDelete ? '高危全量流式同步确认（包含 DELETE）' : '确认启动后台全量流式增量同步',
-      message: `即将按外键拓扑顺序流式同步至目标库（共 ${checkedDataTableNames.length} 张表）：\n• 全局动作：${[
-        syncInsert && 'INSERT 新增',
-        syncUpdate && 'UPDATE 变更',
-        syncDelete ? 'DELETE 删除目标多余行' : '目标独有行默认保留',
-      ]
-        .filter(Boolean)
-        .join(' + ')}\n• 逐表覆盖：${effectiveTableRules.length} 张 · 列变换：${transforms.length} 条${
-        overrides.length > 0 ? `\n• 已叠加预览网格中的 ${overrides.length} 张表行级排除/改值覆写` : ''
-      }${backupBeforeSync ? '\n• 保护措施：同步前自动 .dbbak 备份目标涉及表' : ''}${
-        postSQL.trim() ? '\n• 后置钩子：同步结束后执行自定义后置 SQL' : ''
-      }`,
-      confirmText: '启动后台流式同步',
-      danger: hasDangerDelete,
-    });
-    if (!ok) return;
-
-    setDataSyncBusy(true);
-    try {
-      const { data, error } = await apiClient.POST('/api/v1/compare/data/apply', {
-        body: {
-          source: buildEndpointRef(srcEp),
-          target: buildEndpointRef(dstEp),
-          tables: checkedDataTableNames,
-          include_insert: syncInsert,
-          include_update: syncUpdate,
-          include_delete: syncDelete,
-          options: compareOpts,
-          table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
-          transforms: transforms.length > 0 ? transforms : undefined,
-          row_overrides: overrides.length > 0 ? overrides : undefined,
-          backup_before_sync: backupBeforeSync,
-          disable_fk_checks: disableFKChecks,
-          post_sql: postSQL.trim() || undefined,
-          profile_id: activeProfileId || undefined,
-        },
-      });
-      if (error || !data) {
-        toast.error('提交后台数据同步任务失败', extractApiError(error));
-        return;
+    let ins = 0;
+    let upd = 0;
+    let del = 0;
+    const selSet = new Set(checkedDataTableNames.map((t) => t.toLowerCase()));
+    if (dataReport) {
+      for (const tb of dataReport.tables) {
+        if (!selSet.has(tb.table.toLowerCase()) || tb.skipped_reason) continue;
+        const m = tb.sync_mode || '';
+        const doIns = m === 'insert_only' || m === 'upsert' || m === 'full_sync' ? true : syncInsert;
+        const doUpd = m === 'upsert' || m === 'full_sync' ? true : m === 'insert_only' ? false : syncUpdate;
+        const doDel = m === 'full_sync' ? true : m === 'insert_only' || m === 'upsert' ? false : syncDelete;
+        if (doIns) ins += tb.insert_count;
+        if (doUpd) upd += tb.update_count;
+        if (doDel) del += tb.delete_count;
       }
-      useJobStore.getState().upsertJob(data);
-      setJobDrawerOpen(true);
-      if (activeProfileId) {
-        window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] }), 2500);
-      }
-      toast.info('已提交后台流式数据同步任务至 Job Center');
-    } finally {
-      setDataSyncBusy(false);
     }
+    const { missingParentFKs, selfFKTables } = analyzeFKWarningsForTables(checkedDataTableNames);
+
+    setPendingSyncConfirm({
+      kind: 'stream_sync',
+      overrides,
+      tableNames: checkedDataTableNames,
+      ins,
+      upd,
+      del,
+      expectedRows: expectedRows > 0 ? expectedRows : ins + upd + del,
+      hasDangerDelete,
+      truncatedTables: [],
+      missingParentFKs,
+      selfFKTables,
+    });
   };
 
   return (
@@ -1923,11 +1993,20 @@ export function CompareWorkspace({ tab }: Props) {
                 <button
                   type="button"
                   onClick={() => snapshotFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 hover:bg-[var(--bg-hover)] border-r border-[var(--border-subtle)] cursor-pointer"
                   title="导入之前保存的比对结果快照 (.dbdiff.json.gz / .json)，0 秒秒开继续审阅与改值"
                 >
                   <FolderUp className="w-3.5 h-3.5 text-sky-400" />
                   导入快照
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="上传同步生成的 .dbpatch 增量变更包，执行一键精确回滚 (LIFO) / 跨环境正向重放 / 流式导出 SQL"
+                >
+                  <PackageCheck className="w-3.5 h-3.5 text-amber-400" />
+                  变更包 (.dbpatch)
                 </button>
                 <input
                   ref={snapshotFileInputRef}
@@ -1937,6 +2016,17 @@ export function CompareWorkspace({ tab }: Props) {
                   onChange={(e) => {
                     const f = e.target.files?.[0] ?? null;
                     void handleImportCompareSnapshot(f);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={patchFileInputRef}
+                  type="file"
+                  accept=".dbpatch,.zip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    void handleUploadPatchFile(f);
                     e.target.value = '';
                   }}
                 />
@@ -2488,27 +2578,28 @@ export function CompareWorkspace({ tab }: Props) {
       {/* ================== 模式二：三源统一数据比对与可视化裁决主体 ================== */}
       {mode === 'data' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* 异步精确行同步实时执行进度条（随时可停止 + 查看任务中心完整日志） */}
-          {activeRowPatchJob && (
+          {/* 统一后台同步 / 变更包重放 / 精确回滚实时执行进度条（全量流式与精确行共用，随时可停止） */}
+          {activeSyncJob && (
             <div className="shrink-0 px-3 py-2 bg-emerald-500/12 border-b border-emerald-500/35 space-y-1.5 text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
                   <span className="font-medium text-emerald-200 truncate">
-                    {liveRowPatchJob?.current_stage || '正在按外键拓扑顺序执行精确行同步...'}
+                    [{activeSyncJob.label}] {liveSyncJob?.current_stage || '正在按外键拓扑顺序批量提交...'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0 font-mono-code text-[10px] text-[var(--text-secondary)]">
-                  {liveRowPatchJob && liveRowPatchJob.tables_total > 0 && (
+                  {liveSyncJob && liveSyncJob.tables_total > 0 && (
                     <span>
-                      表 {liveRowPatchJob.tables_done}/{liveRowPatchJob.tables_total}
+                      表 {liveSyncJob.tables_done}/{liveSyncJob.tables_total}
                     </span>
                   )}
-                  {liveRowPatchJob && liveRowPatchJob.rows_total > 0 && (
+                  {liveSyncJob && (
                     <span>
-                      已处理 {liveRowPatchJob.rows_done.toLocaleString()} / {liveRowPatchJob.rows_total.toLocaleString()} 条
-                      {liveRowPatchJob.rows_per_sec > 0
-                        ? ` (${liveRowPatchJob.rows_per_sec.toLocaleString()} 条/秒)`
+                      已处理 {liveSyncJob.rows_done.toLocaleString()}
+                      {liveSyncJob.rows_total > 0 ? ` / ${liveSyncJob.rows_total.toLocaleString()}` : ''} 行
+                      {liveSyncJob.rows_per_sec > 0
+                        ? ` (${liveSyncJob.rows_per_sec.toLocaleString()} 行/秒)`
                         : ''}
                     </span>
                   )}
@@ -2521,7 +2612,7 @@ export function CompareWorkspace({ tab }: Props) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleCancelRowPatchJob()}
+                    onClick={() => void handleCancelActiveSyncJob()}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-danger)] hover:opacity-90 text-white font-sans cursor-pointer"
                   >
                     <Square className="w-2.5 h-2.5 fill-current" /> 停止执行
@@ -2531,88 +2622,139 @@ export function CompareWorkspace({ tab }: Props) {
               <div className="w-full h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
                 <div
                   className="h-full bg-emerald-500 transition-all duration-300"
-                  style={{ width: `${Math.max(4, liveRowPatchJob?.progress_pct ?? 5)}%` }}
+                  style={{ width: `${Math.max(4, liveSyncJob?.progress_pct ?? 5)}%` }}
                 />
               </div>
             </div>
           )}
 
-          {/* 精确行同步完成结果与持久化 Undo 回滚脚本控制台（永不丢失，任务中心同样永久保留） */}
-          {lastRowPatchJob && !activeRowPatchJob && (
-            <div
-              className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b text-[11px] ${
-                lastRowPatchJob.status === 'completed'
-                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
-                  : lastRowPatchJob.status === 'cancelled'
-                    ? 'bg-amber-500/12 border-amber-500/35 text-amber-200'
-                    : 'bg-red-500/12 border-red-500/35 text-red-200'
-              }`}
-            >
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-medium">
-                  {lastRowPatchJob.status === 'completed'
-                    ? '✅ 精确行同步已完成'
-                    : lastRowPatchJob.status === 'cancelled'
-                      ? '⚠ 精确行同步已手动停止'
-                      : '❌ 精确行同步遇到错误中止'}
-                  {lastRowPatchJob.audit_summary && (
-                    <span className="ml-2 font-mono-code text-[10px]">
-                      (+{lastRowPatchJob.audit_summary.total_inserted} 新增 · ~
-                      {lastRowPatchJob.audit_summary.total_updated} 变更 · -
-                      {lastRowPatchJob.audit_summary.total_deleted} 删除
-                      {lastRowPatchJob.audit_summary.total_failed > 0
-                        ? ` · ${lastRowPatchJob.audit_summary.total_failed} 失败`
-                        : ''}
-                      {' · '}
-                      {lastRowPatchJob.audit_summary.duration_ms}ms)
-                    </span>
+          {/* 同步 / 重放 / 回滚完成结果与多产物控制横幅（.dbpatch 一键回滚重放 + .dbbak 前置备份 + 轻量 Undo.sql 互不覆盖） */}
+          {lastSyncJob && !activeSyncJob && (() => {
+            const arts =
+              lastSyncJob.artifacts && lastSyncJob.artifacts.length > 0
+                ? lastSyncJob.artifacts
+                : lastSyncJob.artifact_name
+                  ? [{ kind: lastSyncJob.artifact_name.endsWith('.dbpatch') ? 'patch' : 'file', name: lastSyncJob.artifact_name, size: lastSyncJob.artifact_size ?? 0 }]
+                  : [];
+            const patchArt = arts.find((a) => a.kind === 'patch' || a.name.toLowerCase().endsWith('.dbpatch'));
+            const backupArt = arts.find((a) => a.kind === 'backup' || a.name.toLowerCase().endsWith('.dbbak'));
+            const undoSqlArt = arts.find((a) => a.kind === 'undo_sql' || a.name.toLowerCase().endsWith('.sql'));
+            const kindTitle =
+              lastSyncJob.kind === 'patch_rollback'
+                ? '变更包精确回滚'
+                : lastSyncJob.kind === 'patch_replay'
+                  ? '变更包正向重放'
+                  : lastSyncJob.title || '数据同步';
+            return (
+              <div
+                className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b text-[11px] ${
+                  lastSyncJob.status === 'completed'
+                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+                    : lastSyncJob.status === 'cancelled'
+                      ? 'bg-amber-500/12 border-amber-500/35 text-amber-200'
+                      : 'bg-red-500/12 border-red-500/35 text-red-200'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-medium">
+                    {lastSyncJob.status === 'completed'
+                      ? `✅ ${kindTitle}已完成`
+                      : lastSyncJob.status === 'cancelled'
+                        ? `⚠ ${kindTitle}已手动停止`
+                        : `❌ ${kindTitle}遇到错误中止`}
+                    {lastSyncJob.audit_summary && (
+                      <span className="ml-2 font-mono-code text-[10px]">
+                        (+{lastSyncJob.audit_summary.total_inserted.toLocaleString()} 新增 · ~
+                        {lastSyncJob.audit_summary.total_updated.toLocaleString()} 变更 · -
+                        {lastSyncJob.audit_summary.total_deleted.toLocaleString()} 删除
+                        {lastSyncJob.audit_summary.total_failed > 0
+                          ? ` · ${lastSyncJob.audit_summary.total_failed} 失败`
+                          : ''}
+                        {' · '}
+                        {lastSyncJob.audit_summary.duration_ms}ms)
+                      </span>
+                    )}
+                  </div>
+                  {lastSyncJob.error_message && (
+                    <div className="text-[10px] opacity-90 truncate" title={lastSyncJob.error_message}>
+                      原因：{lastSyncJob.error_message}
+                    </div>
                   )}
                 </div>
-                {lastRowPatchJob.error_message && (
-                  <div className="text-[10px] opacity-90 truncate" title={lastRowPatchJob.error_message}>
-                    原因：{lastRowPatchJob.error_message}
-                  </div>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {lastRowPatchJob.artifact_name && (
-                  <>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {patchArt && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPatchModalDirection('rollback');
+                          setPatchModalSource({ jobId: lastSyncJob.id, artifactName: patchArt.name, filename: patchArt.name });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer"
+                        title="基于紧凑分片 .dbpatch 后台一键精确回滚 (LIFO 外键安全逆序，支持按表回滚与流式导 SQL)"
+                      >
+                        <RotateCcw className="w-3 h-3" /> 一键精确回滚
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPatchModalDirection('forward');
+                          setPatchModalSource({ jobId: lastSyncJob.id, artifactName: patchArt.name, filename: patchArt.name });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-400/50 text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                        title="将本次变更包重放到当前或其他目标库（或导出正向 SQL）"
+                      >
+                        <Play className="w-3 h-3" /> 重放 / 导SQL
+                      </button>
+                      <a
+                        href={`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(lastSyncJob.id)}/artifact?name=${encodeURIComponent(patchArt.name)}`}
+                        download={patchArt.name}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-current/40 hover:bg-white/10 no-underline cursor-pointer"
+                        title="下载分片 zstd 压缩增量变更归档包 .dbpatch"
+                      >
+                        <PackageCheck className="w-3 h-3" /> .dbpatch
+                      </a>
+                    </>
+                  )}
+                  {backupArt && (
+                    <a
+                      href={`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(lastSyncJob.id)}/artifact?name=${encodeURIComponent(backupArt.name)}`}
+                      download={backupArt.name}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-400/45 text-sky-200 hover:bg-sky-500/15 no-underline cursor-pointer"
+                      title="下载同步前生成的一致性快照备份 .dbbak"
+                    >
+                      <Archive className="w-3 h-3" /> 前置备份 .dbbak
+                    </a>
+                  )}
+                  {undoSqlArt && (
                     <button
                       type="button"
-                      onClick={() => void handleOpenJobUndoInEditor(lastRowPatchJob)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
-                      title="在连接目标库的 SQL 编辑器中直接打开已持久化的逆向回滚脚本，审阅后按 Ctrl+R 即可回滚"
-                    >
-                      <FileCode2 className="w-3 h-3" /> 打开回滚 SQL 到编辑器
-                    </button>
-                    <a
-                      href={`${resolveBasePath()}/api/v1/jobs/${encodeURIComponent(lastRowPatchJob.id)}/artifact`}
-                      download={lastRowPatchJob.artifact_name}
+                      onClick={() => void handleOpenJobUndoInEditor(lastSyncJob, undoSqlArt.name)}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded border border-current/40 hover:bg-white/10 cursor-pointer"
-                      title="下载持久化保存在服务端的逆向回滚 Undo.sql 文件"
+                      title="在连接目标库的 SQL 编辑器中直接打开轻量逆向回滚脚本"
                     >
-                      <Download className="w-3 h-3" /> 下载 Undo.sql
-                    </a>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setJobDrawerOpen(true)}
-                  className="px-2 py-1 rounded border border-current/35 hover:bg-white/10 cursor-pointer"
-                  title="在右上角「任务中心」可永久查看逐表执行审计、报错日志、下载回滚脚本及前置 .dbbak 备份"
-                >
-                  任务中心审计
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLastRowPatchJob(null)}
-                  className="text-[10px] opacity-75 hover:opacity-100 cursor-pointer px-1"
-                >
-                  关闭
-                </button>
+                      <FileCode2 className="w-3 h-3" /> 查看 Undo.sql
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setJobDrawerOpen(true)}
+                    className="px-2 py-1 rounded border border-current/35 hover:bg-white/10 cursor-pointer"
+                    title="在右上角「任务中心」可永久查看逐表执行审计、报错日志、下载变更包与前置 .dbbak 备份"
+                  >
+                    任务中心审计
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLastSyncJob(null)}
+                    className="text-[10px] opacity-75 hover:opacity-100 cursor-pointer px-1"
+                  >
+                    关闭
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 后台并发数据比对实时进度条（彻底消除黑盒干等，随时可停止） */}
           {dataBusy && activeCompareJobId && (
@@ -2769,7 +2911,7 @@ export function CompareWorkspace({ tab }: Props) {
               onPreviewCheckedRows={(patches) => void handlePreviewCheckedRows(patches)}
               onApplyCheckedRows={(patches) => void handleApplyCheckedRows(patches)}
               onPreviewStreamSQL={(ov) => void handlePreviewStreamSQL(ov)}
-              onStartStreamSync={(ov) => void handleStartStreamSync(ov)}
+              onStartStreamSync={(ov, expRows) => void handleStartStreamSync(ov, expRows)}
             />
           )}
         </div>
@@ -2803,40 +2945,51 @@ export function CompareWorkspace({ tab }: Props) {
         onPostSQLChange={setPostSQL}
       />
 
-      {/* 精确行执行安全确认与外键护栏弹窗 */}
+      {/* 统一同步安全确认与外键护栏弹窗（绿色精确行与蓝色全量流式同步共用） */}
       <Modal
-        open={Boolean(pendingRowApply)}
+        open={Boolean(pendingSyncConfirm)}
         onOpenChange={(open) => {
-          if (!open) setPendingRowApply(null);
+          if (!open) setPendingSyncConfirm(null);
         }}
         title={
-          pendingRowApply && pendingRowApply.del > 0
-            ? '高危精确行同步确认（含 DELETE 删除）'
-            : '确认启动精确行同步任务'
+          pendingSyncConfirm
+            ? pendingSyncConfirm.kind === 'stream_sync'
+              ? pendingSyncConfirm.hasDangerDelete
+                ? '高危全量流式同步确认（包含 DELETE 删除）'
+                : '确认启动后台全量流式同步'
+              : pendingSyncConfirm.del > 0
+                ? '高危精确行同步确认（含 DELETE 删除）'
+                : '确认启动精确行同步任务'
+            : ''
         }
-        description="将以异步可取消任务在目标库按外键拓扑顺序分批提交（200 条/批），并将已提交部分的逆向回滚 Undo SQL 持久化保存至任务中心"
+        description="将以异步可取消任务在目标库按外键拓扑顺序分批提交（Multi-Row 批插提速 + 200 条/批事务），并将已真实提交记录流式归档为紧凑分片 .dbpatch 变更包供一键回滚与重放"
         widthClass="max-w-xl"
       >
-        {pendingRowApply && (
+        {pendingSyncConfirm && (
           <div className="space-y-3 text-xs">
             <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5 text-[11px]">
               <div>
-                本次精确落库范围：共{' '}
+                {pendingSyncConfirm.kind === 'stream_sync' ? '本次全量无截断流式同步范围：预计约 ' : '本次精确落库范围：共 '}
                 <strong className="text-[var(--text-primary)]">
-                  {pendingRowApply.ins + pendingRowApply.upd + pendingRowApply.del}
+                  {pendingSyncConfirm.expectedRows.toLocaleString()}
                 </strong>{' '}
-                条已勾选记录（涉及 <strong>{pendingRowApply.patches.length}</strong> 张表）
+                行（涉及 <strong>{pendingSyncConfirm.tableNames.length}</strong> 张表）
               </div>
               <div className="flex flex-wrap items-center gap-3 font-mono-code">
-                <span className="text-emerald-400">+{pendingRowApply.ins} INSERT 新增</span>
-                <span className="text-amber-400">~{pendingRowApply.upd} UPDATE 变更</span>
-                <span className={pendingRowApply.del > 0 ? 'text-red-400 font-semibold' : 'text-[var(--text-muted)]'}>
-                  -{pendingRowApply.del} DELETE 删除
+                <span className="text-emerald-400">+{pendingSyncConfirm.ins.toLocaleString()} INSERT 新增</span>
+                <span className="text-amber-400">~{pendingSyncConfirm.upd.toLocaleString()} UPDATE 变更</span>
+                <span className={pendingSyncConfirm.del > 0 ? 'text-red-400 font-semibold' : 'text-[var(--text-muted)]'}>
+                  -{pendingSyncConfirm.del.toLocaleString()} DELETE 删除
                 </span>
               </div>
+              {pendingSyncConfirm.kind === 'stream_sync' && (pendingSyncConfirm.overrides?.length ?? 0) > 0 && (
+                <div className="text-[10px] text-sky-300">
+                  • 已自动叠加你在预览网格里配置的 {pendingSyncConfirm.overrides!.length} 张表行级排除与人工改值覆写
+                </div>
+              )}
               <div className="text-[10px] text-[var(--text-muted)] pt-0.5">
-                • 执行顺序：自动按目标库外键拓扑序写入（父表→子表 INSERT/UPDATE，子表→父表 DELETE），自引用与循环外键自动多轮收敛；
-                <br />• 回滚保障：执行完成（或中途停止）后，仅针对已真实提交的记录持久化落盘 <code className="font-mono-code">undo_rollback_*.sql</code>，可在页面横幅及右上角「任务中心」随时找回。
+                • 性能与外键保障：同表连续新增自动合并 Multi-Row INSERT 提速（遇错无缝降级单行 SAVEPOINT），严格按父→子拓扑序 + 自引用/循环外键多轮收敛；
+                <br />• 变更包归档：仅针对已真实 COMMIT 的记录边执行边写分片压缩 <code className="font-mono-code">.dbpatch</code>（体积省 85%~95%），完成后或中途停止均可一键后台精确回滚、跨环境重放或按需流式导出 SQL。
               </div>
             </div>
 
@@ -2846,35 +2999,37 @@ export function CompareWorkspace({ tab }: Props) {
                 <span>
                   当前处于历史快照模式（采集于{' '}
                   {formatLocalTimestamp(Date.parse(snapshotMeta.capturedAt)) || snapshotMeta.capturedAt}
-                  ），建议先点单表 ↻ 刷新确认目标库未被他人修改。
+                  ），{pendingSyncConfirm.kind === 'stream_sync'
+                    ? '「全量流式同步」将实时重连顶部源/目标库重新扫描并写入最新全量差异，请确认顶部连接与库名无误。'
+                    : '建议先点单表 ↻ 刷新确认目标库未被他人修改。'}
                 </span>
               </div>
             )}
 
-            {pendingRowApply.truncatedTables.length > 0 && (
+            {pendingSyncConfirm.truncatedTables.length > 0 && (
               <div className="flex items-start gap-2 p-2.5 rounded-lg border border-sky-500/40 bg-sky-500/12 text-[11px] text-sky-200">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  注意：{pendingRowApply.truncatedTables.slice(0, 4).join(', ')}
-                  {pendingRowApply.truncatedTables.length > 4
-                    ? ` 等 ${pendingRowApply.truncatedTables.length} 张表`
+                  注意：{pendingSyncConfirm.truncatedTables.slice(0, 4).join(', ')}
+                  {pendingSyncConfirm.truncatedTables.length > 4
+                    ? ` 等 ${pendingSyncConfirm.truncatedTables.length} 张表`
                     : ''}{' '}
                   超过单表预览上限。「执行已勾选行」仅写入当前预览页里勾选的这{' '}
-                  {pendingRowApply.ins + pendingRowApply.upd + pendingRowApply.del} 条；如需全量无截断同步请点底部「全量流式同步」。
+                  {pendingSyncConfirm.expectedRows.toLocaleString()} 条；如需全量无截断同步请点底部蓝色「全量流式同步」。
                 </span>
               </div>
             )}
 
-            {(pendingRowApply.missingParentFKs.length > 0 || pendingRowApply.selfFKTables.length > 0) && (
+            {(pendingSyncConfirm.missingParentFKs.length > 0 || pendingSyncConfirm.selfFKTables.length > 0) && (
               <div className="p-2.5 rounded-lg border border-purple-500/40 bg-purple-500/12 text-[11px] text-purple-200 space-y-1">
                 <div className="font-medium inline-flex items-center gap-1">
                   <Layers className="w-3.5 h-3.5" /> 外键依赖提示
                 </div>
-                {pendingRowApply.missingParentFKs.length > 0 && (
+                {pendingSyncConfirm.missingParentFKs.length > 0 && (
                   <div className="text-[10px]">
                     以下子表的依赖父表不在本次勾选列表中（若目标库缺少对应父行将触发外键约束报错）：
                     <ul className="mt-1 pl-4 list-disc font-mono-code">
-                      {pendingRowApply.missingParentFKs.slice(0, 5).map((item) => (
+                      {pendingSyncConfirm.missingParentFKs.slice(0, 5).map((item) => (
                         <li key={item.table}>
                           {item.table} → 依赖父表 {item.parents.join(', ')}
                         </li>
@@ -2882,9 +3037,9 @@ export function CompareWorkspace({ tab }: Props) {
                     </ul>
                   </div>
                 )}
-                {pendingRowApply.selfFKTables.length > 0 && (
+                {pendingSyncConfirm.selfFKTables.length > 0 && (
                   <div className="text-[10px]">
-                    含自引用外键表：{pendingRowApply.selfFKTables.join(', ')}（引擎将自动多轮收敛）。
+                    含自引用外键表：{pendingSyncConfirm.selfFKTables.join(', ')}（引擎将自动多轮收敛）。
                   </div>
                 )}
               </div>
@@ -2904,7 +3059,7 @@ export function CompareWorkspace({ tab }: Props) {
                     <Archive className="w-3 h-3 text-[var(--accent-primary)]" /> 执行前自动备份涉及表 (.dbbak)
                   </strong>
                   <span className="block text-[10px] text-[var(--text-muted)]">
-                    落盘在任务中心，随时可一键整表还原
+                    与 .dbpatch 变更包并列保存于任务中心，互不覆盖，随时可整表还原
                   </span>
                 </span>
               </label>
@@ -2947,27 +3102,65 @@ export function CompareWorkspace({ tab }: Props) {
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
               <button
                 type="button"
-                onClick={() => setPendingRowApply(null)}
+                onClick={() => setPendingSyncConfirm(null)}
                 className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={() => void handleConfirmStartRowPatch()}
+                onClick={() => void handleConfirmStartSync()}
                 className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded text-white font-medium cursor-pointer ${
-                  pendingRowApply.del > 0
+                  pendingSyncConfirm.hasDangerDelete
                     ? 'bg-[var(--accent-danger)] hover:opacity-90'
-                    : 'bg-[var(--accent-success)] hover:opacity-90'
+                    : pendingSyncConfirm.kind === 'stream_sync'
+                      ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)]'
+                      : 'bg-[var(--accent-success)] hover:opacity-90'
                 }`}
               >
-                <Check className="w-3.5 h-3.5" />
-                {pendingRowApply.del > 0 ? '确认启动精确同步（含删除）' : '确认启动精确同步'}
+                {pendingSyncConfirm.kind === 'stream_sync' ? (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                {pendingSyncConfirm.kind === 'stream_sync'
+                  ? pendingSyncConfirm.hasDangerDelete
+                    ? '确认启动全量流式同步（含删除）'
+                    : '确认启动全量流式同步'
+                  : pendingSyncConfirm.del > 0
+                    ? '确认启动精确同步（含删除）'
+                    : '确认启动精确同步'}
               </button>
             </div>
           </div>
         )}
       </Modal>
+
+      {/* .dbpatch 分片变更包重放与精确回滚控制台 */}
+      <PatchActionModal
+        open={Boolean(patchModalSource)}
+        onOpenChange={(v) => {
+          if (!v) setPatchModalSource(null);
+        }}
+        source={patchModalSource}
+        initialDirection={patchModalDirection}
+        defaultTarget={
+          dstEp.kind === 'database'
+            ? { connId: dstEp.connId, database: dstEp.database, schema: dstEp.schema }
+            : undefined
+        }
+        onStartedJob={(rec, dir) => {
+          setLastSyncJob(null);
+          setDataSyncBusy(true);
+          setActiveSyncJob({
+            jobId: rec.id,
+            tables: [],
+            label: dir === 'rollback' ? '变更包精确回滚' : '变更包正向重放',
+            kind: dir === 'rollback' ? 'patch_rollback' : 'patch_replay',
+          });
+        }}
+        onOpenSQLInEditor={(title, script) => openScriptInTargetEditor(title, script)}
+      />
 
       {/* 跨环境安全导入迁移方案弹窗 */}
       <Modal

@@ -17,14 +17,14 @@ import (
 	"dbstudio/internal/session"
 )
 
-const rowPatchCommitBatchSize = 200
+const undoSQLInlineMaxRows = 2000
 
 // DataRowPatchItem 单条可视化勾选/手工修改后的精确数据变更项
 type DataRowPatchItem struct {
 	Kind           string   `json:"kind" enum:"insert,update,delete"`
 	KeyValues      []any    `json:"key_values" nullable:"false"`
 	RowValues      []any    `json:"row_values,omitempty"`      // 待写入的目标行完整值（按 Columns 顺序）
-	TargetRow      []any    `json:"target_row,omitempty"`      // 可选：目标库原有行值（用于自动生成逆向回滚 Undo SQL）
+	TargetRow      []any    `json:"target_row,omitempty"`      // 可选：目标库原有行值（用于自动生成逆向回滚与 .dbpatch）
 	ChangedColumns []string `json:"changed_columns,omitempty"` // UPDATE 时仅更新这些列（支持字段级三向裁决）
 }
 
@@ -74,7 +74,7 @@ type DataRowPatchTableAudit struct {
 	FailedCount   int    `json:"failed_count"`
 }
 
-// DataRowPatchApplyResult 精确行同步执行结果（同步反馈 + 逆向回滚脚本 + 前置备份文件名）
+// DataRowPatchApplyResult 精确行同步执行结果（同步反馈 + 逆向回滚脚本 + 前置备份/变更包文件名）
 type DataRowPatchApplyResult struct {
 	AppliedInsert  int                      `json:"applied_insert"`
 	AppliedUpdate  int                      `json:"applied_update"`
@@ -82,6 +82,7 @@ type DataRowPatchApplyResult struct {
 	FailedCount    int                      `json:"failed_count"`
 	DurationMs     int64                    `json:"duration_ms"`
 	BackupArtifact string                   `json:"backup_artifact,omitempty"`
+	PatchArtifact  string                   `json:"patch_artifact,omitempty"`
 	UndoArtifact   string                   `json:"undo_artifact,omitempty"`
 	Tables         []DataRowPatchTableAudit `json:"tables" nullable:"false"`
 	UndoStatements []string                 `json:"undo_statements" nullable:"false"`
@@ -89,20 +90,16 @@ type DataRowPatchApplyResult struct {
 	Errors         []string                 `json:"errors" nullable:"false"`
 }
 
-type patchStmtPair struct {
-	table   string
-	kind    string // "insert" | "update" | "delete"
-	sql     string
-	undoSQL string
-}
-
 type compiledTablePatchPlan struct {
 	schemaName  string
 	tableName   string
+	columns     []string
+	pkCols      []string
+	pkIdx       []int
 	hasSelfFK   bool
 	fkParents   []string
-	insUpdPairs []patchStmtPair
-	delPairs    []patchStmtPair
+	insUpdItems []dmlExecItem
+	delItems    []dmlExecItem
 	insCount    int
 	updCount    int
 	delCount    int
@@ -133,50 +130,50 @@ func (s *Service) PreviewDataRowPatch(ctx context.Context, req DataRowPatchReque
 		Warnings:       warnings,
 	}
 	for _, p := range compiled {
-		for _, pair := range p.insUpdPairs {
-			res.Statements = append(res.Statements, pair.sql)
+		for _, it := range p.insUpdItems {
+			res.Statements = append(res.Statements, it.singleSQL)
 		}
 		res.InsertCount += p.insCount
 		res.UpdateCount += p.updCount
 	}
 	// DELETE 按外键子表优先（逆序）
 	for i := len(compiled) - 1; i >= 0; i-- {
-		for _, pair := range compiled[i].delPairs {
-			res.Statements = append(res.Statements, pair.sql)
+		for _, it := range compiled[i].delItems {
+			res.Statements = append(res.Statements, it.singleSQL)
 		}
 		res.DeleteCount += compiled[i].delCount
 	}
 	// Undo 逆向顺序：先正序重插被删父表、还原修改，再逆序删除新插子表
 	for _, p := range compiled {
-		for _, pair := range p.delPairs {
-			if pair.undoSQL != "" {
-				res.UndoStatements = append(res.UndoStatements, pair.undoSQL)
+		for _, it := range p.delItems {
+			if it.undoSQL != "" {
+				res.UndoStatements = append(res.UndoStatements, it.undoSQL)
 			}
 		}
-		for _, pair := range p.insUpdPairs {
-			if pair.kind == "update" && pair.undoSQL != "" {
-				res.UndoStatements = append(res.UndoStatements, pair.undoSQL)
+		for _, it := range p.insUpdItems {
+			if it.kind == "update" && it.undoSQL != "" {
+				res.UndoStatements = append(res.UndoStatements, it.undoSQL)
 			}
 		}
 	}
 	for i := len(compiled) - 1; i >= 0; i-- {
-		for _, pair := range compiled[i].insUpdPairs {
-			if pair.kind == "insert" && pair.undoSQL != "" {
-				res.UndoStatements = append(res.UndoStatements, pair.undoSQL)
+		for _, it := range compiled[i].insUpdItems {
+			if it.kind == "insert" && it.undoSQL != "" {
+				res.UndoStatements = append(res.UndoStatements, it.undoSQL)
 			}
 		}
 	}
 	return res, nil
 }
 
-// ApplyDataRowPatch 同步执行精确行变更（兼容单测与轻量调用，复用同一外键拓扑/多轮收敛/分批提交引擎）
+// ApplyDataRowPatch 同步执行精确行变更（兼容单测与轻量调用，复用同一批量/外键拓扑/多轮收敛引擎）
 func (s *Service) ApplyDataRowPatch(ctx context.Context, req DataRowPatchRequest) (*DataRowPatchApplyResult, error) {
 	return s.applyDataRowPatchInternal(ctx, req, nil)
 }
 
 // StartDataRowPatchJob 异步提交可视化精确行同步至 Job Center：
-// 实时推流表级/行级进度与吞吐速率、支持一键停止、外键拓扑序+自引用/循环外键多轮收敛、
-// 并将仅针对已真实提交语句生成的逆向回滚 Undo SQL 持久化落盘为可随时下载的任务产物。
+// Multi-Row 批插 + 批量 DELETE IN + 实时推流进度 + 外键拓扑与自引用/循环外键多轮收敛 +
+// 统一落盘分片结构化变更包 .dbpatch（支持一键精确回滚/重放/导出 SQL），小批量（≤2000 行）额外保留轻量 Undo.sql。
 func (s *Service) StartDataRowPatchJob(req DataRowPatchRequest) (job.Record, error) {
 	if s.jobs == nil {
 		return job.Record{}, core.NewError(core.CodeInternal, "Job Center 未初始化", nil)
@@ -197,23 +194,23 @@ func (s *Service) StartDataRowPatchJob(req DataRowPatchRequest) (job.Record, err
 		rep.SetStage("初始化目标库连接并计算外键拓扑写入顺序")
 		res, execErr := s.applyDataRowPatchInternal(ctx, req, rep)
 
-		// 只要已有真实成功提交的语句，无论最终成功、失败还是中途被停止，均持久化落盘 Undo 回滚脚本！
-		if res != nil && len(res.UndoStatements) > 0 {
+		// 小批量（≤2000 条）顺带持久化轻量 Undo.sql 以便快速在编辑器打开审阅；大批量统一由分片 .dbpatch 承载防卡死
+		if res != nil && len(res.UndoStatements) > 0 && len(res.UndoStatements) <= undoSQLInlineMaxRows {
 			if artDir, aErr := s.jobs.ArtifactDir(rep.JobID()); aErr == nil {
 				undoName := fmt.Sprintf("undo_rollback_%s.sql", time.Now().Format("20060102_150405"))
 				undoPath := filepath.Join(artDir, undoName)
 				script := formatUndoRollbackScript(res, req.Target.Database, req.Target.Schema)
 				if wErr := os.WriteFile(undoPath, []byte(script), 0o600); wErr == nil {
 					res.UndoArtifact = undoName
-					rep.SetArtifact(undoPath, undoName)
-					rep.Log("已持久化生成逆向回滚脚本：%s（含 %d 条精确 Undo 语句，可在任务中心随时下载或打开执行）", undoName, len(res.UndoStatements))
+					rep.AddArtifact("undo_sql", undoPath, undoName)
+					rep.Log("已顺带生成轻量逆向回滚脚本：%s（含 %d 条精确 Undo 语句）", undoName, len(res.UndoStatements))
 				}
 			}
 		}
 
 		if execErr != nil {
 			if res != nil && (res.AppliedInsert+res.AppliedUpdate+res.AppliedDelete) > 0 {
-				rep.Warn(fmt.Sprintf("任务中断前已提交 +%d / ~%d / -%d 条，已自动生成对应回滚脚本供一键撤销",
+				rep.Warn(fmt.Sprintf("任务中断前已提交 +%d / ~%d / -%d 条，已自动生成对应变更包供一键精确回滚",
 					res.AppliedInsert, res.AppliedUpdate, res.AppliedDelete))
 			}
 			return execErr
@@ -287,11 +284,10 @@ func (s *Service) applyDataRowPatchInternal(
 		logWarn(w)
 	}
 
-	// 计算总待执行语句数并按拓扑顺序汇报
 	totalStmts := int64(0)
 	orderNames := make([]string, 0, len(compiled))
 	for _, p := range compiled {
-		totalStmts += int64(len(p.insUpdPairs) + len(p.delPairs))
+		totalStmts += int64(len(p.insUpdItems) + len(p.delItems))
 		orderNames = append(orderNames, p.tableName)
 	}
 	if len(orderNames) > 0 {
@@ -321,48 +317,102 @@ func (s *Service) applyDataRowPatchInternal(
 		rep.SetRows(0, totalStmts)
 	}
 
-	// 1. 可选：执行前自动备份目标涉及表（.dbbak）
+	// 1. 可选：执行前自动备份目标涉及表（.dbbak），挂载至当前任务多产物列表中
 	if req.BackupBeforeSync && s.pipeline != nil && s.jobs != nil {
 		bakTables := make([]string, 0, len(compiled))
 		for _, p := range compiled {
-			if len(p.insUpdPairs) > 0 || len(p.delPairs) > 0 {
+			if len(p.insUpdItems) > 0 || len(p.delItems) > 0 {
 				bakTables = append(bakTables, p.tableName)
 			}
 		}
 		if len(bakTables) > 0 {
 			if rep != nil {
 				rep.SetStage(fmt.Sprintf("写入前自动备份目标涉及表 (%d 张 .dbbak)...", len(bakTables)))
+				bakPath, bakName, bErr := s.pipeline.RunBackupToArtifact(ctx, pipeline.BackupRequest{
+					ConnID:             req.Target.ConnID,
+					Database:           req.Target.Database,
+					Schema:             req.Target.Schema,
+					Tables:             bakTables,
+					ConsistentSnapshot: true,
+				}, rep, "pre_row_patch_backup")
+				if bErr != nil {
+					return result, core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止写入", bErr)
+				}
+				result.BackupArtifact = bakName
+				auditSummary.BackupArtifact = bakName
+				rep.AddArtifact("backup", bakPath, bakName)
+				logInfo("同步前目标表备份已完成：%s", bakName)
+			} else {
+				bakRec, bErr := s.pipeline.StartBackup(pipeline.BackupRequest{
+					ConnID:             req.Target.ConnID,
+					Database:           req.Target.Database,
+					Schema:             req.Target.Schema,
+					Tables:             bakTables,
+					ConsistentSnapshot: true,
+				})
+				if bErr != nil {
+					return result, core.NewError(core.CodeInternal, "提交同步前目标库备份失败，已中止写入", bErr)
+				}
+				for {
+					cur, ok := s.jobs.Get(bakRec.ID)
+					if !ok {
+						return result, core.NewError(core.CodeInternal, "前置备份任务记录丢失", nil)
+					}
+					if cur.Status == job.StatusCompleted {
+						_, artName, _ := s.jobs.ArtifactInfo(bakRec.ID)
+						result.BackupArtifact = artName
+						auditSummary.BackupArtifact = artName
+						break
+					}
+					if cur.Status == job.StatusFailed || cur.Status == job.StatusCancelled {
+						return result, core.NewError(core.CodeInternal, "同步前目标库备份失败，已中止写入: "+cur.ErrorMessage, nil)
+					}
+					select {
+					case <-ctx.Done():
+						s.jobs.Cancel(bakRec.ID)
+						return result, ctx.Err()
+					case <-time.After(80 * time.Millisecond):
+					}
+				}
 			}
-			bakRec, bErr := s.pipeline.StartBackup(pipeline.BackupRequest{
-				ConnID:             req.Target.ConnID,
-				Database:           req.Target.Database,
-				Schema:             req.Target.Schema,
-				Tables:             bakTables,
-				ConsistentSnapshot: true,
-			})
-			if bErr != nil {
-				return result, core.NewError(core.CodeInternal, "提交同步前目标库备份失败，已中止写入", bErr)
-			}
-			for {
-				cur, ok := s.jobs.Get(bakRec.ID)
-				if !ok {
-					return result, core.NewError(core.CodeInternal, "前置备份任务记录丢失", nil)
-				}
-				if cur.Status == job.StatusCompleted {
-					_, artName, _ := s.jobs.ArtifactInfo(bakRec.ID)
-					result.BackupArtifact = artName
-					auditSummary.BackupArtifact = artName
-					logInfo("同步前目标表备份已完成：%s", artName)
-					break
-				}
-				if cur.Status == job.StatusFailed || cur.Status == job.StatusCancelled {
-					return result, core.NewError(core.CodeInternal, "同步前目标库备份失败，已中止写入: "+cur.ErrorMessage, nil)
-				}
-				select {
-				case <-ctx.Done():
-					s.jobs.Cancel(bakRec.ID)
-					return result, ctx.Err()
-				case <-time.After(80 * time.Millisecond):
+		}
+	}
+
+	// 初始化分片结构化变更归档包 (.dbpatch)（仅在后台任务模式落盘）
+	var patchWriter *PatchArchiveWriter
+	var patchPath, patchName string
+	if rep != nil && s.jobs != nil {
+		if artDir, aErr := s.jobs.ArtifactDir(rep.JobID()); aErr == nil {
+			patchName = fmt.Sprintf("sync_patch_%s.dbpatch", time.Now().Format("20060102_150405"))
+			patchPath = filepath.Join(artDir, patchName)
+			pw, pwErr := NewPatchArchiveWriter(
+				patchPath,
+				"row_patch",
+				string(dstSess.Dialect),
+				string(dstSess.Dialect),
+				dstSess.Dialect,
+				req.Target,
+				hasCycle,
+			)
+			if pwErr != nil {
+				logWarn(fmt.Sprintf("初始化增量变更归档包失败（不影响同步执行）：%v", pwErr))
+			} else {
+				patchWriter = pw
+				for i := range compiled {
+					p := &compiled[i]
+					tIdx := pw.RegisterTable(p.schemaName, p.tableName, p.columns, p.pkCols, p.pkIdx, p.hasSelfFK, p.fkParents)
+					for j := range p.insUpdItems {
+						p.insUpdItems[j].tableIdx = tIdx
+						if p.insUpdItems[j].patchRec != nil {
+							p.insUpdItems[j].patchRec.T = tIdx
+						}
+					}
+					for j := range p.delItems {
+						p.delItems[j].tableIdx = tIdx
+						if p.delItems[j].patchRec != nil {
+							p.delItems[j].patchRec.T = tIdx
+						}
+					}
 				}
 			}
 		}
@@ -399,62 +449,78 @@ func (s *Service) applyDataRowPatchInternal(
 		jobAuditByTable[low] = &auditSummary.Tables[len(auditSummary.Tables)-1]
 	}
 
-	// 按表收集已真实提交成功的语句，确保即使中途失败/取消也能 100% 精准生成已提交部分的逆向回滚脚本
+	// 仅在小批量模式保留内存 UndoStatements；大批量由 .dbpatch 分片零内存承载
+	collectInlineUndo := totalStmts <= undoSQLInlineMaxRows
 	appliedUndoDelByTbl := make([][]string, len(compiled))
 	appliedUndoUpdByTbl := make([][]string, len(compiled))
 	appliedUndoInsByTbl := make([][]string, len(compiled))
 
 	var doneStmts int64
-	recordApplied := func(pair patchStmtPair) {
-		low := strings.ToLower(pair.table)
-		ta := auditByTable[low]
-		ja := jobAuditByTable[low]
-		idx := tableOrderIndex[low]
-		switch pair.kind {
-		case "insert":
-			if ta != nil {
-				ta.AppliedInsert++
+	onCommitted := func(committed []dmlExecItem) error {
+		var patchRecs []PatchRecord
+		if patchWriter != nil {
+			patchRecs = make([]PatchRecord, 0, len(committed))
+		}
+		for _, it := range committed {
+			low := strings.ToLower(it.table)
+			ta := auditByTable[low]
+			ja := jobAuditByTable[low]
+			idx := tableOrderIndex[low]
+			switch it.kind {
+			case "insert":
+				if ta != nil {
+					ta.AppliedInsert++
+				}
+				if ja != nil {
+					ja.InsertCount++
+				}
+				result.AppliedInsert++
+				auditSummary.TotalInserted++
+				if collectInlineUndo && it.undoSQL != "" {
+					appliedUndoInsByTbl[idx] = append(appliedUndoInsByTbl[idx], it.undoSQL)
+				}
+			case "update":
+				if ta != nil {
+					ta.AppliedUpdate++
+				}
+				if ja != nil {
+					ja.UpdateCount++
+				}
+				result.AppliedUpdate++
+				auditSummary.TotalUpdated++
+				if collectInlineUndo && it.undoSQL != "" {
+					appliedUndoUpdByTbl[idx] = append(appliedUndoUpdByTbl[idx], it.undoSQL)
+				}
+			case "delete":
+				if ta != nil {
+					ta.AppliedDelete++
+				}
+				if ja != nil {
+					ja.DeleteCount++
+				}
+				result.AppliedDelete++
+				auditSummary.TotalDeleted++
+				if collectInlineUndo && it.undoSQL != "" {
+					appliedUndoDelByTbl[idx] = append(appliedUndoDelByTbl[idx], it.undoSQL)
+				}
 			}
-			if ja != nil {
-				ja.InsertCount++
+			if patchWriter != nil && it.patchRec != nil {
+				patchRecs = append(patchRecs, *it.patchRec)
 			}
-			result.AppliedInsert++
-			auditSummary.TotalInserted++
-			if pair.undoSQL != "" {
-				appliedUndoInsByTbl[idx] = append(appliedUndoInsByTbl[idx], pair.undoSQL)
-			}
-		case "update":
-			if ta != nil {
-				ta.AppliedUpdate++
-			}
-			if ja != nil {
-				ja.UpdateCount++
-			}
-			result.AppliedUpdate++
-			auditSummary.TotalUpdated++
-			if pair.undoSQL != "" {
-				appliedUndoUpdByTbl[idx] = append(appliedUndoUpdByTbl[idx], pair.undoSQL)
-			}
-		case "delete":
-			if ta != nil {
-				ta.AppliedDelete++
-			}
-			if ja != nil {
-				ja.DeleteCount++
-			}
-			result.AppliedDelete++
-			auditSummary.TotalDeleted++
-			if pair.undoSQL != "" {
-				appliedUndoDelByTbl[idx] = append(appliedUndoDelByTbl[idx], pair.undoSQL)
+			doneStmts++
+		}
+		if patchWriter != nil && len(patchRecs) > 0 {
+			if pErr := patchWriter.RecordBatch(patchRecs); pErr != nil {
+				logWarn(fmt.Sprintf("写入变更包分片警告：%v", pErr))
 			}
 		}
-		doneStmts++
-		if rep != nil && (doneStmts%20 == 0 || doneStmts == totalStmts) {
+		if rep != nil {
 			rep.SetRows(doneStmts, totalStmts)
 		}
+		return nil
 	}
-	recordFailed := func(pair patchStmtPair, cause error) {
-		low := strings.ToLower(pair.table)
+	onFailed := func(it dmlExecItem, cause error) {
+		low := strings.ToLower(it.table)
 		if ta := auditByTable[low]; ta != nil {
 			ta.FailedCount++
 		}
@@ -468,33 +534,45 @@ func (s *Service) applyDataRowPatchInternal(
 		result.FailedCount++
 		auditSummary.TotalFailed++
 		if cause != nil && len(result.Errors) < 100 {
-			result.Errors = append(result.Errors, fmt.Sprintf("表 %s (%s): %v", pair.table, pair.kind, cause))
+			result.Errors = append(result.Errors, fmt.Sprintf("表 %s (%s): %v", it.table, it.kind, cause))
 		}
 		doneStmts++
-		if rep != nil && (doneStmts%20 == 0 || doneStmts == totalStmts) {
+		if rep != nil {
 			rep.SetRows(doneStmts, totalStmts)
 		}
 	}
 
-	finalizeResult := func() {
-		// 汇总逆向回滚 Undo SQL（LIFO 栈式逆序）：
-		// 1) 正序按父→子表恢复被删记录（同表内逆序：后删的父节点先插，先删的子节点后插）与还原修改；
-		// 2) 逆序按子→父表删除新插记录（同表内逆序：后插的自引用子节点先删，先插的父节点后删）。
-		undo := make([]string, 0, result.AppliedInsert+result.AppliedUpdate+result.AppliedDelete)
-		for i := range compiled {
-			dels := appliedUndoDelByTbl[i]
-			for j := len(dels) - 1; j >= 0; j-- {
-				undo = append(undo, dels[j])
-			}
-			undo = append(undo, appliedUndoUpdByTbl[i]...)
-		}
-		for i := len(compiled) - 1; i >= 0; i-- {
-			ins := appliedUndoInsByTbl[i]
-			for j := len(ins) - 1; j >= 0; j-- {
-				undo = append(undo, ins[j])
+	finalizeResult := func(partial bool) {
+		if patchWriter != nil {
+			rowsSaved, cErr := patchWriter.Close(partial)
+			patchWriter = nil
+			if cErr != nil {
+				logWarn(fmt.Sprintf("封包增量变更归档失败：%v", cErr))
+			} else if rowsSaved > 0 {
+				result.PatchArtifact = patchName
+				if rep != nil {
+					rep.AddArtifact("patch", patchPath, patchName)
+					rep.Log("已生成紧凑分片增量变更包：%s（含 %d 条已提交记录，支持一键精确回滚 / 正向重放 / 按需导出 SQL）", patchName, rowsSaved)
+				}
 			}
 		}
-		result.UndoStatements = undo
+		if collectInlineUndo {
+			undo := make([]string, 0, result.AppliedInsert+result.AppliedUpdate+result.AppliedDelete)
+			for i := range compiled {
+				dels := appliedUndoDelByTbl[i]
+				for j := len(dels) - 1; j >= 0; j-- {
+					undo = append(undo, dels[j])
+				}
+				undo = append(undo, appliedUndoUpdByTbl[i]...)
+			}
+			for i := len(compiled) - 1; i >= 0; i-- {
+				ins := appliedUndoInsByTbl[i]
+				for j := len(ins) - 1; j >= 0; j-- {
+					undo = append(undo, ins[j])
+				}
+			}
+			result.UndoStatements = undo
+		}
 		result.DurationMs = time.Since(start).Milliseconds()
 		auditSummary.DurationMs = result.DurationMs
 		if rep != nil {
@@ -503,14 +581,14 @@ func (s *Service) applyDataRowPatchInternal(
 		}
 	}
 
-	// 第 1 阶段：按外键父表优先顺序分批执行 INSERT / UPDATE（支持自引用单表收敛与跨表循环外键收敛）
-	var crossCycleInsUpd []patchStmtPair
+	// 第 1 阶段：按外键父表优先顺序批量分事务执行 INSERT / UPDATE（Multi-Row 批插 + 自引用/循环外键多轮收敛）
+	var crossCycleInsUpd []dmlExecItem
 	for idx, p := range compiled {
 		if ctx.Err() != nil {
-			finalizeResult()
+			finalizeResult(true)
 			return result, ctx.Err()
 		}
-		if len(p.insUpdPairs) == 0 {
+		if len(p.insUpdItems) == 0 {
 			if rep != nil {
 				rep.SetTables(idx+1, len(compiled))
 			}
@@ -518,11 +596,11 @@ func (s *Service) applyDataRowPatchInternal(
 		}
 		tStart := time.Now()
 		if rep != nil {
-			rep.SetStage(fmt.Sprintf("写入表 (%d/%d): %s（+%d / ~%d）", idx+1, len(compiled), p.tableName, p.insCount, p.updCount))
+			rep.SetStage(fmt.Sprintf("批量写入表 (%d/%d): %s（+%d / ~%d）", idx+1, len(compiled), p.tableName, p.insCount, p.updCount))
 		}
 		deferFK := !req.DisableFKChecks && (p.hasSelfFK || hasCycle)
-		retryable, execErr := s.execPatchPairsChunked(
-			ctx, dstSess.SessionID, dstSess.Dialect, p.insUpdPairs, req.SkipErrors, deferFK, rep, recordApplied, recordFailed,
+		retryable, execErr := s.execWriteItemsChunked(
+			ctx, dstSess.SessionID, dstSess.Dialect, p.insUpdItems, req.SkipErrors, deferFK, rep, onCommitted, onFailed,
 		)
 		if execErr != nil {
 			if ja := jobAuditByTable[strings.ToLower(p.tableName)]; ja != nil {
@@ -531,16 +609,15 @@ func (s *Service) applyDataRowPatchInternal(
 				ja.DurationMs += time.Since(tStart).Milliseconds()
 			}
 			result.Errors = append(result.Errors, fmt.Sprintf("表 %s 写入失败: %v", p.tableName, execErr))
-			finalizeResult()
+			finalizeResult(true)
 			return result, execErr
 		}
-		// 若仅自引用（无跨表环），立即就地多轮收敛；若有跨表环则先收集进 crossCycleInsUpd，等全轮父表跑完后再跨表多轮收敛
 		if len(retryable) > 0 {
 			if hasCycle {
 				crossCycleInsUpd = append(crossCycleInsUpd, retryable...)
 			} else {
-				remErr := s.convergeDeferredPatchPairs(
-					ctx, dstSess.SessionID, dstSess.Dialect, retryable, req.SkipErrors, rep, recordApplied, recordFailed,
+				remErr := s.convergeDeferredWriteItems(
+					ctx, dstSess.SessionID, dstSess.Dialect, retryable, req.SkipErrors, rep, onCommitted, onFailed,
 					fmt.Sprintf("表 %s 自引用外键", p.tableName),
 				)
 				if remErr != nil {
@@ -550,7 +627,7 @@ func (s *Service) applyDataRowPatchInternal(
 						ja.DurationMs += time.Since(tStart).Milliseconds()
 					}
 					result.Errors = append(result.Errors, remErr.Error())
-					finalizeResult()
+					finalizeResult(true)
 					return result, remErr
 				}
 			}
@@ -568,34 +645,34 @@ func (s *Service) applyDataRowPatchInternal(
 		if rep != nil {
 			rep.SetStage(fmt.Sprintf("跨表循环外键多轮收敛重试（待收敛 %d 条）...", len(crossCycleInsUpd)))
 		}
-		if cErr := s.convergeDeferredPatchPairs(
-			ctx, dstSess.SessionID, dstSess.Dialect, crossCycleInsUpd, req.SkipErrors, rep, recordApplied, recordFailed,
+		if cErr := s.convergeDeferredWriteItems(
+			ctx, dstSess.SessionID, dstSess.Dialect, crossCycleInsUpd, req.SkipErrors, rep, onCommitted, onFailed,
 			"跨表循环外键",
 		); cErr != nil {
 			result.Errors = append(result.Errors, cErr.Error())
-			finalizeResult()
+			finalizeResult(true)
 			return result, cErr
 		}
 	}
 
-	// 第 2 阶段：按外键子表优先（逆序）分批执行 DELETE（自引用表与循环外键同样多轮收敛，先删叶节点再删父节点）
-	var crossCycleDel []patchStmtPair
+	// 第 2 阶段：按外键子表优先（逆序）批量分事务执行 DELETE（支持批量 DELETE IN 与自引用/循环外键多轮收敛）
+	var crossCycleDel []dmlExecItem
 	for i := len(compiled) - 1; i >= 0; i-- {
 		if ctx.Err() != nil {
-			finalizeResult()
+			finalizeResult(true)
 			return result, ctx.Err()
 		}
 		p := compiled[i]
-		if len(p.delPairs) == 0 {
+		if len(p.delItems) == 0 {
 			continue
 		}
 		tStart := time.Now()
 		if rep != nil {
-			rep.SetStage(fmt.Sprintf("逆序删除表：%s（-%d 条）", p.tableName, p.delCount))
+			rep.SetStage(fmt.Sprintf("逆序批量删除表：%s（-%d 条）", p.tableName, p.delCount))
 		}
 		deferFK := !req.DisableFKChecks && (p.hasSelfFK || hasCycle)
-		retryable, execErr := s.execPatchPairsChunked(
-			ctx, dstSess.SessionID, dstSess.Dialect, p.delPairs, req.SkipErrors, deferFK, rep, recordApplied, recordFailed,
+		retryable, execErr := s.execWriteItemsChunked(
+			ctx, dstSess.SessionID, dstSess.Dialect, p.delItems, req.SkipErrors, deferFK, rep, onCommitted, onFailed,
 		)
 		if execErr != nil {
 			if ja := jobAuditByTable[strings.ToLower(p.tableName)]; ja != nil {
@@ -604,20 +681,20 @@ func (s *Service) applyDataRowPatchInternal(
 				ja.DurationMs += time.Since(tStart).Milliseconds()
 			}
 			result.Errors = append(result.Errors, fmt.Sprintf("表 %s 删除失败: %v", p.tableName, execErr))
-			finalizeResult()
+			finalizeResult(true)
 			return result, execErr
 		}
 		if len(retryable) > 0 {
 			if hasCycle {
 				crossCycleDel = append(crossCycleDel, retryable...)
 			} else {
-				remErr := s.convergeDeferredPatchPairs(
-					ctx, dstSess.SessionID, dstSess.Dialect, retryable, req.SkipErrors, rep, recordApplied, recordFailed,
+				remErr := s.convergeDeferredWriteItems(
+					ctx, dstSess.SessionID, dstSess.Dialect, retryable, req.SkipErrors, rep, onCommitted, onFailed,
 					fmt.Sprintf("表 %s 自引用外键删除", p.tableName),
 				)
 				if remErr != nil {
 					result.Errors = append(result.Errors, remErr.Error())
-					finalizeResult()
+					finalizeResult(true)
 					return result, remErr
 				}
 			}
@@ -631,12 +708,12 @@ func (s *Service) applyDataRowPatchInternal(
 		if rep != nil {
 			rep.SetStage(fmt.Sprintf("跨表循环外键删除多轮收敛（待收敛 %d 条）...", len(crossCycleDel)))
 		}
-		if cErr := s.convergeDeferredPatchPairs(
-			ctx, dstSess.SessionID, dstSess.Dialect, crossCycleDel, req.SkipErrors, rep, recordApplied, recordFailed,
+		if cErr := s.convergeDeferredWriteItems(
+			ctx, dstSess.SessionID, dstSess.Dialect, crossCycleDel, req.SkipErrors, rep, onCommitted, onFailed,
 			"跨表循环外键删除",
 		); cErr != nil {
 			result.Errors = append(result.Errors, cErr.Error())
-			finalizeResult()
+			finalizeResult(true)
 			return result, cErr
 		}
 	}
@@ -655,196 +732,17 @@ func (s *Service) applyDataRowPatchInternal(
 		auditSummary.PostSQL = postAudits
 		if pErr != nil {
 			result.Errors = append(result.Errors, "后置 SQL 执行失败: "+pErr.Error())
-			finalizeResult()
+			finalizeResult(true)
 			return result, pErr
 		}
 	}
 
-	finalizeResult()
+	finalizeResult(false)
 	if strings.TrimSpace(req.ProfileID) != "" && result.FailedCount == 0 && s.store != nil &&
 		(result.AppliedInsert+result.AppliedUpdate+result.AppliedDelete) > 0 {
 		_ = s.store.UpdateSyncProfileWatermark(context.Background(), req.ProfileID, start.UnixMilli())
 	}
 	return result, nil
-}
-
-// execPatchPairsChunked 按每 200 条分批事务提交，支持 PG/Kingbase SAVEPOINT 单条隔离、遇错跳过、外键延迟重试与实时取消
-func (s *Service) execPatchPairsChunked(
-	ctx context.Context,
-	sessionID string,
-	dial core.DialectId,
-	pairs []patchStmtPair,
-	skipErrors bool,
-	deferOnFK bool,
-	rep *job.Reporter,
-	onApplied func(patchStmtPair),
-	onFailed func(patchStmtPair, error),
-) (retryable []patchStmtPair, err error) {
-	for offset := 0; offset < len(pairs); offset += rowPatchCommitBatchSize {
-		if ctx.Err() != nil {
-			return retryable, ctx.Err()
-		}
-		end := offset + rowPatchCommitBatchSize
-		if end > len(pairs) {
-			end = len(pairs)
-		}
-		chunk := pairs[offset:end]
-		batchApplied := make([]patchStmtPair, 0, len(chunk))
-		batchRetry := make([]patchStmtPair, 0)
-		type failRec struct {
-			p patchStmtPair
-			e error
-		}
-		var batchFailed []failRec
-
-		chunkErr := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
-			beginSQL := "BEGIN"
-			if dial.Family() == core.FamilyTSQL {
-				beginSQL = "BEGIN TRANSACTION"
-			}
-			inTx := false
-			if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
-				inTx = true
-			}
-			useSavepoint := inTx && dial.Family() == core.FamilyPGLike && (skipErrors || deferOnFK)
-
-			for idx, pair := range chunk {
-				if idx%20 == 0 && ctx.Err() != nil {
-					if inTx {
-						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-					}
-					return ctx.Err()
-				}
-				if useSavepoint {
-					if _, spErr := conn.ExecPlain(ctx, "SAVEPOINT dbstudio_dml"); spErr != nil {
-						useSavepoint = false
-					}
-				}
-				if _, e := conn.ExecPlain(ctx, pair.sql); e != nil {
-					if useSavepoint {
-						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK TO SAVEPOINT dbstudio_dml")
-						_, _ = conn.ExecPlain(context.Background(), "RELEASE SAVEPOINT dbstudio_dml")
-					} else if dial.Family() == core.FamilyPGLike && inTx && (skipErrors || deferOnFK) {
-						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-						// 本批前面已执行未提交的语句已随回滚撤销，清空 batchApplied
-						batchApplied = batchApplied[:0]
-						if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
-							inTx = true
-						} else {
-							inTx = false
-						}
-					}
-					if deferOnFK {
-						batchRetry = append(batchRetry, pair)
-						continue
-					}
-					if !skipErrors {
-						if inTx {
-							_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-						}
-						return e
-					}
-					batchFailed = append(batchFailed, failRec{p: pair, e: e})
-					if rep != nil {
-						rep.Warn(fmt.Sprintf("跳过失败 DML (%s): %v", pair.table, e))
-					}
-					continue
-				}
-				if useSavepoint {
-					_, _ = conn.ExecPlain(ctx, "RELEASE SAVEPOINT dbstudio_dml")
-				}
-				batchApplied = append(batchApplied, pair)
-			}
-
-			if inTx {
-				if _, cErr := conn.ExecPlain(ctx, "COMMIT"); cErr != nil {
-					return cErr
-				}
-			}
-			return nil
-		})
-		if chunkErr != nil {
-			return retryable, chunkErr
-		}
-		// 只有当前事务块已真实 COMMIT 后，才计入已提交计数与 Undo 列表！
-		for _, ap := range batchApplied {
-			onApplied(ap)
-		}
-		for _, fl := range batchFailed {
-			onFailed(fl.p, fl.e)
-		}
-		retryable = append(retryable, batchRetry...)
-	}
-	return retryable, nil
-}
-
-// convergeDeferredPatchPairs 对自引用或跨表循环外键引发的暂存语句执行最多 5 轮多轮收敛重试
-func (s *Service) convergeDeferredPatchPairs(
-	ctx context.Context,
-	sessionID string,
-	dial core.DialectId,
-	pending []patchStmtPair,
-	skipErrors bool,
-	rep *job.Reporter,
-	onApplied func(patchStmtPair),
-	onFailed func(patchStmtPair, error),
-	label string,
-) error {
-	for round := 1; round <= 5 && len(pending) > 0; round++ {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		nextPending, rErr := s.execPatchPairsChunked(
-			ctx, sessionID, dial, pending, skipErrors, true, rep, onApplied, onFailed,
-		)
-		if rErr != nil {
-			return fmt.Errorf("%s 第 %d 轮重试失败: %w", label, round, rErr)
-		}
-		if len(nextPending) == 0 {
-			return nil
-		}
-		if len(nextPending) == len(pending) {
-			// 本轮零收敛：说明缺失目标父表记录或存在无法自然解开的硬外键冲突
-			// 用非 defer 模式重放首条获取精确数据库外键报错信息
-			var sampleErr error
-			if skipErrors {
-				for _, p := range nextPending {
-					onFailed(p, fmt.Errorf("%s 无法满足外键约束（建议先同步父表或勾选临时关闭外键检查）", label))
-				}
-				if rep != nil {
-					rep.Warn(fmt.Sprintf("%s 仍有 %d 条无法满足外键约束，已按「遇错跳过」记录失败并继续", label, len(nextPending)))
-				}
-				return nil
-			}
-			_, sampleErr = s.execPatchPairsChunked(
-				ctx, sessionID, dial, nextPending[:1], false, false, rep, onApplied, onFailed,
-			)
-			detail := ""
-			if sampleErr != nil {
-				detail = "：" + sampleErr.Error()
-			}
-			return core.NewError(
-				core.CodeDBServer,
-				fmt.Sprintf("%s 仍有 %d 条无法满足外键约束（请确认父表记录已同步，或在执行弹窗勾选「临时关闭外键检查」）%s", label, len(nextPending), detail),
-				sampleErr,
-			)
-		}
-		pending = nextPending
-	}
-	if len(pending) > 0 {
-		if skipErrors {
-			for _, p := range pending {
-				onFailed(p, fmt.Errorf("%s 超过最大收敛轮次", label))
-			}
-			return nil
-		}
-		return core.NewError(
-			core.CodeDBServer,
-			fmt.Sprintf("%s 超过最大收敛轮次，剩余 %d 条未能写入（建议勾选「临时关闭外键检查」）", label, len(pending)),
-			nil,
-		)
-	}
-	return nil
 }
 
 func (s *Service) compileDataRowPatchPlans(
@@ -922,6 +820,9 @@ func (s *Service) compileDataRowPatchPlans(
 		plan := compiledTablePatchPlan{
 			schemaName: ts.Schema,
 			tableName:  ts.Name,
+			columns:    realCols,
+			pkCols:     realPKCols,
+			pkIdx:      pkIdxInCols,
 			hasSelfFK:  tableHasSelfFK(ts),
 			fkParents:  fkParents,
 		}
@@ -959,11 +860,17 @@ func (s *Service) compileDataRowPatchPlans(
 						insPKVals[i] = pkVals[i]
 					}
 				}
-				plan.insUpdPairs = append(plan.insUpdPairs, patchStmtPair{
-					table:   ts.Name,
-					kind:    "insert",
-					sql:     buildInsertDML(dstSess.Dialect, ts.Schema, ts.Name, realCols, vals),
-					undoSQL: buildDeleteDML(dstSess.Dialect, ts.Schema, ts.Name, realPKCols, insPKVals),
+				pr := BuildInsertPatchRecordWithPK(0, vals, insPKVals)
+				plan.insUpdItems = append(plan.insUpdItems, dmlExecItem{
+					schema:    ts.Schema,
+					table:     ts.Name,
+					kind:      "insert",
+					columns:   realCols,
+					pkCols:    realPKCols,
+					singleSQL: buildInsertDML(dstSess.Dialect, ts.Schema, ts.Name, realCols, vals),
+					insertRow: vals,
+					patchRec:  &pr,
+					undoSQL:   buildDeleteDML(dstSess.Dialect, ts.Schema, ts.Name, realPKCols, insPKVals),
 				})
 				plan.insCount++
 
@@ -986,29 +893,47 @@ func (s *Service) compileDataRowPatchPlans(
 					continue
 				}
 				var undoSQL string
+				var oldVals []core.Value
 				if len(rowItem.TargetRow) == len(realCols) {
-					oldVals := coerceRowSlice(rowItem.TargetRow, colDefs)
+					oldVals = coerceRowSlice(rowItem.TargetRow, colDefs)
 					undoSQL = buildUpdateDMLWithPKVals(dstSess.Dialect, ts.Schema, ts.Name, realCols, realPKCols, pkVals, changedIdx, oldVals)
 				}
-				plan.insUpdPairs = append(plan.insUpdPairs, patchStmtPair{
-					table:   ts.Name,
-					kind:    "update",
-					sql:     buildUpdateDMLWithPKVals(dstSess.Dialect, ts.Schema, ts.Name, realCols, realPKCols, pkVals, changedIdx, vals),
-					undoSQL: undoSQL,
+				pr := BuildUpdatePatchRecord(0, pkVals, changedIdx, oldVals, vals)
+				plan.insUpdItems = append(plan.insUpdItems, dmlExecItem{
+					schema:    ts.Schema,
+					table:     ts.Name,
+					kind:      "update",
+					columns:   realCols,
+					pkCols:    realPKCols,
+					singleSQL: buildUpdateDMLWithPKVals(dstSess.Dialect, ts.Schema, ts.Name, realCols, realPKCols, pkVals, changedIdx, vals),
+					patchRec:  &pr,
+					undoSQL:   undoSQL,
 				})
 				plan.updCount++
 
 			case "delete":
 				var undoSQL string
+				var oldVals []core.Value
 				if len(rowItem.TargetRow) == len(realCols) {
-					oldVals := coerceRowSlice(rowItem.TargetRow, colDefs)
+					oldVals = coerceRowSlice(rowItem.TargetRow, colDefs)
 					undoSQL = buildInsertDML(dstSess.Dialect, ts.Schema, ts.Name, realCols, oldVals)
 				}
-				plan.delPairs = append(plan.delPairs, patchStmtPair{
-					table:   ts.Name,
-					kind:    "delete",
-					sql:     buildDeleteDML(dstSess.Dialect, ts.Schema, ts.Name, realPKCols, pkVals),
-					undoSQL: undoSQL,
+				var spk *core.Value
+				if len(pkVals) == 1 && pkVals[0].Kind != core.KindNull {
+					v := pkVals[0]
+					spk = &v
+				}
+				pr := BuildDeletePatchRecord(0, pkVals, oldVals)
+				plan.delItems = append(plan.delItems, dmlExecItem{
+					schema:      ts.Schema,
+					table:       ts.Name,
+					kind:        "delete",
+					columns:     realCols,
+					pkCols:      realPKCols,
+					singleSQL:   buildDeleteDML(dstSess.Dialect, ts.Schema, ts.Name, realPKCols, pkVals),
+					singlePKVal: spk,
+					patchRec:    &pr,
+					undoSQL:     undoSQL,
 				})
 				plan.delCount++
 

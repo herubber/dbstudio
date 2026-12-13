@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -417,7 +418,8 @@ func (s *Server) handleJobArtifactDownload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jobID := r.PathValue("job_id")
-	filePath, downloadName, ok := s.jobs.ArtifactInfo(jobID)
+	reqName := strings.TrimSpace(r.URL.Query().Get("name"))
+	filePath, downloadName, ok := s.jobs.ArtifactInfoByName(jobID, reqName)
 	if !ok {
 		http.NotFound(w, r)
 		return

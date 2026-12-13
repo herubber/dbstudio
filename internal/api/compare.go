@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -109,6 +113,18 @@ type CellRuleTestHTTPRequest struct {
 
 type CellRuleTestHTTPResponse struct {
 	Body compare.CellRuleTestResult
+}
+
+type PatchInspectHTTPRequest struct {
+	Body compare.PatchInspectRequest
+}
+
+type PatchInspectHTTPResponse struct {
+	Body compare.PatchInspectResult
+}
+
+type PatchApplyHTTPRequest struct {
+	Body compare.PatchApplyRequest
 }
 
 type SyncProfileWatermarkHTTPRequest struct {
@@ -411,6 +427,43 @@ func (s *Server) registerCompareRoutes() {
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-patch-inspect",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/patch/inspect",
+		Summary:     "预检分片增量变更包 (.dbpatch) 的清单摘要、涉及表及提交行数",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *PatchInspectHTTPRequest) (*PatchInspectHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.InspectPatchArchive(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &PatchInspectHTTPResponse{Body: *res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-patch-apply",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/patch/apply",
+		Summary:     "从 .dbpatch 变更包提交后台流式正向重放或严格 LIFO 精确回滚任务（支持按表筛选、批量优化与外键收敛）",
+		Tags:        []string{"compare"},
+	}, func(_ context.Context, input *PatchApplyHTTPRequest) (*JobRecordResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		rec, err := s.compare.StartPatchApplyJob(input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &JobRecordResponse{Body: rec}, nil
+	})
+
+	// 按需流式将 .dbpatch 变更包渲染导出为原生可执行 SQL（零内存堆积，支持预览上限或完整流式下载）
+	s.mux.HandleFunc("GET /api/v1/compare/patch/export-sql", s.handlePatchExportSQL)
+
+	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "delete-sync-profile",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/compare/profiles/{id}",
@@ -427,4 +480,60 @@ func (s *Server) registerCompareRoutes() {
 		resp.Body.Deleted = true
 		return resp, nil
 	})
+}
+
+func (s *Server) handlePatchExportSQL(w http.ResponseWriter, r *http.Request) {
+	if s.compare == nil {
+		http.Error(w, "compare service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	q := r.URL.Query()
+	req := compare.PatchInspectRequest{
+		JobID:        strings.TrimSpace(q.Get("job_id")),
+		ArtifactName: strings.TrimSpace(q.Get("artifact_name")),
+		UploadID:     strings.TrimSpace(q.Get("upload_id")),
+	}
+	direction := strings.TrimSpace(q.Get("direction"))
+	if direction == "" {
+		direction = "rollback"
+	}
+	targetDialect := core.DialectId(strings.TrimSpace(q.Get("dialect")))
+	schemaOverride := strings.TrimSpace(q.Get("schema"))
+	var tables []string
+	if rawTables := strings.TrimSpace(q.Get("tables")); rawTables != "" {
+		for _, part := range strings.Split(rawTables, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				tables = append(tables, t)
+			}
+		}
+	}
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	inline := strings.EqualFold(strings.TrimSpace(q.Get("inline")), "1") || strings.EqualFold(strings.TrimSpace(q.Get("inline")), "true")
+
+	// 先快速校验包可读，失败返回干净 HTTP 4xx 而非半截流
+	info, err := s.compare.InspectPatchArchive(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	base := strings.TrimSuffix(info.Filename, ".dbpatch")
+	downloadName := base + "_forward.sql"
+	if strings.EqualFold(direction, "rollback") {
+		downloadName = base + "_rollback.sql"
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if !inline {
+		encoded := url.PathEscape(downloadName)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, downloadName, encoded))
+	}
+	_, _, _, _, err = s.compare.ExportPatchSQL(req, direction, tables, targetDialect, schemaOverride, limit, w)
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "\n-- [导出中途报错: %v]\n", err)
+	}
 }

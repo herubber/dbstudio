@@ -328,6 +328,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/patch/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 从 .dbpatch 变更包提交后台流式正向重放或严格 LIFO 精确回滚任务（支持按表筛选、批量优化与外键收敛） */
+        post: operations["compare-patch-apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/patch/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预检分片增量变更包 (.dbpatch) 的清单摘要、涉及表及提交行数 */
+        post: operations["compare-patch-inspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/profiles": {
         parameters: {
             query?: never;
@@ -1600,6 +1634,13 @@ export interface components {
             statements: string[];
             tx?: components["schemas"]["TxSnapshot"];
         };
+        ArtifactRef: {
+            /** @enum {string} */
+            kind: "backup" | "patch" | "undo_sql" | "report" | "export" | "file";
+            name: string;
+            /** Format: int64 */
+            size: number;
+        };
         AssistSQLRequest: {
             /** @enum {string} */
             action: "explain" | "fix" | "fim";
@@ -2144,6 +2185,7 @@ export interface components {
             errors: string[];
             /** Format: int64 */
             failed_count: number;
+            patch_artifact?: string;
             tables: components["schemas"]["DataRowPatchTableAudit"][];
             undo_artifact?: string;
             undo_statements: string[];
@@ -2198,6 +2240,8 @@ export interface components {
         DataSyncRequest: {
             backup_before_sync?: boolean;
             disable_fk_checks?: boolean;
+            /** Format: int64 */
+            expected_rows?: number;
             include_delete: boolean;
             include_insert: boolean;
             include_update: boolean;
@@ -2716,6 +2760,68 @@ export interface components {
             query_ms: number;
             rows: (unknown[] | null)[];
         };
+        PatchApplyRequest: {
+            artifact_name?: string;
+            backup_before_sync?: boolean;
+            /** @enum {string} */
+            direction: "forward" | "rollback";
+            disable_fk_checks?: boolean;
+            job_id?: string;
+            skip_errors?: boolean;
+            tables?: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+            upload_id?: string;
+        };
+        PatchInspectRequest: {
+            artifact_name?: string;
+            job_id?: string;
+            upload_id?: string;
+        };
+        PatchInspectResult: {
+            /** Format: int64 */
+            chunk_count: number;
+            created_at: string;
+            /** Format: int64 */
+            file_size_bytes: number;
+            filename: string;
+            /** Format: int64 */
+            format_version: number;
+            has_cycle_fk?: boolean;
+            partial?: boolean;
+            source_dialect?: string;
+            source_label?: string;
+            sync_mode: string;
+            tables: components["schemas"]["PatchTableMeta"][];
+            target_conn_id?: string;
+            target_database?: string;
+            target_dialect: string;
+            target_schema?: string;
+            /** Format: int64 */
+            total_delete: number;
+            /** Format: int64 */
+            total_insert: number;
+            /** Format: int64 */
+            total_rows: number;
+            /** Format: int64 */
+            total_update: number;
+        };
+        PatchTableMeta: {
+            columns: string[];
+            /** Format: int64 */
+            delete_count: number;
+            fk_parents?: string[] | null;
+            has_self_fk?: boolean;
+            /** Format: int64 */
+            insert_count: number;
+            pk_cols: string[];
+            pk_idx: number[];
+            schema?: string;
+            table: string;
+            /** Format: int64 */
+            table_idx: number;
+            /** Format: int64 */
+            update_count: number;
+        };
         PlanDiagnostic: {
             code: string;
             detail: string;
@@ -2781,6 +2887,7 @@ export interface components {
             artifact_name?: string;
             /** Format: int64 */
             artifact_size?: number;
+            artifacts?: components["schemas"]["ArtifactRef"][] | null;
             audit_summary?: components["schemas"]["AuditSummary"];
             /** Format: int64 */
             created_at_ms: number;
@@ -2790,7 +2897,7 @@ export interface components {
             finished_at_ms?: number;
             id: string;
             /** @enum {string} */
-            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync" | "data_compare";
+            kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync" | "data_compare" | "patch_replay" | "patch_rollback";
             logs: string[];
             /** Format: int64 */
             progress_pct: number;
@@ -4035,6 +4142,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InspectCompareTablesResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-patch-apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-patch-inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchInspectResult"];
                 };
             };
             /** @description Error */

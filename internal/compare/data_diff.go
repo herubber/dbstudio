@@ -113,6 +113,7 @@ type DataSyncRequest struct {
 	ProfileID        string                         `json:"profile_id,omitempty"`      // 可选：同步成功后自动回写高水位线 (last_sync_at)
 	SinceExpr        string                         `json:"since_expr,omitempty"`      // 可选：替换 WHERE 中的 {{since}}
 	LastSyncAtMs     int64                          `json:"last_sync_at_ms,omitempty"` // 可选：替换 WHERE 中的 {{last_sync_at}}
+	ExpectedRows     int64                          `json:"expected_rows,omitempty"`   // 可选：比对预估总待写行数（用于实时进度条精确百分比）
 }
 
 // DataSyncPreviewResult 同步 DML 脚本预览结果
@@ -141,6 +142,8 @@ type tableComparePlan struct {
 	nonPKIdx      []int // 非主键且未被忽略的列在 commonCols 中的位置索引
 	transforms    *pipeline.CompiledRowTransforms
 	hasSelfFK     bool
+	hasCycleFK    bool
+	fkParents     []string
 
 	// file 源专用
 	fileMappings   []pipeline.ColumnMapping
@@ -901,9 +904,62 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 						return core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止同步以保护目标库", bErr)
 					}
 					audit.BackupArtifact = bakName
-					rep.SetArtifact(bakPath, bakName)
+					rep.AddArtifact("backup", bakPath, bakName)
 					rep.Log("已完成同步前目标库备份：%s", bakName)
 				}
+			}
+		}
+
+		// 检测跨表循环外键标记，并初始化低内存分片结构化变更归档包 (.dbpatch)
+		hasCycleFK := false
+		for _, p := range plans {
+			if p.hasCycleFK {
+				hasCycleFK = true
+				break
+			}
+		}
+		if hasCycleFK {
+			rep.Warn("检测到目标表间存在跨表循环外键依赖，将自动启用跨表多轮收敛重试")
+		}
+
+		var patchWriter *PatchArchiveWriter
+		var patchPath, patchName string
+		tableIdxMap := make(map[string]int, len(plans))
+		if artDir, aErr := s.jobs.ArtifactDir(rep.JobID()); aErr == nil {
+			patchName = fmt.Sprintf("sync_patch_%s.dbpatch", time.Now().Format("20060102_150405"))
+			patchPath = filepath.Join(artDir, patchName)
+			pw, pwErr := NewPatchArchiveWriter(
+				patchPath,
+				"stream_sync",
+				env.srcLabel,
+				env.srcLabel,
+				writeSess.Dialect,
+				req.Target,
+				hasCycleFK,
+			)
+			if pwErr != nil {
+				rep.Warn(fmt.Sprintf("初始化增量变更归档包失败（不影响同步执行）：%v", pwErr))
+			} else {
+				patchWriter = pw
+				for _, p := range plans {
+					tIdx := pw.RegisterTable(p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, p.hasSelfFK, p.fkParents)
+					tableIdxMap[strings.ToLower(p.tableName)] = tIdx
+				}
+			}
+		}
+		finalizePatchArchive := func(partial bool) {
+			if patchWriter == nil {
+				return
+			}
+			rowsSaved, cErr := patchWriter.Close(partial)
+			patchWriter = nil
+			if cErr != nil {
+				rep.Warn(fmt.Sprintf("封包增量变更归档失败：%v", cErr))
+				return
+			}
+			if rowsSaved > 0 {
+				rep.AddArtifact("patch", patchPath, patchName)
+				rep.Log("已生成紧凑分片增量变更包：%s（含 %d 条已提交记录，支持一键精确回滚 / 正向重放 / 按需导出 SQL）", patchName, rowsSaved)
 			}
 		}
 
@@ -922,6 +978,9 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 			}()
 		}
 
+		if req.ExpectedRows > 0 {
+			rep.SetRows(0, req.ExpectedRows)
+		}
 		rep.SetTables(0, len(plans))
 		var totalApplied int64
 		auditByTable := make(map[string]*job.TableSyncAudit, len(plans))
@@ -938,10 +997,67 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 			auditByTable[strings.ToLower(p.tableName)] = &audit.Tables[len(audit.Tables)-1]
 		}
 
-		// 第 1 阶段：按外键主表优先顺序流式执行 INSERT / UPDATE（同时统计并行期保留的目标独有行）
+		// 事务真实 COMMIT 回调：仅将已提交记录落盘 .dbpatch 并精确推进计数与实时进度条
+		recordCommittedBatch := func(committed []dmlExecItem) error {
+			if len(committed) == 0 {
+				return nil
+			}
+			var patchRecs []PatchRecord
+			if patchWriter != nil {
+				patchRecs = make([]PatchRecord, 0, len(committed))
+			}
+			for _, it := range committed {
+				ta := auditByTable[strings.ToLower(it.table)]
+				switch it.kind {
+				case "insert":
+					if ta != nil {
+						ta.InsertCount++
+					}
+					audit.TotalInserted++
+				case "update":
+					if ta != nil {
+						ta.UpdateCount++
+					}
+					audit.TotalUpdated++
+				case "delete":
+					if ta != nil {
+						ta.DeleteCount++
+					}
+					audit.TotalDeleted++
+				}
+				if patchWriter != nil && it.patchRec != nil {
+					patchRecs = append(patchRecs, *it.patchRec)
+				}
+				totalApplied++
+			}
+			if patchWriter != nil && len(patchRecs) > 0 {
+				if pErr := patchWriter.RecordBatch(patchRecs); pErr != nil {
+					rep.Warn(fmt.Sprintf("写入变更包分片警告：%v", pErr))
+				}
+			}
+			rep.SetRows(totalApplied, req.ExpectedRows)
+			return nil
+		}
+		recordFailedItem := func(it dmlExecItem, cause error) {
+			ta := auditByTable[strings.ToLower(it.table)]
+			if ta != nil {
+				ta.FailedCount++
+				ta.Status = "failed"
+				if ta.Message == "" && cause != nil {
+					ta.Message = cause.Error()
+				}
+			}
+			audit.TotalFailed++
+		}
+
+		// 第 1 阶段：按外键主表优先顺序批量流式执行 INSERT / UPDATE（Multi-Row 批插提速 + 自引用/循环外键多轮收敛）
 		needDeletePlans := make([]tableComparePlan, 0)
+		var crossCycleInsUpd []dmlExecItem
 		for idx, p := range plans {
 			if ctx.Err() != nil {
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				finalizePatchArchive(true)
 				return ctx.Err()
 			}
 			doIns, doUpd, doDel, isSkip := resolveTableSyncFlags(p.syncMode, req.IncludeInsert, req.IncludeUpdate, req.IncludeDelete)
@@ -962,29 +1078,34 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 			}
 
 			tStart := time.Now()
-			rep.SetStage(fmt.Sprintf("同步新增/变更 (%d/%d): %s", idx+1, len(plans), p.tableName))
-			var batch []string
-			var deferredSelfFK []string
-			var insCnt, updCnt, retainedCnt, failedCnt int64
+			rep.SetStage(fmt.Sprintf("批量同步新增/变更 (%d/%d): %s", idx+1, len(plans), p.tableName))
+			tblIdx := tableIdxMap[strings.ToLower(p.tableName)]
+			deferFK := !req.DisableFKChecks && (p.hasSelfFK || hasCycleFK)
+			batch := make([]dmlExecItem, 0, dmlCommitBatchSize)
+			var deferredSelfFK []dmlExecItem
+			var retainedCnt int64
 
 			flushBatch := func() error {
 				if len(batch) == 0 {
 					return nil
 				}
-				n, f, retryable, fErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, p.hasSelfFK && !req.DisableFKChecks, rep)
+				retryable, fErr := s.execWriteItemsChunked(
+					ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, deferFK, rep, recordCommittedBatch, recordFailedItem,
+				)
 				batch = batch[:0]
-				totalApplied += n
-				failedCnt += f
 				if len(retryable) > 0 {
-					deferredSelfFK = append(deferredSelfFK, retryable...)
+					if hasCycleFK {
+						crossCycleInsUpd = append(crossCycleInsUpd, retryable...)
+					} else {
+						deferredSelfFK = append(deferredSelfFK, retryable...)
+					}
 				}
-				rep.SetRows(totalApplied, 0)
 				return fErr
 			}
 
 			// 仅当后续不需要扫描删除、且源端不是单侧窗口数据库时可省去不必要的全表扫目标独有
 			needTargetOnlyCount := env.srcKind == "database"
-			mErr := s.streamUnifiedTableDiff(ctx, env, p, req.Options, needTargetOnlyCount, func(kind string, srcRow, _ []core.Value, changedIdx []int) error {
+			mErr := s.streamUnifiedTableDiff(ctx, env, p, req.Options, needTargetOnlyCount, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -997,26 +1118,46 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 						if skip {
 							return nil
 						}
-						batch = append(batch, buildInsertDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, finalVals))
-						insCnt++
+						pr := BuildInsertPatchRecord(tblIdx, finalVals, p.pkIdxInCols)
+						batch = append(batch, dmlExecItem{
+							tableIdx:  tblIdx,
+							schema:    p.dstSchema.Schema,
+							table:     p.dstSchema.Name,
+							kind:      "insert",
+							columns:   p.dstCommonCols,
+							pkCols:    p.dstPKCols,
+							singleSQL: buildInsertDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, finalVals),
+							insertRow: finalVals,
+							patchRec:  &pr,
+						})
 					}
 				case "update":
 					if doUpd {
 						kStr := canonicalTupleKey(srcRow, p.pkIdxInCols, req.Options)
 						writeVals := p.applyTransformsForWrite(srcRow, req.Options)
 						skip, finalVals, finalChanged := ov.resolveInsertOrUpdate("update", kStr, writeVals, changedIdx)
-						if skip {
+						if skip || len(finalChanged) == 0 {
 							return nil
 						}
-						batch = append(batch, buildUpdateDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, finalChanged, finalVals))
-						updCnt++
+						pkVals := extractValues(finalVals, p.pkIdxInCols)
+						pr := BuildUpdatePatchRecord(tblIdx, pkVals, finalChanged, dstRow, finalVals)
+						batch = append(batch, dmlExecItem{
+							tableIdx:  tblIdx,
+							schema:    p.dstSchema.Schema,
+							table:     p.dstSchema.Name,
+							kind:      "update",
+							columns:   p.dstCommonCols,
+							pkCols:    p.dstPKCols,
+							singleSQL: buildUpdateDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstCommonCols, p.dstPKCols, p.pkIdxInCols, finalChanged, finalVals),
+							patchRec:  &pr,
+						})
 					}
 				case "delete":
 					if !doDel {
 						retainedCnt++
 					}
 				}
-				if len(batch) >= 200 {
+				if len(batch) >= dmlCommitBatchSize {
 					return flushBatch()
 				}
 				return nil
@@ -1026,6 +1167,7 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 				ta.Message = mErr.Error()
 				audit.DurationMs = time.Since(jobStart).Milliseconds()
 				rep.SetAuditSummary(&audit)
+				finalizePatchArchive(true)
 				return mErr
 			}
 			if err := flushBatch(); err != nil {
@@ -1033,52 +1175,59 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 				ta.Message = err.Error()
 				audit.DurationMs = time.Since(jobStart).Milliseconds()
 				rep.SetAuditSummary(&audit)
+				finalizePatchArchive(true)
 				return err
 			}
 
-			// 自引用外键多轮收敛重试（例如树形 Department.ParentId -> Department.Id 父子节点乱序插入）
+			// 单表自引用外键多轮收敛重试（例如树形 Department.ParentId -> Department.Id 父子节点乱序插入）
 			if len(deferredSelfFK) > 0 {
 				rep.Log("表 %s 检测到自引用外键约束，启动多轮依赖收敛重试（待重试 %d 条）", p.tableName, len(deferredSelfFK))
-				pending := deferredSelfFK
-				for round := 1; round <= 5 && len(pending) > 0; round++ {
-					n, _, nextPending, rErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, pending, req.SkipErrors, true, rep)
-					totalApplied += n
-					if rErr != nil {
-						return rErr
-					}
-					if len(nextPending) == len(pending) {
-						if !req.SkipErrors {
-							return core.NewError(core.CodeDBServer, fmt.Sprintf("表 %s 自引用外键多轮重试仍剩 %d 条无法满足约束（建议开启「临时关闭外键检查」）", p.tableName, len(nextPending)), nil)
-						}
-						failedCnt += int64(len(nextPending))
-						rep.Warn(fmt.Sprintf("表 %s 自引用外键重试未收敛，跳过 %d 条记录", p.tableName, len(nextPending)))
-						break
-					}
-					pending = nextPending
+				if rErr := s.convergeDeferredWriteItems(
+					ctx, writeSess.SessionID, writeSess.Dialect, deferredSelfFK, req.SkipErrors, rep, recordCommittedBatch, recordFailedItem,
+					fmt.Sprintf("表 %s 自引用外键", p.tableName),
+				); rErr != nil {
+					ta.Status = "failed"
+					ta.Message = rErr.Error()
+					audit.DurationMs = time.Since(jobStart).Milliseconds()
+					rep.SetAuditSummary(&audit)
+					finalizePatchArchive(true)
+					return rErr
 				}
 			}
 
-			ta.InsertCount = insCnt
-			ta.UpdateCount = updCnt
 			ta.TargetRetained = retainedCnt
-			ta.FailedCount = failedCnt
 			ta.DurationMs += time.Since(tStart).Milliseconds()
-			audit.TotalInserted += insCnt
-			audit.TotalUpdated += updCnt
 			audit.TotalRetained += retainedCnt
-			audit.TotalFailed += failedCnt
 
-			rep.Log("表 %s：新增 %d 行，更新 %d 行，目标独有保留 %d 行（失败 %d 行）", p.tableName, insCnt, updCnt, retainedCnt, failedCnt)
+			rep.Log("表 %s：新增 %d 行，更新 %d 行，目标独有保留 %d 行（失败 %d 行）", p.tableName, ta.InsertCount, ta.UpdateCount, retainedCnt, ta.FailedCount)
 			if len(needDeletePlans) == 0 {
 				rep.SetTables(idx+1, len(plans))
 			}
 		}
 
-		// 第 2 阶段：对显式允许 DELETE（或存在单行手工勾选删除）的表按外键子表优先（逆序）流式执行 DELETE
+		// 跨表循环外键多轮收敛（INSERT / UPDATE）
+		if len(crossCycleInsUpd) > 0 {
+			rep.SetStage(fmt.Sprintf("跨表循环外键多轮收敛重试（待收敛 %d 条）...", len(crossCycleInsUpd)))
+			if cErr := s.convergeDeferredWriteItems(
+				ctx, writeSess.SessionID, writeSess.Dialect, crossCycleInsUpd, req.SkipErrors, rep, recordCommittedBatch, recordFailedItem,
+				"跨表循环外键",
+			); cErr != nil {
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				finalizePatchArchive(true)
+				return cErr
+			}
+		}
+
+		// 第 2 阶段：对显式允许 DELETE（或存在单行手工勾选删除）的表按外键子表优先（逆序）批量执行 DELETE
+		var crossCycleDel []dmlExecItem
 		if len(needDeletePlans) > 0 {
 			for i := len(needDeletePlans) - 1; i >= 0; i-- {
 				p := needDeletePlans[i]
 				if ctx.Err() != nil {
+					audit.DurationMs = time.Since(jobStart).Milliseconds()
+					rep.SetAuditSummary(&audit)
+					finalizePatchArchive(true)
 					return ctx.Err()
 				}
 				tStart := time.Now()
@@ -1086,18 +1235,27 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 				ov := ovMap[strings.ToLower(p.tableName)]
 				_, _, doDel, _ := resolveTableSyncFlags(p.syncMode, req.IncludeInsert, req.IncludeUpdate, req.IncludeDelete)
 				doneIdx := len(needDeletePlans) - i
-				rep.SetStage(fmt.Sprintf("同步删除多余行 (%d/%d): %s", doneIdx, len(needDeletePlans), p.tableName))
-				var batch []string
-				var delCnt, failedCnt int64
+				rep.SetStage(fmt.Sprintf("批量同步删除多余行 (%d/%d): %s", doneIdx, len(needDeletePlans), p.tableName))
+				tblIdx := tableIdxMap[strings.ToLower(p.tableName)]
+				deferFK := !req.DisableFKChecks && (p.hasSelfFK || hasCycleFK)
+				batch := make([]dmlExecItem, 0, dmlCommitBatchSize)
+				var deferredSelfDel []dmlExecItem
+
 				flushBatch := func() error {
 					if len(batch) == 0 {
 						return nil
 					}
-					n, f, _, fErr := s.execDMLBatchEnhanced(ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, false, rep)
+					retryable, fErr := s.execWriteItemsChunked(
+						ctx, writeSess.SessionID, writeSess.Dialect, batch, req.SkipErrors, deferFK, rep, recordCommittedBatch, recordFailedItem,
+					)
 					batch = batch[:0]
-					totalApplied += n
-					failedCnt += f
-					rep.SetRows(totalApplied, 0)
+					if len(retryable) > 0 {
+						if hasCycleFK {
+							crossCycleDel = append(crossCycleDel, retryable...)
+						} else {
+							deferredSelfDel = append(deferredSelfDel, retryable...)
+						}
+					}
 					return fErr
 				}
 
@@ -1116,9 +1274,25 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 							}
 						}
 						if shouldDel {
-							batch = append(batch, buildDeleteDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstPKCols, extractValues(dstRow, p.pkIdxInCols)))
-							delCnt++
-							if len(batch) >= 200 {
+							pkVals := extractValues(dstRow, p.pkIdxInCols)
+							var spk *core.Value
+							if len(pkVals) == 1 && pkVals[0].Kind != core.KindNull {
+								v := pkVals[0]
+								spk = &v
+							}
+							pr := BuildDeletePatchRecord(tblIdx, pkVals, dstRow)
+							batch = append(batch, dmlExecItem{
+								tableIdx:    tblIdx,
+								schema:      p.dstSchema.Schema,
+								table:       p.dstSchema.Name,
+								kind:        "delete",
+								columns:     p.dstCommonCols,
+								pkCols:      p.dstPKCols,
+								singleSQL:   buildDeleteDML(writeSess.Dialect, p.dstSchema.Schema, p.dstSchema.Name, p.dstPKCols, pkVals),
+								singlePKVal: spk,
+								patchRec:    &pr,
+							})
+							if len(batch) >= dmlCommitBatchSize {
 								return flushBatch()
 							}
 						}
@@ -1130,6 +1304,7 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 					ta.Message = mErr.Error()
 					audit.DurationMs = time.Since(jobStart).Milliseconds()
 					rep.SetAuditSummary(&audit)
+					finalizePatchArchive(true)
 					return mErr
 				}
 				if err := flushBatch(); err != nil {
@@ -1137,17 +1312,42 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 					ta.Message = err.Error()
 					audit.DurationMs = time.Since(jobStart).Milliseconds()
 					rep.SetAuditSummary(&audit)
+					finalizePatchArchive(true)
 					return err
 				}
-				ta.DeleteCount = delCnt
-				ta.FailedCount += failedCnt
+				if len(deferredSelfDel) > 0 {
+					if rErr := s.convergeDeferredWriteItems(
+						ctx, writeSess.SessionID, writeSess.Dialect, deferredSelfDel, req.SkipErrors, rep, recordCommittedBatch, recordFailedItem,
+						fmt.Sprintf("表 %s 自引用外键删除", p.tableName),
+					); rErr != nil {
+						ta.Status = "failed"
+						ta.Message = rErr.Error()
+						audit.DurationMs = time.Since(jobStart).Milliseconds()
+						rep.SetAuditSummary(&audit)
+						finalizePatchArchive(true)
+						return rErr
+					}
+				}
 				ta.DurationMs += time.Since(tStart).Milliseconds()
-				audit.TotalDeleted += delCnt
-				audit.TotalFailed += failedCnt
-				rep.Log("表 %s：删除目标多余 %d 行", p.tableName, delCnt)
+				rep.Log("表 %s：删除目标多余 %d 行", p.tableName, ta.DeleteCount)
 				rep.SetTables(doneIdx, len(needDeletePlans))
 			}
 		}
+		if len(crossCycleDel) > 0 {
+			rep.SetStage(fmt.Sprintf("跨表循环外键删除多轮收敛（待收敛 %d 条）...", len(crossCycleDel)))
+			if cErr := s.convergeDeferredWriteItems(
+				ctx, writeSess.SessionID, writeSess.Dialect, crossCycleDel, req.SkipErrors, rep, recordCommittedBatch, recordFailedItem,
+				"跨表循环外键删除",
+			); cErr != nil {
+				audit.DurationMs = time.Since(jobStart).Milliseconds()
+				rep.SetAuditSummary(&audit)
+				finalizePatchArchive(true)
+				return cErr
+			}
+		}
+
+		// 封包持久化增量变更归档 (.dbpatch)，确保后续随时可一键精确回滚或正向重放
+		finalizePatchArchive(false)
 
 		// 第 3 阶段：执行后置 SQL 钩子（如重置序列 setval / VACUUM ANALYZE）
 		if strings.TrimSpace(req.PostSQL) != "" {
@@ -1177,78 +1377,6 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 		return nil
 	})
 	return rec, nil
-}
-
-// execDMLBatchEnhanced 批内事务执行 DML：
-// - PG / KingbaseES 在容错（skipErrors 或自引用外键重试）模式下自动启用 SAVEPOINT 精准隔离单条失败，
-//   绝不再整批 ROLLBACK 误回滚同批前序已成功语句！
-func (s *Service) execDMLBatchEnhanced(
-	ctx context.Context,
-	sessionID string,
-	dial core.DialectId,
-	stmts []string,
-	skipErrors bool,
-	deferOnSelfFK bool,
-	rep *job.Reporter,
-) (applied int64, failed int64, retryable []string, err error) {
-	err = s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
-		beginSQL := "BEGIN"
-		if dial.Family() == core.FamilyTSQL {
-			beginSQL = "BEGIN TRANSACTION"
-		}
-		inTx := false
-		if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
-			inTx = true
-		}
-		useSavepoint := inTx && dial.Family() == core.FamilyPGLike && (skipErrors || deferOnSelfFK)
-
-		for _, st := range stmts {
-			if useSavepoint {
-				if _, spErr := conn.ExecPlain(ctx, "SAVEPOINT dbstudio_dml"); spErr != nil {
-					useSavepoint = false
-				}
-			}
-			if _, e := conn.ExecPlain(ctx, st); e != nil {
-				if useSavepoint {
-					_, _ = conn.ExecPlain(context.Background(), "ROLLBACK TO SAVEPOINT dbstudio_dml")
-					_, _ = conn.ExecPlain(context.Background(), "RELEASE SAVEPOINT dbstudio_dml")
-				} else if dial.Family() == core.FamilyPGLike && inTx && (skipErrors || deferOnSelfFK) {
-					_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-					if _, bErr := conn.ExecPlain(ctx, beginSQL); bErr == nil {
-						inTx = true
-					} else {
-						inTx = false
-					}
-				}
-				if deferOnSelfFK {
-					retryable = append(retryable, st)
-					continue
-				}
-				if !skipErrors {
-					if inTx {
-						_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
-					}
-					return e
-				}
-				failed++
-				if rep != nil {
-					rep.Warn(fmt.Sprintf("跳过失败 DML：%v", e))
-				}
-				continue
-			}
-			if useSavepoint {
-				_, _ = conn.ExecPlain(ctx, "RELEASE SAVEPOINT dbstudio_dml")
-			}
-			applied++
-		}
-		if inTx {
-			if _, cErr := conn.ExecPlain(ctx, "COMMIT"); cErr != nil {
-				return cErr
-			}
-		}
-		return nil
-	})
-	return applied, failed, retryable, err
 }
 
 func cleanWherePrefix(w string) string {

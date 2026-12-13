@@ -24,8 +24,10 @@ const (
 	KindBackup   Kind = "backup"
 	KindRestore  Kind = "restore"
 	KindTransfer    Kind = "transfer"
-	KindDataSync    Kind = "data_sync"
-	KindDataCompare Kind = "data_compare"
+	KindDataSync      Kind = "data_sync"
+	KindDataCompare   Kind = "data_compare"
+	KindPatchReplay   Kind = "patch_replay"
+	KindPatchRollback Kind = "patch_rollback"
 )
 
 // Status 任务生命周期状态
@@ -77,10 +79,17 @@ type AuditSummary struct {
 	PostSQL        []PostSQLAudit   `json:"post_sql" nullable:"false"`
 }
 
+// ArtifactRef 任务持久化产物条目（支持前置 .dbbak 备份、.dbpatch 变更包、回滚 SQL 等多产物共存，互不覆盖）
+type ArtifactRef struct {
+	Kind string `json:"kind" enum:"backup,patch,undo_sql,report,export,file"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
 // Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
 type Record struct {
 	ID           string        `json:"id"`
-	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync,data_compare"`
+	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync,data_compare,patch_replay,patch_rollback"`
 	Title        string        `json:"title"`
 	Status       Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
 	ProgressPct  int           `json:"progress_pct"`
@@ -92,6 +101,7 @@ type Record struct {
 	CurrentStage string        `json:"current_stage,omitempty"`
 	ArtifactName string        `json:"artifact_name,omitempty"`
 	ArtifactSize int64         `json:"artifact_size,omitempty"`
+	Artifacts    []ArtifactRef `json:"artifacts,omitempty"`
 	ErrorMessage string        `json:"error_message,omitempty"`
 	Warnings     []string      `json:"warnings" nullable:"false"`
 	Logs         []string      `json:"logs" nullable:"false"`
@@ -180,11 +190,37 @@ func (r *Reporter) JobID() string {
 }
 
 func (r *Reporter) SetArtifact(filePath, downloadName string) {
+	r.AddArtifact(inferArtifactKind(downloadName), filePath, downloadName)
+}
+
+// AddArtifact 向任务追加一个持久化产物（同时更新主产物字段以兼容旧调用，多产物并存互不覆盖）
+func (r *Reporter) AddArtifact(kind, filePath, downloadName string) {
 	var size int64
 	if st, err := os.Stat(filePath); err == nil {
 		size = st.Size()
 	}
-	r.mgr.setArtifactPath(r.jobID, filePath, downloadName, size)
+	if kind == "" {
+		kind = inferArtifactKind(downloadName)
+	}
+	r.mgr.addArtifactPath(r.jobID, kind, filePath, downloadName, size)
+}
+
+func inferArtifactKind(name string) string {
+	low := filepath.Ext(name)
+	switch low {
+	case ".dbbak":
+		return "backup"
+	case ".dbpatch":
+		return "patch"
+	case ".sql":
+		return "undo_sql"
+	case ".json":
+		return "report"
+	case ".xlsx", ".csv", ".tsv":
+		return "export"
+	default:
+		return "file"
+	}
 }
 
 func (r *Reporter) SetAuditSummary(summary *AuditSummary) {
@@ -206,9 +242,10 @@ func (r *Reporter) SetAuditSummary(summary *AuditSummary) {
 }
 
 type jobEntry struct {
-	rec          Record
-	artifactPath string
-	cancel       context.CancelFunc
+	rec           Record
+	artifactPath  string
+	artifactFiles map[string]string
+	cancel        context.CancelFunc
 }
 
 // EventListener 用于对接 WS 广播层实时推送任务快照
@@ -276,7 +313,7 @@ func (m *Manager) Submit(kind Kind, title string, run func(ctx context.Context, 
 	}
 
 	m.mu.Lock()
-	m.jobs[id] = &jobEntry{rec: rec, cancel: cancel}
+	m.jobs[id] = &jobEntry{rec: rec, artifactFiles: make(map[string]string), cancel: cancel}
 	m.pruneOldLocked()
 	m.mu.Unlock()
 
@@ -385,7 +422,7 @@ func (m *Manager) Get(jobID string) (Record, bool) {
 	return cp, true
 }
 
-// ArtifactInfo 返回某任务可下载产物的文件路径与下载文件名
+// ArtifactInfo 返回某任务主可下载产物的文件路径与下载文件名
 func (m *Manager) ArtifactInfo(jobID string) (filePath, downloadName string, ok bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -394,6 +431,27 @@ func (m *Manager) ArtifactInfo(jobID string) (filePath, downloadName string, ok 
 		return "", "", false
 	}
 	return ent.artifactPath, ent.rec.ArtifactName, true
+}
+
+// ArtifactInfoByName 按指定产物文件名返回任务附属产物的安全磁盘路径（防路径穿越）
+func (m *Manager) ArtifactInfoByName(jobID, name string) (filePath, downloadName string, ok bool) {
+	if name == "" {
+		return m.ArtifactInfo(jobID)
+	}
+	cleanName := filepath.Base(name)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ent, exists := m.jobs[jobID]
+	if !exists {
+		return "", "", false
+	}
+	if p, found := ent.artifactFiles[cleanName]; found && p != "" {
+		return p, cleanName, true
+	}
+	if ent.rec.ArtifactName == cleanName && ent.artifactPath != "" {
+		return ent.artifactPath, ent.rec.ArtifactName, true
+	}
+	return "", "", false
 }
 
 // Shutdown 服务优雅退出时取消所有运行中任务
@@ -412,15 +470,35 @@ func (m *Manager) Shutdown() {
 }
 
 func (m *Manager) setArtifactPath(jobID, filePath, name string, size int64) {
+	m.addArtifactPath(jobID, inferArtifactKind(name), filePath, name, size)
+}
+
+func (m *Manager) addArtifactPath(jobID, kind, filePath, name string, size int64) {
+	cleanName := filepath.Base(name)
 	m.mu.Lock()
 	ent, ok := m.jobs[jobID]
 	if !ok {
 		m.mu.Unlock()
 		return
 	}
+	if ent.artifactFiles == nil {
+		ent.artifactFiles = make(map[string]string)
+	}
+	ent.artifactFiles[cleanName] = filePath
 	ent.artifactPath = filePath
-	ent.rec.ArtifactName = name
+	ent.rec.ArtifactName = cleanName
 	ent.rec.ArtifactSize = size
+	replaced := false
+	for i := range ent.rec.Artifacts {
+		if ent.rec.Artifacts[i].Name == cleanName {
+			ent.rec.Artifacts[i] = ArtifactRef{Kind: kind, Name: cleanName, Size: size}
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		ent.rec.Artifacts = append(ent.rec.Artifacts, ArtifactRef{Kind: kind, Name: cleanName, Size: size})
+	}
 	snap := cloneRecord(ent.rec)
 	m.mu.Unlock()
 	m.broadcast(snap)
@@ -481,6 +559,9 @@ func cloneRecord(r Record) Record {
 	cp := r
 	cp.Warnings = append([]string{}, r.Warnings...)
 	cp.Logs = append([]string{}, r.Logs...)
+	if len(r.Artifacts) > 0 {
+		cp.Artifacts = append([]ArtifactRef{}, r.Artifacts...)
+	}
 	if r.AuditSummary != nil {
 		ac := *r.AuditSummary
 		ac.Tables = append([]TableSyncAudit{}, r.AuditSummary.Tables...)

@@ -152,9 +152,9 @@ interface Props {
   onPreviewCheckedRows: (patches: DataTablePatch[]) => void;
   /** 所见即所得执行可视化勾选并修改过的精确行 */
   onApplyCheckedRows: (patches: DataTablePatch[]) => void;
-  /** 预览/执行海量全量流式同步（携带行级排除/覆写清单） */
+  /** 预览/执行海量全量流式同步（携带行级排除/覆写清单与预估全量总行数） */
   onPreviewStreamSQL: (overrides: TableRowOverride[]) => void;
-  onStartStreamSync: (overrides: TableRowOverride[]) => void;
+  onStartStreamSync: (overrides: TableRowOverride[], expectedRows: number) => void;
 }
 
 /**
@@ -377,20 +377,31 @@ export function DataDiffReviewGrid({
     return picked.length > 0 ? picked : allIdx;
   }, [currentTable, onlyChangedCols, filteredRows, rowEdits]);
 
-  // 汇总全部已勾选表的精准行统计与修改计数
+  // 汇总全部已勾选表的精准行统计、全库真实差异总数（含截断表）与修改计数
   const checkedSummary = useMemo(() => {
     let ins = 0;
     let upd = 0;
     let del = 0;
+    let fullIns = 0;
+    let fullUpd = 0;
+    let fullDel = 0;
     let editedCells = 0;
-    let hasTruncatedSelected = false;
+    let truncatedTableCount = 0;
     const perTableChecked: Record<string, number> = {};
 
     for (const tb of report.tables) {
       if (tb.skipped_reason) continue;
       let tCount = 0;
-      if (selectedDataTables[tb.table] && tb.truncated) {
-        hasTruncatedSelected = true;
+      const isSelected = Boolean(selectedDataTables[tb.table]);
+      if (isSelected) {
+        if (tb.truncated) truncatedTableCount++;
+        const mode = tb.sync_mode || '';
+        const doIns = mode === 'insert_only' || mode === 'upsert' || mode === 'full_sync' ? true : syncInsert;
+        const doUpd = mode === 'upsert' || mode === 'full_sync' ? true : mode === 'insert_only' ? false : syncUpdate;
+        const doDel = mode === 'full_sync' ? true : mode === 'insert_only' || mode === 'upsert' ? false : syncDelete;
+        if (doIns) fullIns += tb.insert_count;
+        if (doUpd) fullUpd += tb.update_count;
+        if (doDel) fullDel += tb.delete_count;
       }
       tb.diffs.forEach((row, idx) => {
         const key = rowKey(tb.table, idx);
@@ -400,7 +411,7 @@ export function DataDiffReviewGrid({
           return;
         }
         tCount++;
-        if (selectedDataTables[tb.table]) {
+        if (isSelected) {
           if (row.kind === 'insert') ins++;
           else if (row.kind === 'update') upd++;
           else del++;
@@ -409,8 +420,22 @@ export function DataDiffReviewGrid({
       });
       perTableChecked[tb.table] = tCount;
     }
-    return { ins, upd, del, total: ins + upd + del, editedCells, hasTruncatedSelected, perTableChecked };
-  }, [report.tables, selectedDataTables, rowChecked, rowEdits]);
+    const fullTotal = fullIns + fullUpd + fullDel;
+    return {
+      ins,
+      upd,
+      del,
+      total: ins + upd + del,
+      fullIns,
+      fullUpd,
+      fullDel,
+      fullTotal,
+      editedCells,
+      truncatedTableCount,
+      hasTruncatedSelected: truncatedTableCount > 0,
+      perTableChecked,
+    };
+  }, [report.tables, selectedDataTables, rowChecked, rowEdits, syncInsert, syncUpdate, syncDelete]);
 
   const checkedDataTableNames = useMemo(
     () => Object.entries(selectedDataTables).filter(([, v]) => v).map(([k]) => k),
@@ -1189,8 +1214,23 @@ export function DataDiffReviewGrid({
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="flex flex-wrap items-center gap-3 text-[11px]">
           <span className="text-[var(--text-secondary)]">
-            已选 <strong>{checkedDataTableNames.length}</strong> 表 · 精确勾选{' '}
-            <strong className="text-[var(--text-primary)]">{checkedSummary.total}</strong> 行
+            已选 <strong>{checkedDataTableNames.length}</strong> 表 ·{' '}
+            {checkedSummary.hasTruncatedSelected ? (
+              <>
+                预览已勾 <strong className="text-[var(--text-primary)]">{checkedSummary.total.toLocaleString()}</strong> / 全库差异{' '}
+                <strong className="text-sky-300">{checkedSummary.fullTotal.toLocaleString()}</strong> 行
+                <span
+                  className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]"
+                  title={`有 ${checkedSummary.truncatedTableCount} 张表超出单表 ${maxDiffRows} 行预览上限；「执行已勾选行」仅写预览页勾中行，「全量流式同步」无截断写入全部 ${checkedSummary.fullTotal.toLocaleString()} 行并生成可回滚 .dbpatch 变更包`}
+                >
+                  含 {checkedSummary.truncatedTableCount} 截断表
+                </span>
+              </>
+            ) : (
+              <>
+                精确勾选 <strong className="text-[var(--text-primary)]">{checkedSummary.total.toLocaleString()}</strong> 行
+              </>
+            )}
             <span className="ml-1 font-mono-code text-[10px]">
               (<span className="text-emerald-400">+{checkedSummary.ins}</span>{' '}
               <span className="text-amber-400">~{checkedSummary.upd}</span>{' '}
@@ -1289,12 +1329,12 @@ export function DataDiffReviewGrid({
                 <button
                   type="button"
                   disabled={checkedDataTableNames.length === 0 || busy}
-                  onClick={() => onStartStreamSync(buildStreamOverrides())}
+                  onClick={() => onStartStreamSync(buildStreamOverrides(), checkedSummary.fullTotal)}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer disabled:opacity-40"
-                  title="大批量全量无截断流式同步（自动叠加你在预览网格里排除的主键与手工改值覆写）"
+                  title="大批量全量无截断流式同步（Multi-Row 批插提速 + 外键收敛 + 自动生成可一键回滚/重放的 .dbpatch 变更包，并叠加网格排除与改值）"
                 >
                   {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                  全量流式同步
+                  全量流式同步{checkedSummary.fullTotal > 0 ? ` (${checkedSummary.fullTotal.toLocaleString()})` : ''}
                 </button>
               )}
 
