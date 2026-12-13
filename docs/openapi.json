@@ -1014,6 +1014,36 @@
         ],
         "type": "object"
       },
+      "ColumnDiffStat": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "diff_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason_counts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "sample_source": {},
+          "sample_target": {},
+          "top_reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "diff_count",
+          "top_reason"
+        ],
+        "type": "object"
+      },
       "ColumnMapping": {
         "additionalProperties": false,
         "properties": {
@@ -1115,11 +1145,58 @@
         ],
         "type": "object"
       },
+      "CompareColumnMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "data_type": {
+            "type": "string"
+          },
+          "is_primary_key": {
+            "type": "boolean"
+          },
+          "is_temporal": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "presence": {
+            "enum": [
+              "common",
+              "source_only",
+              "target_only"
+            ],
+            "type": "string"
+          },
+          "source_name": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "presence",
+          "is_primary_key",
+          "is_temporal"
+        ],
+        "type": "object"
+      },
       "CompareOptions": {
         "additionalProperties": false,
         "properties": {
           "apply_transforms_before_compare": {
             "type": "boolean"
+          },
+          "naive_timezone": {
+            "type": "string"
           },
           "normalize_line_endings": {
             "type": "boolean"
@@ -1137,6 +1214,15 @@
           "temporal_semantic_equal": {
             "type": "boolean"
           },
+          "temporal_tz_mode": {
+            "enum": [
+              "utc_instant",
+              "assume_tz",
+              "wall_clock",
+              ""
+            ],
+            "type": "string"
+          },
           "treat_empty_as_null": {
             "type": "boolean"
           },
@@ -1144,6 +1230,82 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "CompareTableMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/CompareColumnMeta"
+            },
+            "type": "array"
+          },
+          "common_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fk_level": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_self_fk": {
+            "type": "boolean"
+          },
+          "presence": {
+            "enum": [
+              "common",
+              "source_only",
+              "target_only"
+            ],
+            "type": "string"
+          },
+          "primary_key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source_only_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "target_only_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_table": {
+            "type": "string"
+          },
+          "temporal_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "table",
+          "presence",
+          "primary_key",
+          "temporal_columns",
+          "columns",
+          "common_count",
+          "source_only_count",
+          "target_only_count",
+          "fk_level",
+          "has_self_fk"
+        ],
         "type": "object"
       },
       "CompletionItem": {
@@ -1520,12 +1682,22 @@
       "DataCompareRequest": {
         "additionalProperties": false,
         "properties": {
+          "last_sync_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "max_diff_rows": {
             "format": "int64",
             "type": "integer"
           },
           "options": {
             "$ref": "#/components/schemas/CompareOptions"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "since_expr": {
+            "type": "string"
           },
           "source": {
             "$ref": "#/components/schemas/EndpointRef"
@@ -1577,8 +1749,18 @@
             ],
             "type": "string"
           },
+          "last_sync_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "options": {
             "$ref": "#/components/schemas/CompareOptions"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "since_expr": {
+            "type": "string"
           },
           "source": {
             "$ref": "#/components/schemas/EndpointRef"
@@ -1832,6 +2014,9 @@
           "post_sql": {
             "type": "string"
           },
+          "profile_id": {
+            "type": "string"
+          },
           "skip_errors": {
             "type": "boolean"
           },
@@ -1935,6 +2120,10 @@
           "include_update": {
             "type": "boolean"
           },
+          "last_sync_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "max_preview_sql": {
             "format": "int64",
             "type": "integer"
@@ -1945,6 +2134,9 @@
           "post_sql": {
             "type": "string"
           },
+          "profile_id": {
+            "type": "string"
+          },
           "row_overrides": {
             "items": {
               "$ref": "#/components/schemas/TableRowOverride"
@@ -1953,6 +2145,9 @@
               "array",
               "null"
             ]
+          },
+          "since_expr": {
+            "type": "string"
           },
           "skip_errors": {
             "type": "boolean"
@@ -2008,6 +2203,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "column_diff_stats": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnDiffStat"
+            },
+            "type": "array"
+          },
           "common_columns": {
             "items": {
               "type": "string"
@@ -2039,6 +2240,12 @@
             "type": "integer"
           },
           "primary_key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rule_warnings": {
             "items": {
               "type": "string"
             },
@@ -2078,6 +2285,8 @@
           "primary_key",
           "common_columns",
           "ignored_columns",
+          "rule_warnings",
+          "column_diff_stats",
           "source_rows",
           "target_rows",
           "identical_rows",
@@ -2195,6 +2404,30 @@
         },
         "required": [
           "deleted"
+        ],
+        "type": "object"
+      },
+      "DialectQuoteMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "quote_style": {
+            "type": "string"
+          },
+          "quoted_case_sensitive": {
+            "type": "boolean"
+          },
+          "unquoted_fold": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dialect",
+          "quote_style",
+          "unquoted_fold",
+          "quoted_case_sensitive"
         ],
         "type": "object"
       },
@@ -3339,6 +3572,65 @@
           "columns",
           "unique",
           "primary"
+        ],
+        "type": "object"
+      },
+      "InspectCompareTablesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EndpointRef"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointRef"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "type": "object"
+      },
+      "InspectCompareTablesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_dialect": {
+            "$ref": "#/components/schemas/DialectQuoteMeta"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/CompareTableMeta"
+            },
+            "type": "array"
+          },
+          "target_dialect": {
+            "$ref": "#/components/schemas/DialectQuoteMeta"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_dialect",
+          "target_dialect",
+          "tables",
+          "duration_ms"
         ],
         "type": "object"
       },
@@ -5115,6 +5407,10 @@
           "id": {
             "type": "string"
           },
+          "last_sync_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -5129,6 +5425,20 @@
           "config_json",
           "created_at_ms",
           "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "SyncProfileWatermarkHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "last_sync_at_ms": {
+            "description": "高水位线毫秒时间戳（传入 0 表示重置清空）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "last_sync_at_ms"
         ],
         "type": "object"
       },
@@ -5922,6 +6232,134 @@
         ],
         "type": "object"
       },
+      "ValidateWhereItem": {
+        "additionalProperties": false,
+        "properties": {
+          "source_where": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "target_where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
+      "ValidateWhereItemResult": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ValidateWhereSideResult"
+          },
+          "table": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ValidateWhereSideResult"
+          }
+        },
+        "required": [
+          "table",
+          "source",
+          "target"
+        ],
+        "type": "object"
+      },
+      "ValidateWhereRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "count_matches": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ValidateWhereItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "last_sync_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "since_expr": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EndpointRef"
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointRef"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "items"
+        ],
+        "type": "object"
+      },
+      "ValidateWhereResult": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ValidateWhereItemResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "ValidateWhereSideResult": {
+        "additionalProperties": false,
+        "properties": {
+          "checked": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "matched_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "checked",
+          "valid",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "VariablesHTTPRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -6617,6 +7055,47 @@
         ]
       }
     },
+    "/api/v1/compare/inspect-tables": {
+      "post": {
+        "operationId": "compare-inspect-tables",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectCompareTablesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectCompareTablesResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "单次短连接批量自省双端表列元数据、主键、时间列、外键层级与方言引号规格",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
     "/api/v1/compare/profiles": {
       "get": {
         "operationId": "list-sync-profiles",
@@ -6730,6 +7209,59 @@
         ]
       }
     },
+    "/api/v1/compare/profiles/{id}/watermark": {
+      "put": {
+        "operationId": "update-sync-profile-watermark",
+        "parameters": [
+          {
+            "description": "增量迁移方案 ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "增量迁移方案 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncProfileWatermarkHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncProfileRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "手动设定或重置增量迁移方案的高水位线时间戳 (last_sync_at)",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
     "/api/v1/compare/schema": {
       "post": {
         "operationId": "compare-schema",
@@ -6807,6 +7339,47 @@
           }
         },
         "summary": "第 2 步：应用用户审核勾选的结构同步 DDL 至目标库",
+        "tags": [
+          "compare"
+        ]
+      }
+    },
+    "/api/v1/compare/validate-where": {
+      "post": {
+        "operationId": "compare-validate-where",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateWhereRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateWhereResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "在真实连接上执行 0 行扫描（可选 COUNT）毫秒级预检逐表 WHERE 条件语法、列存在性与引号",
         "tags": [
           "compare"
         ]

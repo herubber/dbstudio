@@ -299,15 +299,7 @@ func (s *Service) buildUnifiedComparePlans(
 		low := strings.ToLower(name)
 		rule := ruleMap[low]
 		if strings.EqualFold(strings.TrimSpace(rule.SyncMode), "skip") {
-			skipped = append(skipped, DataTableDiff{
-				Table:          name,
-				SyncMode:       "skip",
-				PrimaryKey:     []string{},
-				CommonColumns:  []string{},
-				IgnoredColumns: []string{},
-				SkippedReason:  "已按表策略锁定跳过 (skip)",
-				Diffs:          []DataRowDiff{},
-			})
+			skipped = append(skipped, skippedTableDiff(name, "skip", "已按表策略锁定跳过 (skip)"))
 			continue
 		}
 
@@ -327,15 +319,7 @@ func (s *Service) buildUnifiedComparePlans(
 		sName, sOK := srcMap[low]
 		dName, dOK := dstMap[low]
 		if !sOK || !dOK {
-			skipped = append(skipped, DataTableDiff{
-				Table:          name,
-				SyncMode:       rule.SyncMode,
-				PrimaryKey:     []string{},
-				CommonColumns:  []string{},
-				IgnoredColumns: []string{},
-				SkippedReason:  "仅在一端存在，请先完成结构同步或确认目标表名称",
-				Diffs:          []DataRowDiff{},
-			})
+			skipped = append(skipped, skippedTableDiff(name, rule.SyncMode, "仅在一端存在，请先完成结构同步或确认目标表名称"))
 			continue
 		}
 
@@ -510,7 +494,8 @@ func (s *Service) buildFileSourcePlan(
 	for _, k := range rawKeys {
 		idx, ok := colIdxByLower[strings.ToLower(strings.TrimSpace(k))]
 		if !ok {
-			return nil, []DataTableDiff{skippedTableDiff(dstTS.Name, rule.SyncMode, fmt.Sprintf("文件映射中缺少匹配键列 %q，无法逐行比对", k))}, nil
+			hint := formatClosestColumnHint(k, dstCommonCols)
+			return nil, []DataTableDiff{skippedTableDiff(dstTS.Name, rule.SyncMode, fmt.Sprintf("文件映射中缺少匹配键列 %q%s，无法逐行比对", k, hint))}, nil
 		}
 		dstPKCols = append(dstPKCols, dstCommonCols[idx])
 		srcPKCols = append(srcPKCols, srcCommonCols[idx])
@@ -518,24 +503,9 @@ func (s *Service) buildFileSourcePlan(
 		pkLookup[idx] = true
 	}
 
-	ignoreSet := make(map[string]bool, len(rule.IgnoreColumns))
-	for _, ic := range rule.IgnoreColumns {
-		if t := strings.ToLower(strings.TrimSpace(ic)); t != "" {
-			ignoreSet[t] = true
-		}
-	}
-	ignoredActual := make([]string, 0, len(ignoreSet))
-	nonPK := make([]int, 0, len(dstCommonCols)-len(pkIdx))
-	for i, colName := range dstCommonCols {
-		if pkLookup[i] {
-			continue
-		}
-		if ignoreSet[strings.ToLower(colName)] {
-			ignoredActual = append(ignoredActual, colName)
-			continue
-		}
-		nonPK = append(nonPK, i)
-	}
+	ignoredActual, nonPK, ruleWarnings := resolveIgnoredColumnsWithWarnings(
+		rule.IgnoreColumns, dstCommonCols, pkLookup, nil, nil,
+	)
 
 	compiledTx, txErr := pipeline.CompileRowTransforms(dstTS.Name, dstCommonCols, transforms)
 	if txErr != nil {
@@ -558,6 +528,7 @@ func (s *Service) buildFileSourcePlan(
 		srcCommonCols:  srcCommonCols,
 		dstCommonCols:  dstCommonCols,
 		ignoredCols:    ignoredActual,
+		ruleWarnings:   ruleWarnings,
 		pkIdxInCols:    pkIdx,
 		nonPKIdx:       nonPK,
 		transforms:     compiledTx,
@@ -604,7 +575,20 @@ func buildMatchedTablePlan(
 		sc, sOK := srcColByLower[low]
 		dc, dOK := dstColByLower[low]
 		if !sOK || !dOK {
-			sk := skippedTableDiff(displayName, rule.SyncMode, fmt.Sprintf("源端或目标端缺少匹配键列 %q，请先完成结构同步或调整匹配键", pk))
+			var allCommon []string
+			for _, c := range srcTS.Columns {
+				if dcName, ok := dstColByLower[strings.ToLower(c.Name)]; ok {
+					allCommon = append(allCommon, dcName)
+				}
+			}
+			sideMsg := "源端与目标端均不存在"
+			if sOK && !dOK {
+				sideMsg = "仅源端存在、目标端缺少"
+			} else if !sOK && dOK {
+				sideMsg = "仅目标端存在、源端缺少"
+			}
+			hint := formatClosestColumnHint(pk, allCommon)
+			sk := skippedTableDiff(displayName, rule.SyncMode, fmt.Sprintf("匹配键列 %q %s%s，请先完成结构同步或调整匹配键", pk, sideMsg, hint))
 			return tableComparePlan{}, &sk, nil
 		}
 		srcPKCols = append(srcPKCols, sc)
@@ -632,24 +616,9 @@ func buildMatchedTablePlan(
 		pkLookup[idx] = true
 	}
 
-	ignoreSet := make(map[string]bool, len(rule.IgnoreColumns))
-	for _, ic := range rule.IgnoreColumns {
-		if t := strings.ToLower(strings.TrimSpace(ic)); t != "" {
-			ignoreSet[t] = true
-		}
-	}
-	ignoredActual := make([]string, 0, len(ignoreSet))
-	nonPK := make([]int, 0, len(dstCommonCols)-len(pkIdx))
-	for i, colName := range dstCommonCols {
-		if pkLookup[i] {
-			continue
-		}
-		if ignoreSet[strings.ToLower(colName)] {
-			ignoredActual = append(ignoredActual, colName)
-			continue
-		}
-		nonPK = append(nonPK, i)
-	}
+	ignoredActual, nonPK, ruleWarnings := resolveIgnoredColumnsWithWarnings(
+		rule.IgnoreColumns, dstCommonCols, pkLookup, srcColByLower, dstColByLower,
+	)
 
 	compiledTx, txErr := pipeline.CompileRowTransforms(dstTS.Name, dstCommonCols, transforms)
 	if txErr != nil {
@@ -676,6 +645,7 @@ func buildMatchedTablePlan(
 		srcCommonCols: srcCommonCols,
 		dstCommonCols: dstCommonCols,
 		ignoredCols:   ignoredActual,
+		ruleWarnings:  ruleWarnings,
 		pkIdxInCols:   pkIdx,
 		nonPKIdx:      nonPK,
 		transforms:    compiledTx,
@@ -744,14 +714,155 @@ func mapColumnIndices(schemaCols []catalog.ColumnDef, targetNames []string) []in
 
 func skippedTableDiff(table, syncMode, reason string) DataTableDiff {
 	return DataTableDiff{
-		Table:          table,
-		SyncMode:       syncMode,
-		PrimaryKey:     []string{},
-		CommonColumns:  []string{},
-		IgnoredColumns: []string{},
-		SkippedReason:  reason,
-		Diffs:          []DataRowDiff{},
+		Table:           table,
+		SyncMode:        syncMode,
+		PrimaryKey:      []string{},
+		CommonColumns:   []string{},
+		IgnoredColumns:  []string{},
+		RuleWarnings:    []string{},
+		ColumnDiffStats: []ColumnDiffStat{},
+		SkippedReason:   reason,
+		Diffs:           []DataRowDiff{},
 	}
+}
+
+// resolveIgnoredColumnsWithWarnings 校验忽略列配置并输出防呆警告，杜绝拼写错误或误填主键时静默失效
+func resolveIgnoredColumnsWithWarnings(
+	rawIgnored []string,
+	commonCols []string,
+	pkLookup map[int]bool,
+	srcColByLower map[string]string,
+	dstColByLower map[string]string,
+) (ignoredActual []string, nonPK []int, warnings []string) {
+	commonIdxByLower := make(map[string]int, len(commonCols))
+	for i, c := range commonCols {
+		commonIdxByLower[strings.ToLower(c)] = i
+	}
+	ignoreSet := make(map[string]bool, len(rawIgnored))
+	seenRaw := make(map[string]bool, len(rawIgnored))
+	warnings = []string{}
+	for _, raw := range rawIgnored {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		low := strings.ToLower(trimmed)
+		if seenRaw[low] {
+			continue
+		}
+		seenRaw[low] = true
+
+		if idx, ok := commonIdxByLower[low]; ok {
+			if pkLookup[idx] {
+				warnings = append(warnings, fmt.Sprintf("忽略列 %q 为当前匹配键，不能忽略（已自动跳过）", commonCols[idx]))
+				continue
+			}
+			ignoreSet[low] = true
+			continue
+		}
+		// 不在公共列中：区分单端独有列与彻底拼写错误
+		_, inSrc := srcColByLower[low]
+		_, inDst := dstColByLower[low]
+		if inSrc && !inDst {
+			warnings = append(warnings, fmt.Sprintf("忽略列 %q 仅源端存在，默认不参与双端比对", trimmed))
+		} else if !inSrc && inDst {
+			warnings = append(warnings, fmt.Sprintf("忽略列 %q 仅目标端存在，默认不参与双端比对", trimmed))
+		} else {
+			hint := formatClosestColumnHint(trimmed, commonCols)
+			warnings = append(warnings, fmt.Sprintf("忽略列 %q 不在公共列中已失效%s", trimmed, hint))
+		}
+	}
+
+	ignoredActual = make([]string, 0, len(ignoreSet))
+	nonPK = make([]int, 0, len(commonCols)-len(pkLookup))
+	for i, colName := range commonCols {
+		if pkLookup[i] {
+			continue
+		}
+		if ignoreSet[strings.ToLower(colName)] {
+			ignoredActual = append(ignoredActual, colName)
+			continue
+		}
+		nonPK = append(nonPK, i)
+	}
+	return ignoredActual, nonPK, warnings
+}
+
+func formatClosestColumnHint(input string, candidates []string) string {
+	best := closestColumnName(input, candidates)
+	if best == "" {
+		return ""
+	}
+	return fmt.Sprintf("（是否指 %q？）", best)
+}
+
+func closestColumnName(input string, candidates []string) string {
+	needle := strings.ToLower(strings.TrimSpace(input))
+	if needle == "" || len(candidates) == 0 {
+		return ""
+	}
+	maxDist := 3
+	if len(needle) <= 3 {
+		maxDist = 1
+	} else if len(needle) <= 5 {
+		maxDist = 2
+	}
+	bestName := ""
+	bestDist := maxDist + 1
+	for _, c := range candidates {
+		cl := strings.ToLower(c)
+		if cl == needle {
+			return c
+		}
+		d := levenshteinDistance(needle, cl)
+		if d < bestDist {
+			bestDist = d
+			bestName = c
+		}
+	}
+	if bestDist <= maxDist {
+		return bestName
+	}
+	return ""
+}
+
+func levenshteinDistance(a, b string) int {
+	ra := []rune(a)
+	rb := []rune(b)
+	la, lb := len(ra), len(rb)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[lb]
 }
 
 // streamUnifiedTableDiff 三源统一比对调度核心：

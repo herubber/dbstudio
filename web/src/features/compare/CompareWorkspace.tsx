@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  Clock,
   Code2,
   Database,
   Eye,
@@ -34,6 +35,7 @@ import {
   type DataRowPatchApplyResult,
   type DataTablePatch,
   type EndpointRef,
+  type InspectCompareTablesResult,
   type SchemaCompareReport,
   type SchemaDiffItem,
   type SyncProfileRecord,
@@ -62,6 +64,21 @@ interface Props {
 
 type CompareMode = 'schema' | 'data';
 type SchemaFilter = 'all' | 'diff' | 'create' | 'alter' | 'drop';
+
+interface PendingProfileImport {
+  filename: string;
+  payload: Record<string, any>;
+  missingSrcConn: boolean;
+  missingDstConn: boolean;
+  isRulesOnlyTemplate: boolean;
+}
+
+function formatLocalTimestamp(ms?: number): string {
+  if (!ms || ms <= 0) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 /**
  * 统一双向比对与可视化裁决工作室：
@@ -95,9 +112,24 @@ export function CompareWorkspace({ tab }: Props) {
 
   const [configOpen, setConfigOpen] = useState(false);
   const [configFocusTable, setConfigFocusTable] = useState<string | undefined>(undefined);
+  const [configInitialTab, setConfigInitialTab] = useState<'tables' | 'transforms' | 'cutover'>('tables');
+  const [pendingRerunHint, setPendingRerunHint] = useState<string | null>(null);
+  const [inspectRefreshNonce, setInspectRefreshNonce] = useState(0);
+
+  // 跨环境方案安全导入弹窗
+  const [importDialog, setImportDialog] = useState<PendingProfileImport | null>(null);
+  const [importRulesOnly, setImportRulesOnly] = useState(true);
+  const [importMergeRules, setImportMergeRules] = useState(false);
+
+  // 方案高水位线 (Watermark) 查看与调整弹窗
+  const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
+  const [watermarkDraft, setWatermarkDraft] = useState('');
+
   const [compareOpts, setCompareOpts] = useState<CompareOptions>({
     temporal_semantic_equal: true,
     temporal_precision: 'microsecond',
+    temporal_tz_mode: 'utc_instant',
+    naive_timezone: '+08:00',
     treat_empty_as_null: false,
     normalize_line_endings: false,
     trim_trailing_spaces: false,
@@ -163,6 +195,46 @@ export function CompareWorkspace({ tab }: Props) {
 
   const conns = connsQuery.data ?? [];
   const syncProfiles = profilesQuery.data ?? [];
+  const activeProfile = useMemo(
+    () => syncProfiles.find((p) => p.id === activeProfileId) ?? null,
+    [syncProfiles, activeProfileId],
+  );
+
+  // 共享双端表列元数据快照（供高级策略抽屉的下拉多选/防呆校验/WHERE 辅助/变换联想/表特征标签共同消费）
+  const canInspectEndpoints =
+    (srcEp.kind === 'database' ? Boolean(srcEp.connId) : Boolean(srcEp.uploadId)) ||
+    (dstEp.kind === 'database' ? Boolean(dstEp.connId) : Boolean(dstEp.uploadId));
+  const inspectTablesQuery = useQuery<InspectCompareTablesResult>({
+    queryKey: [
+      'compare-inspect-tables',
+      srcEp.kind,
+      srcEp.connId,
+      srcEp.database,
+      srcEp.schema,
+      srcEp.uploadId,
+      srcEp.targetTable,
+      dstEp.kind,
+      dstEp.connId,
+      dstEp.database,
+      dstEp.schema,
+      dstEp.uploadId,
+      inspectRefreshNonce,
+    ],
+    enabled: mode === 'data' && configOpen && canInspectEndpoints,
+    staleTime: 60_000,
+    retry: 0,
+    queryFn: async () => {
+      const { data, error } = await apiClient.POST('/api/v1/compare/inspect-tables', {
+        body: {
+          source: buildEndpointRef(srcEp),
+          target: buildEndpointRef(dstEp),
+          refresh: inspectRefreshNonce > 0,
+        },
+      });
+      if (error || !data) throw new Error(extractApiError(error, '拉取双端表列元数据失败'));
+      return data;
+    },
+  });
 
   const srcBrowse = useCatalogBrowse({
     connId: srcEp.connId,
@@ -353,8 +425,12 @@ export function CompareWorkspace({ tab }: Props) {
     post_sql: postSQL,
   });
 
-  const applyProfilePayload = (payload: Record<string, any>) => {
-    if (payload.source && typeof payload.source === 'object') {
+  const applyProfilePayload = (
+    payload: Record<string, any>,
+    opts?: { preserveEndpoints?: boolean; mergeTableRules?: boolean },
+  ) => {
+    const preserveEndpoints = Boolean(opts?.preserveEndpoints);
+    if (!preserveEndpoints && payload.source && typeof payload.source === 'object') {
       setSrcEp((prev) => ({
         ...prev,
         kind: (payload.source.kind || 'database') as EndpointUIState['kind'],
@@ -370,7 +446,7 @@ export function CompareWorkspace({ tab }: Props) {
         filterLogic: payload.source.filter_logic === 'or' ? 'or' : 'and',
       }));
     }
-    if (payload.target && typeof payload.target === 'object') {
+    if (!preserveEndpoints && payload.target && typeof payload.target === 'object') {
       setDstEp((prev) => ({
         ...prev,
         kind: (payload.target.kind || 'database') as EndpointUIState['kind'],
@@ -380,25 +456,46 @@ export function CompareWorkspace({ tab }: Props) {
         uploadId: payload.target.upload_id ?? '',
       }));
     }
-    const nextTables: string[] = Array.isArray(payload.tables)
-      ? payload.tables.filter((x: unknown) => typeof x === 'string' && x.trim())
-      : typeof payload.tables_filter === 'string' && payload.tables_filter.trim()
-        ? payload.tables_filter
-            .split(',')
-            .map((s: string) => s.trim())
-            .filter(Boolean)
-        : [];
-    setAllTablesMode(nextTables.length === 0);
-    setPickedTables(nextTables);
+    if (!opts?.mergeTableRules) {
+      const nextTables: string[] = Array.isArray(payload.tables)
+        ? payload.tables.filter((x: unknown) => typeof x === 'string' && x.trim())
+        : typeof payload.tables_filter === 'string' && payload.tables_filter.trim()
+          ? payload.tables_filter
+              .split(',')
+              .map((s: string) => s.trim())
+              .filter(Boolean)
+          : [];
+      if (Array.isArray(payload.tables) || typeof payload.tables_filter === 'string') {
+        setAllTablesMode(nextTables.length === 0);
+        setPickedTables(nextTables);
+      }
+    }
 
     if (payload.options && typeof payload.options === 'object') {
       setCompareOpts({
         temporal_semantic_equal: true,
         temporal_precision: 'microsecond',
+        temporal_tz_mode: 'utc_instant',
+        naive_timezone: '+08:00',
         ...payload.options,
       });
     }
-    if (Array.isArray(payload.table_rules)) setTableRules(payload.table_rules);
+    if (Array.isArray(payload.table_rules)) {
+      if (opts?.mergeTableRules) {
+        setTableRules((prev) => {
+          const merged = new Map<string, TableSyncRule>();
+          for (const r of prev) merged.set(r.table.toLowerCase(), r);
+          for (const r of payload.table_rules as TableSyncRule[]) {
+            if (r && typeof r.table === 'string' && r.table.trim()) {
+              merged.set(r.table.toLowerCase(), r);
+            }
+          }
+          return Array.from(merged.values());
+        });
+      } else {
+        setTableRules(payload.table_rules);
+      }
+    }
     if (Array.isArray(payload.transforms)) setTransforms(payload.transforms);
     if (typeof payload.include_insert === 'boolean') setSyncInsert(payload.include_insert);
     if (typeof payload.include_update === 'boolean') setSyncUpdate(payload.include_update);
@@ -407,6 +504,7 @@ export function CompareWorkspace({ tab }: Props) {
     if (typeof payload.disable_fk_checks === 'boolean') setDisableFKChecks(payload.disable_fk_checks);
     if (typeof payload.post_sql === 'string') setPostSQL(payload.post_sql);
     setDataReport(null);
+    setPendingRerunHint(null);
   };
 
   const handleLoadProfile = (id: string) => {
@@ -504,13 +602,139 @@ export function CompareWorkspace({ tab }: Props) {
     try {
       const txt = await file.text();
       const parsed = JSON.parse(txt);
-      if (typeof parsed.name === 'string') setProfileName(parsed.name);
-      applyProfilePayload(parsed);
-      setActiveProfileId('');
-      toast.success(`已导入迁移方案 JSON：${file.name}（可点击「保存」持久化）`);
+      const isRulesOnlyTemplate =
+        Array.isArray(parsed) ||
+        parsed.kind === 'dbstudio_sync_rules_template' ||
+        (!parsed.source && !parsed.target);
+      const normalizedPayload: Record<string, any> = Array.isArray(parsed)
+        ? { table_rules: parsed }
+        : parsed;
+
+      const connIdSet = new Set(conns.map((c) => c.conn_id));
+      const srcCid = normalizedPayload.source?.conn_id;
+      const dstCid = normalizedPayload.target?.conn_id;
+      const missingSrcConn =
+        Boolean(srcCid) &&
+        (normalizedPayload.source?.kind || 'database') === 'database' &&
+        !connIdSet.has(srcCid);
+      const missingDstConn =
+        Boolean(dstCid) &&
+        (normalizedPayload.target?.kind || 'database') === 'database' &&
+        !connIdSet.has(dstCid);
+
+      // 跨环境防呆：若原 conn_id 在当前实例不存在或文件本身为纯规则模板，默认勾选「仅导入规则模板，保留当前连接」
+      setImportRulesOnly(isRulesOnlyTemplate || missingSrcConn || missingDstConn);
+      setImportMergeRules(false);
+      setImportDialog({
+        filename: file.name,
+        payload: normalizedPayload,
+        missingSrcConn,
+        missingDstConn,
+        isRulesOnlyTemplate,
+      });
     } catch (e) {
       toast.error('导入 JSON 方案失败', extractApiError(e));
     }
+  };
+
+  const handleConfirmImportProfile = () => {
+    if (!importDialog) return;
+    const { payload, filename } = importDialog;
+    if (typeof payload.name === 'string' && !importRulesOnly) {
+      setProfileName(payload.name);
+      setActiveProfileId('');
+    } else if (typeof payload.name === 'string' && !profileName) {
+      setProfileName(payload.name);
+    }
+    applyProfilePayload(payload, {
+      preserveEndpoints: importRulesOnly,
+      mergeTableRules: importMergeRules,
+    });
+    setImportDialog(null);
+    toast.success(
+      importRulesOnly
+        ? `已从 ${filename} 仅导入规则模板（保留当前源/目标连接）`
+        : `已从 ${filename} 完整导入迁移方案（可点击「保存」持久化）`,
+    );
+  };
+
+  const handleSaveWatermark = async (clear = false) => {
+    if (!activeProfileId) return;
+    let ms = 0;
+    if (!clear) {
+      const parsed = Date.parse(watermarkDraft.trim().replace(' ', 'T'));
+      if (Number.isNaN(parsed)) {
+        toast.warning('请输入有效时间格式，如 2026-12-13 00:00:00');
+        return;
+      }
+      ms = parsed;
+    }
+    const { error } = await apiClient.PUT('/api/v1/compare/profiles/{id}/watermark', {
+      params: { path: { id: activeProfileId } },
+      body: { last_sync_at_ms: ms },
+    });
+    if (error) {
+      toast.error('更新高水位线失败', extractApiError(error));
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
+    setWatermarkModalOpen(false);
+    toast.success(clear ? '已重置该方案的高水位线' : `已更新高水位线为 ${formatLocalTimestamp(ms)}`);
+  };
+
+  // ---- P0 差异列归因一键消噪动作 ----
+  const handleQuickIgnoreColumn = (tableName: string, colName: string) => {
+    const low = tableName.toLowerCase();
+    setTableRules((prev) => {
+      const existing = prev.find((r) => r.table.toLowerCase() === low);
+      if (existing) {
+        const curCols = existing.ignore_columns ?? [];
+        if (curCols.some((c) => c.toLowerCase() === colName.toLowerCase())) {
+          return prev;
+        }
+        return prev.map((r) =>
+          r.table.toLowerCase() === low ? { ...r, ignore_columns: [...curCols, colName] } : r,
+        );
+      }
+      return [...prev, { table: tableName, ignore_columns: [colName] }];
+    });
+    setPendingRerunHint(`已将 ${tableName}.${colName} 加入忽略列`);
+    toast.success(`已将列 ${colName} 加入表 ${tableName} 的忽略列表`);
+  };
+
+  const handlePatchCompareOptions = (patch: Partial<CompareOptions>, hint: string) => {
+    setCompareOpts((prev) => ({ ...prev, ...patch }));
+    setPendingRerunHint(hint);
+    toast.success(hint);
+  };
+
+  const handleJumpToTransform = (
+    tableName: string,
+    colName: string,
+    suggestedOp: ColumnTransformRule['op'],
+  ) => {
+    setTransforms((prev) => {
+      const exists = prev.some(
+        (r) =>
+          (r.table ?? '*').toLowerCase() === tableName.toLowerCase() &&
+          r.column.toLowerCase() === colName.toLowerCase(),
+      );
+      if (exists) return prev;
+      return [
+        ...prev,
+        {
+          table: tableName,
+          column: colName,
+          op: suggestedOp,
+          from: '',
+          to: '',
+        },
+      ];
+    });
+    setConfigFocusTable(tableName);
+    setConfigInitialTab('transforms');
+    setConfigOpen(true);
+    toast.info(`已预填 ${tableName}.${colName} 的列变换草稿，请补充参数后重跑比对`);
   };
 
   const handleSwapEndpoints = () => {
@@ -681,6 +905,7 @@ export function CompareWorkspace({ tab }: Props) {
     if (!validateBeforeDataCompare()) return;
     setDataBusy(true);
     setLastRowApplyResult(null);
+    setPendingRerunHint(null);
     try {
       const { data, error } = await apiClient.POST('/api/v1/compare/data', {
         body: {
@@ -691,6 +916,7 @@ export function CompareWorkspace({ tab }: Props) {
           options: compareOpts,
           table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
+          profile_id: activeProfileId || undefined,
         },
       });
       if (error || !data) {
@@ -791,6 +1017,7 @@ export function CompareWorkspace({ tab }: Props) {
           backup_before_sync: backupBeforeSync,
           disable_fk_checks: disableFKChecks,
           post_sql: postSQL.trim() || undefined,
+          profile_id: activeProfileId || undefined,
         },
       });
       if (error || !data) {
@@ -798,6 +1025,9 @@ export function CompareWorkspace({ tab }: Props) {
         return;
       }
       setLastRowApplyResult(data);
+      if (activeProfileId) {
+        void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] });
+      }
       toast.success(
         `精确执行完成（${data.duration_ms}ms）：+${data.applied_insert} 新增 · ~${data.applied_update} 变更 · -${data.applied_delete} 删除${
           data.backup_artifact ? `（已自动备份 ${data.backup_artifact}）` : ''
@@ -829,6 +1059,7 @@ export function CompareWorkspace({ tab }: Props) {
           table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
           format,
+          profile_id: activeProfileId || undefined,
         },
       });
       if (error || !data) {
@@ -864,6 +1095,7 @@ export function CompareWorkspace({ tab }: Props) {
           table_rules: effectiveTableRules.length > 0 ? effectiveTableRules : undefined,
           transforms: transforms.length > 0 ? transforms : undefined,
           row_overrides: overrides.length > 0 ? overrides : undefined,
+          profile_id: activeProfileId || undefined,
         },
       });
       if (error || !data) {
@@ -928,6 +1160,7 @@ export function CompareWorkspace({ tab }: Props) {
           backup_before_sync: backupBeforeSync,
           disable_fk_checks: disableFKChecks,
           post_sql: postSQL.trim() || undefined,
+          profile_id: activeProfileId || undefined,
         },
       });
       if (error || !data) {
@@ -936,6 +1169,9 @@ export function CompareWorkspace({ tab }: Props) {
       }
       useJobStore.getState().upsertJob(data);
       setJobDrawerOpen(true);
+      if (activeProfileId) {
+        window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['sync-profiles'] }), 2500);
+      }
       toast.info('已提交后台流式数据同步任务至 Job Center');
     } finally {
       setDataSyncBusy(false);
@@ -1172,21 +1408,39 @@ export function CompareWorkspace({ tab }: Props) {
                 }}
               />
               {activeProfileId && (
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteProfile()}
-                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
-                  title="删除当前选中的迁移方案"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWatermarkDraft(
+                        formatLocalTimestamp(activeProfile?.last_sync_at_ms) || formatLocalTimestamp(Date.now()),
+                      );
+                      setWatermarkModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-sky-500/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-[10px] font-mono-code cursor-pointer"
+                    title="方案高水位线 ({{last_sync_at}})：同步成功后自动推进，点击可手动设定或重置"
+                  >
+                    <Clock className="w-3 h-3" />
+                    {activeProfile?.last_sync_at_ms
+                      ? formatLocalTimestamp(activeProfile.last_sync_at_ms)
+                      : '水位线未记录'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteProfile()}
+                    className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                    title="删除当前选中的迁移方案"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
               <label
                 className="inline-flex items-center gap-1 cursor-pointer"
-                title="将 MSSQL datetimeoffset(7) / PG timestamptz(6) 解析为 UTC 瞬间并按精度截断比对"
+                title="将跨库时间按语义精度（默认微秒 6 位，兼容截断与四舍五入）比对"
               >
                 <input
                   type="checkbox"
@@ -1195,6 +1449,44 @@ export function CompareWorkspace({ tab }: Props) {
                 />
                 时间语义等价
               </label>
+
+              {(compareOpts.temporal_semantic_equal ?? true) && (
+                <div className="inline-flex items-center gap-1">
+                  <select
+                    aria-label="跨库时间时区比对策略"
+                    value={compareOpts.temporal_tz_mode || 'utc_instant'}
+                    onChange={(e) =>
+                      setCompareOpts({
+                        ...compareOpts,
+                        temporal_tz_mode: e.target.value as CompareOptions['temporal_tz_mode'],
+                        naive_timezone: compareOpts.naive_timezone || '+08:00',
+                      })
+                    }
+                    title="解决无时区时间列（如 MSSQL datetime2）与有时区列（如 PG/Kingbase timestamptz）的整表 8 小时假差异"
+                    className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10px]"
+                  >
+                    <option value="utc_instant">UTC 绝对瞬间</option>
+                    <option value="assume_tz">无时区按指定时区</option>
+                    <option value="wall_clock">仅比本地墙钟</option>
+                  </select>
+                  {compareOpts.temporal_tz_mode === 'assume_tz' && (
+                    <select
+                      aria-label="无时区时间假定时区"
+                      value={compareOpts.naive_timezone || '+08:00'}
+                      onChange={(e) => setCompareOpts({ ...compareOpts, naive_timezone: e.target.value })}
+                      className="px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[10px]"
+                    >
+                      <option value="+08:00">+08:00</option>
+                      <option value="UTC">UTC</option>
+                      <option value="Local">服务端Local</option>
+                      <option value="+09:00">+09:00</option>
+                      <option value="-05:00">-05:00</option>
+                      <option value="-08:00">-08:00</option>
+                    </select>
+                  )}
+                </div>
+              )}
+
               <label
                 className="inline-flex items-center gap-1 cursor-pointer"
                 title="将空串 '' 与 NULL 视为相等（兼容 Kingbase Oracle 模式 / Oracle / DM8）"
@@ -1214,11 +1506,23 @@ export function CompareWorkspace({ tab }: Props) {
                 />
                 忽略换行符
               </label>
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="忽略字符串末尾空格差异（适配 CHAR/NCHAR 定长补空等异构迁移场景）"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(compareOpts.trim_trailing_spaces)}
+                  onChange={(e) => setCompareOpts({ ...compareOpts, trim_trailing_spaces: e.target.checked })}
+                />
+                忽略尾空格
+              </label>
 
               <button
                 type="button"
                 onClick={() => {
                   setConfigFocusTable(undefined);
+                  setConfigInitialTab('tables');
                   setConfigOpen(true);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border cursor-pointer ${
@@ -1521,8 +1825,15 @@ export function CompareWorkspace({ tab }: Props) {
               busy={dataSyncBusy}
               onConfigureTableRule={(tableName) => {
                 setConfigFocusTable(tableName);
+                setConfigInitialTab('tables');
                 setConfigOpen(true);
               }}
+              compareOpts={compareOpts}
+              onIgnoreColumn={handleQuickIgnoreColumn}
+              onPatchCompareOptions={handlePatchCompareOptions}
+              onJumpToTransform={handleJumpToTransform}
+              onRerunCompare={() => void handleRunDataCompare()}
+              pendingRerunHint={pendingRerunHint}
               onExportDiffReview={(fmt) => void handleExportDiffReview(fmt)}
               onPreviewCheckedRows={(patches) => void handlePreviewCheckedRows(patches)}
               onApplyCheckedRows={(patches) => void handleApplyCheckedRows(patches)}
@@ -1539,6 +1850,14 @@ export function CompareWorkspace({ tab }: Props) {
         onOpenChange={setConfigOpen}
         availableTables={availablePickerTables.map((t) => t.name)}
         focusTable={configFocusTable}
+        initialTab={configInitialTab}
+        sourceEndpoint={buildEndpointRef(srcEp)}
+        targetEndpoint={buildEndpointRef(dstEp)}
+        activeProfileId={activeProfileId}
+        activeWatermarkMs={activeProfile?.last_sync_at_ms}
+        inspectMeta={inspectTablesQuery.data ?? null}
+        inspectLoading={inspectTablesQuery.isFetching}
+        onRefreshInspect={() => setInspectRefreshNonce((n) => n + 1)}
         options={compareOpts}
         onOptionsChange={setCompareOpts}
         tableRules={tableRules}
@@ -1552,6 +1871,160 @@ export function CompareWorkspace({ tab }: Props) {
         postSQL={postSQL}
         onPostSQLChange={setPostSQL}
       />
+
+      {/* 跨环境安全导入迁移方案弹窗 */}
+      <Modal
+        open={Boolean(importDialog)}
+        onOpenChange={(open) => {
+          if (!open) setImportDialog(null);
+        }}
+        title="导入迁移方案 JSON"
+        description={importDialog ? `文件：${importDialog.filename}` : ''}
+        widthClass="max-w-lg"
+      >
+        {importDialog && (
+          <div className="space-y-3 text-xs">
+            <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1 text-[11px]">
+              <div>
+                方案摘要：
+                <strong className="text-[var(--text-primary)]">
+                  {Array.isArray(importDialog.payload.table_rules) ? importDialog.payload.table_rules.length : 0} 条表策略
+                </strong>
+                {' · '}
+                <strong className="text-[var(--text-primary)]">
+                  {Array.isArray(importDialog.payload.transforms) ? importDialog.payload.transforms.length : 0} 条列变换
+                </strong>
+                {importDialog.payload.post_sql ? ' · 含后置 SQL' : ''}
+              </div>
+              {(importDialog.missingSrcConn || importDialog.missingDstConn) && (
+                <div className="flex items-start gap-1.5 text-amber-300 pt-0.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    检测到方案内原连接 ID 在当前机器不存在（跨环境迁移），已自动为你选中「仅导入规则模板，保留当前源/目标连接」。
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-start gap-2 p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] cursor-pointer">
+                <input
+                  type="radio"
+                  name="import-profile-mode"
+                  className="mt-0.5"
+                  checked={importRulesOnly}
+                  onChange={() => setImportRulesOnly(true)}
+                />
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    仅导入规则模板（保留当前源/目标连接、库与模式）
+                    <span className="ml-1.5 px-1 py-0.2 rounded bg-emerald-500/18 text-emerald-300 text-[10px]">
+                      跨环境推荐
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    导入逐表策略、比对语义选项、列变换、同步开关与后置 SQL，绝不覆盖当前页面已选好的数据库连接。
+                  </div>
+                </div>
+              </label>
+
+              {!importDialog.isRulesOnlyTemplate && (
+                <label className="flex items-start gap-2 p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] cursor-pointer">
+                  <input
+                    type="radio"
+                    name="import-profile-mode"
+                    className="mt-0.5"
+                    checked={!importRulesOnly}
+                    onChange={() => setImportRulesOnly(false)}
+                  />
+                  <div>
+                    <div className="font-medium text-[var(--text-primary)]">
+                      完整导入（同时覆写源/目标连接配置）
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      适合同机还原备份方案；若跨机导入且连接 ID 不存在，导入后需手动重新选择连接。
+                    </div>
+                  </div>
+                </label>
+              )}
+
+              <label className="flex items-center gap-2 pt-1 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={importMergeRules}
+                  onChange={(e) => setImportMergeRules(e.target.checked)}
+                />
+                按表名合并到现有表规则（不勾选则覆盖替换全部表规则）
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setImportDialog(null)}
+                className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImportProfile}
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5" /> 确认导入
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* 方案高水位线 (Watermark) 手动设置与重置弹窗 */}
+      <Modal
+        open={watermarkModalOpen}
+        onOpenChange={setWatermarkModalOpen}
+        title="方案高水位线 ({{last_sync_at}})"
+        description="每次同步成功且零失败时自动记录同步起点时间戳；可在 WHERE 中写 col >= '{{last_sync_at}}' 实现无重叠滚动增量"
+        widthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-[var(--text-secondary)]">
+              水位线时间（本地时间，格式 YYYY-MM-DD HH:mm:ss）
+            </label>
+            <input
+              value={watermarkDraft}
+              onChange={(e) => setWatermarkDraft(e.target.value)}
+              placeholder="2026-12-13 00:00:00"
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-xs"
+            />
+          </div>
+          <div className="flex items-center justify-between pt-2 border-t border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => void handleSaveWatermark(true)}
+              className="px-2.5 py-1 rounded border border-red-500/40 text-red-300 hover:bg-red-500/15 cursor-pointer"
+            >
+              重置清空
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setWatermarkModalOpen(false)}
+                className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveWatermark(false)}
+                className="px-3.5 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+              >
+                保存水位线
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
 
       {/* 多选表弹窗（替代逗号手敲） */}
       <Modal

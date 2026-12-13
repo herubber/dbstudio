@@ -277,6 +277,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/inspect-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 单次短连接批量自省双端表列元数据、主键、时间列、外键层级与方言引号规格 */
+        post: operations["compare-inspect-tables"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/profiles": {
         parameters: {
             query?: never;
@@ -312,6 +329,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/compare/profiles/{id}/watermark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 手动设定或重置增量迁移方案的高水位线时间戳 (last_sync_at) */
+        put: operations["update-sync-profile-watermark"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/compare/schema": {
         parameters: {
             query?: never;
@@ -340,6 +374,23 @@ export interface paths {
         put?: never;
         /** 第 2 步：应用用户审核勾选的结构同步 DDL 至目标库 */
         post: operations["compare-schema-apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compare/validate-where": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 在真实连接上执行 0 行扫描（可选 COUNT）毫秒级预检逐表 WHERE 条件语法、列存在性与引号 */
+        post: operations["compare-validate-where"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1726,6 +1777,17 @@ export interface components {
             /** Format: int64 */
             ordinal: number;
         };
+        ColumnDiffStat: {
+            column: string;
+            /** Format: int64 */
+            diff_count: number;
+            reason_counts?: {
+                [key: string]: number;
+            };
+            sample_source?: unknown;
+            sample_target?: unknown;
+            top_reason: string;
+        };
         ColumnMapping: {
             constant_value?: string;
             /** @enum {string} */
@@ -1760,14 +1822,50 @@ export interface components {
             /** @description 替换文本或前缀/后缀内容 */
             to?: string;
         };
+        CompareColumnMeta: {
+            data_type?: string;
+            is_primary_key: boolean;
+            is_temporal: boolean;
+            name: string;
+            /** @enum {string} */
+            presence: "common" | "source_only" | "target_only";
+            source_name?: string;
+            source_type?: string;
+            target_name?: string;
+            target_type?: string;
+        };
         CompareOptions: {
             apply_transforms_before_compare?: boolean;
+            naive_timezone?: string;
             normalize_line_endings?: boolean;
             /** @enum {string} */
             temporal_precision?: "microsecond" | "millisecond" | "second" | "exact" | "";
             temporal_semantic_equal?: boolean;
+            /** @enum {string} */
+            temporal_tz_mode?: "utc_instant" | "assume_tz" | "wall_clock" | "";
             treat_empty_as_null?: boolean;
             trim_trailing_spaces?: boolean;
+        };
+        CompareTableMeta: {
+            columns: components["schemas"]["CompareColumnMeta"][];
+            /** Format: int64 */
+            common_count: number;
+            /** Format: int64 */
+            estimated_rows?: number;
+            /** Format: int64 */
+            fk_level: number;
+            has_self_fk: boolean;
+            /** @enum {string} */
+            presence: "common" | "source_only" | "target_only";
+            primary_key: string[];
+            /** Format: int64 */
+            source_only_count: number;
+            source_table?: string;
+            table: string;
+            /** Format: int64 */
+            target_only_count: number;
+            target_table?: string;
+            temporal_columns: string[];
         };
         CompletionItem: {
             detail?: string;
@@ -1902,8 +2000,12 @@ export interface components {
         };
         DataCompareRequest: {
             /** Format: int64 */
+            last_sync_at_ms?: number;
+            /** Format: int64 */
             max_diff_rows?: number;
             options?: components["schemas"]["CompareOptions"];
+            profile_id?: string;
+            since_expr?: string;
             source: components["schemas"]["EndpointRef"];
             table_rules?: components["schemas"]["TableSyncRule"][] | null;
             tables?: string[] | null;
@@ -1913,7 +2015,11 @@ export interface components {
         DataDiffExportRequest: {
             /** @enum {string} */
             format: "csv" | "xlsx";
+            /** Format: int64 */
+            last_sync_at_ms?: number;
             options?: components["schemas"]["CompareOptions"];
+            profile_id?: string;
+            since_expr?: string;
             source: components["schemas"]["EndpointRef"];
             table_rules?: components["schemas"]["TableSyncRule"][] | null;
             tables?: string[] | null;
@@ -1969,6 +2075,7 @@ export interface components {
             backup_before_sync?: boolean;
             disable_fk_checks?: boolean;
             post_sql?: string;
+            profile_id?: string;
             skip_errors?: boolean;
             tables: components["schemas"]["DataTablePatch"][] | null;
             target: components["schemas"]["EndpointRef"];
@@ -1998,10 +2105,14 @@ export interface components {
             include_insert: boolean;
             include_update: boolean;
             /** Format: int64 */
+            last_sync_at_ms?: number;
+            /** Format: int64 */
             max_preview_sql?: number;
             options?: components["schemas"]["CompareOptions"];
             post_sql?: string;
+            profile_id?: string;
             row_overrides?: components["schemas"]["TableRowOverride"][] | null;
+            since_expr?: string;
             skip_errors?: boolean;
             source: components["schemas"]["EndpointRef"];
             table_rules?: components["schemas"]["TableSyncRule"][] | null;
@@ -2012,6 +2123,7 @@ export interface components {
         DataTableDiff: {
             /** Format: int64 */
             applied_transforms: number;
+            column_diff_stats: components["schemas"]["ColumnDiffStat"][];
             common_columns: string[];
             /** Format: int64 */
             delete_count: number;
@@ -2022,6 +2134,7 @@ export interface components {
             /** Format: int64 */
             insert_count: number;
             primary_key: string[];
+            rule_warnings: string[];
             skipped_reason?: string;
             /** Format: int64 */
             source_rows: number;
@@ -2059,6 +2172,12 @@ export interface components {
         };
         DeleteSnippetResponseBody: {
             deleted: boolean;
+        };
+        DialectQuoteMeta: {
+            dialect: string;
+            quote_style: string;
+            quoted_case_sensitive: boolean;
+            unquoted_fold: string;
         };
         DialectsResponseBody: {
             /** @description 全部 47 个受支持数据库方言规格 */
@@ -2363,6 +2482,20 @@ export interface components {
             name: string;
             primary: boolean;
             unique: boolean;
+        };
+        InspectCompareTablesRequest: {
+            refresh?: boolean;
+            source: components["schemas"]["EndpointRef"];
+            tables?: string[] | null;
+            target: components["schemas"]["EndpointRef"];
+        };
+        InspectCompareTablesResult: {
+            /** Format: int64 */
+            duration_ms: number;
+            source_dialect: components["schemas"]["DialectQuoteMeta"];
+            tables: components["schemas"]["CompareTableMeta"][];
+            target_dialect: components["schemas"]["DialectQuoteMeta"];
+            truncated?: boolean;
         };
         JobCancelResponseBody: {
             cancelled: boolean;
@@ -2878,9 +3011,18 @@ export interface components {
             created_at_ms: number;
             description?: string;
             id: string;
+            /** Format: int64 */
+            last_sync_at_ms?: number;
             name: string;
             /** Format: int64 */
             updated_at_ms: number;
+        };
+        SyncProfileWatermarkHTTPRequestBody: {
+            /**
+             * Format: int64
+             * @description 高水位线毫秒时间戳（传入 0 表示重置清空）
+             */
+            last_sync_at_ms: number;
         };
         SystemInfoResponseBody: {
             /** @description 服务端配置的反代虚拟前缀（空表示根路径） */
@@ -3096,6 +3238,41 @@ export interface components {
         };
         ValidateCronHTTPRequestBody: {
             cron_expr: string;
+        };
+        ValidateWhereItem: {
+            source_where?: string;
+            table: string;
+            target_where?: string;
+        };
+        ValidateWhereItemResult: {
+            source: components["schemas"]["ValidateWhereSideResult"];
+            table: string;
+            target: components["schemas"]["ValidateWhereSideResult"];
+        };
+        ValidateWhereRequest: {
+            count_matches?: boolean;
+            items: components["schemas"]["ValidateWhereItem"][] | null;
+            /** Format: int64 */
+            last_sync_at_ms?: number;
+            profile_id?: string;
+            since_expr?: string;
+            source: components["schemas"]["EndpointRef"];
+            target: components["schemas"]["EndpointRef"];
+        };
+        ValidateWhereResult: {
+            /** Format: int64 */
+            duration_ms: number;
+            results: components["schemas"]["ValidateWhereItemResult"][];
+        };
+        ValidateWhereSideResult: {
+            checked: boolean;
+            /** Format: int64 */
+            duration_ms: number;
+            error?: string;
+            /** Format: int64 */
+            matched_rows?: number;
+            sql?: string;
+            valid: boolean;
         };
         VariablesHTTPRequestBody: {
             conn_id: string;
@@ -3660,6 +3837,39 @@ export interface operations {
             };
         };
     };
+    "compare-inspect-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InspectCompareTablesRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectCompareTablesResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-sync-profiles": {
         parameters: {
             query?: never;
@@ -3754,6 +3964,42 @@ export interface operations {
             };
         };
     };
+    "update-sync-profile-watermark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 增量迁移方案 ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncProfileWatermarkHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncProfileRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "compare-schema": {
         parameters: {
             query?: never;
@@ -3807,6 +4053,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SchemaSyncApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "compare-validate-where": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateWhereRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidateWhereResult"];
                 };
             };
             /** @description Error */

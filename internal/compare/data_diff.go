@@ -3,6 +3,7 @@ package compare
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,13 +19,26 @@ import (
 
 // DataCompareRequest 第 1 步数据比对请求（支持异构库 / 文件 / .dbbak 统一比对、异构宽松语义、逐表过滤与列变换）
 type DataCompareRequest struct {
-	Source      EndpointRef                    `json:"source"`
-	Target      EndpointRef                    `json:"target"`
-	Tables      []string                       `json:"tables,omitempty"`
-	MaxDiffRows int                            `json:"max_diff_rows,omitempty"` // 每张表返回到前端的差异明细预览上限（默认 500，最大 5000）
-	Options     CompareOptions                 `json:"options,omitempty"`
-	TableRules  []TableSyncRule                `json:"table_rules,omitempty"`
-	Transforms  []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
+	Source       EndpointRef                    `json:"source"`
+	Target       EndpointRef                    `json:"target"`
+	Tables       []string                       `json:"tables,omitempty"`
+	MaxDiffRows  int                            `json:"max_diff_rows,omitempty"` // 每张表返回到前端的差异明细预览上限（默认 500，最大 5000）
+	Options      CompareOptions                 `json:"options,omitempty"`
+	TableRules   []TableSyncRule                `json:"table_rules,omitempty"`
+	Transforms   []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
+	ProfileID    string                         `json:"profile_id,omitempty"`      // 可选：关联方案 ID（用于解析 {{last_sync_at}}）
+	SinceExpr    string                         `json:"since_expr,omitempty"`      // 可选：替换 WHERE 中的 {{since}}
+	LastSyncAtMs int64                          `json:"last_sync_at_ms,omitempty"` // 可选：直接指定 {{last_sync_at}} 毫秒时间戳
+}
+
+// ColumnDiffStat 单表全量扫描汇总的高频差异列聚合归因（不限于前端预览截断上限）
+type ColumnDiffStat struct {
+	Column       string           `json:"column"`
+	DiffCount    int64            `json:"diff_count"`
+	TopReason    string           `json:"top_reason"` // tz_offset | temporal_precision | empty_vs_null | trailing_spaces | line_endings | separator_diff | whitespace_diff | value_changed
+	ReasonCounts map[string]int64 `json:"reason_counts,omitempty"`
+	SampleSource any              `json:"sample_source,omitempty"`
+	SampleTarget any              `json:"sample_target,omitempty"`
 }
 
 // DataRowDiff 单行数据差异详情（供前端单元格级高亮展示、逐行勾选与在线修改）
@@ -39,22 +53,24 @@ type DataRowDiff struct {
 
 // DataTableDiff 单表数据比对统计与差异明细
 type DataTableDiff struct {
-	Table              string        `json:"table"`
-	SyncMode           string        `json:"sync_mode,omitempty"`
-	PrimaryKey         []string      `json:"primary_key" nullable:"false"`
-	CommonColumns      []string      `json:"common_columns" nullable:"false"`
-	IgnoredColumns     []string      `json:"ignored_columns" nullable:"false"`
-	SourceRows         int64         `json:"source_rows"`
-	TargetRows         int64         `json:"target_rows"`
-	IdenticalRows      int64         `json:"identical_rows"`
-	InsertCount        int64         `json:"insert_count"`
-	UpdateCount        int64         `json:"update_count"`
-	DeleteCount        int64         `json:"delete_count"`
-	TargetOnlyRetained int64         `json:"target_only_retained"`
-	AppliedTransforms  int           `json:"applied_transforms"`
-	Truncated          bool          `json:"truncated"`
-	SkippedReason      string        `json:"skipped_reason,omitempty"`
-	Diffs              []DataRowDiff `json:"diffs" nullable:"false"`
+	Table              string           `json:"table"`
+	SyncMode           string           `json:"sync_mode,omitempty"`
+	PrimaryKey         []string         `json:"primary_key" nullable:"false"`
+	CommonColumns      []string         `json:"common_columns" nullable:"false"`
+	IgnoredColumns     []string         `json:"ignored_columns" nullable:"false"`
+	RuleWarnings       []string         `json:"rule_warnings" nullable:"false"`
+	ColumnDiffStats    []ColumnDiffStat `json:"column_diff_stats" nullable:"false"`
+	SourceRows         int64            `json:"source_rows"`
+	TargetRows         int64            `json:"target_rows"`
+	IdenticalRows      int64            `json:"identical_rows"`
+	InsertCount        int64            `json:"insert_count"`
+	UpdateCount        int64            `json:"update_count"`
+	DeleteCount        int64            `json:"delete_count"`
+	TargetOnlyRetained int64            `json:"target_only_retained"`
+	AppliedTransforms  int              `json:"applied_transforms"`
+	Truncated          bool             `json:"truncated"`
+	SkippedReason      string           `json:"skipped_reason,omitempty"`
+	Diffs              []DataRowDiff    `json:"diffs" nullable:"false"`
 }
 
 // DataCompareReport 数据比对总报告
@@ -86,6 +102,9 @@ type DataSyncRequest struct {
 	DisableFKChecks  bool                           `json:"disable_fk_checks,omitempty"`
 	BackupBeforeSync bool                           `json:"backup_before_sync,omitempty"`
 	PostSQL          string                         `json:"post_sql,omitempty"`
+	ProfileID        string                         `json:"profile_id,omitempty"`      // 可选：同步成功后自动回写高水位线 (last_sync_at)
+	SinceExpr        string                         `json:"since_expr,omitempty"`      // 可选：替换 WHERE 中的 {{since}}
+	LastSyncAtMs     int64                          `json:"last_sync_at_ms,omitempty"` // 可选：替换 WHERE 中的 {{last_sync_at}}
 }
 
 // DataSyncPreviewResult 同步 DML 脚本预览结果
@@ -109,6 +128,7 @@ type tableComparePlan struct {
 	srcCommonCols []string
 	dstCommonCols []string
 	ignoredCols   []string
+	ruleWarnings  []string
 	pkIdxInCols   []int // 主键/匹配键在 commonCols 中的位置索引
 	nonPKIdx      []int // 非主键且未被忽略的列在 commonCols 中的位置索引
 	transforms    *pipeline.CompiledRowTransforms
@@ -269,7 +289,12 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 	}
 	defer cleanup()
 
-	plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, req.TableRules, req.Transforms)
+	resolvedRules, rErr := s.resolveRequestPlaceholders(ctx, req.TableRules, req.ProfileID, req.SinceExpr, req.LastSyncAtMs)
+	if rErr != nil {
+		return nil, rErr
+	}
+
+	plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, resolvedRules, req.Transforms)
 	if err != nil {
 		return nil, err
 	}
@@ -283,15 +308,30 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 	report.Tables = append(report.Tables, skipped...)
 
 	for _, p := range plans {
+		warnList := p.ruleWarnings
+		if warnList == nil {
+			warnList = []string{}
+		}
 		td := DataTableDiff{
 			Table:             p.tableName,
 			SyncMode:          p.syncMode,
 			PrimaryKey:        p.dstPKCols,
 			CommonColumns:     p.dstCommonCols,
 			IgnoredColumns:    p.ignoredCols,
+			RuleWarnings:      warnList,
+			ColumnDiffStats:   []ColumnDiffStat{},
 			AppliedTransforms: p.transforms.RuleCount(),
 			Diffs:             []DataRowDiff{},
 		}
+		type colStatAcc struct {
+			count        int64
+			reasonCounts map[string]int64
+			hasSample    bool
+			sampleSrc    any
+			sampleDst    any
+		}
+		colAcc := make(map[int]*colStatAcc)
+
 		err = s.streamUnifiedTableDiff(ctx, env, p, req.Options, true, func(kind string, srcRow, dstRow []core.Value, changedIdx []int) error {
 			switch kind {
 			case "identical":
@@ -334,6 +374,22 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 				td.SourceRows++
 				td.TargetRows++
 				td.UpdateCount++
+				// 全量扫描期间以 O(列数) 内存累加高频变更列聚合归因（不受 maxDiff 截断影响）
+				for _, ci := range changedIdx {
+					acc, ok := colAcc[ci]
+					if !ok {
+						acc = &colStatAcc{reasonCounts: make(map[string]int64, 2)}
+						colAcc[ci] = acc
+					}
+					acc.count++
+					reason := diagnoseCellDiffReason(srcRow[ci], dstRow[ci], req.Options)
+					acc.reasonCounts[reason]++
+					if !acc.hasSample {
+						acc.hasSample = true
+						acc.sampleSrc = srcRow[ci].ToWireJSON()
+						acc.sampleDst = dstRow[ci].ToWireJSON()
+					}
+				}
 				if len(td.Diffs) < maxDiff {
 					changedNames := make([]string, len(changedIdx))
 					for i, ci := range changedIdx {
@@ -354,6 +410,34 @@ func (s *Service) CompareData(ctx context.Context, req DataCompareRequest) (*Dat
 			}
 			return nil
 		})
+		if len(colAcc) > 0 {
+			stats := make([]ColumnDiffStat, 0, len(colAcc))
+			for ci, acc := range colAcc {
+				topReason := "value_changed"
+				var topCnt int64
+				for r, cnt := range acc.reasonCounts {
+					if cnt > topCnt || (cnt == topCnt && r < topReason) {
+						topCnt = cnt
+						topReason = r
+					}
+				}
+				stats = append(stats, ColumnDiffStat{
+					Column:       p.dstCommonCols[ci],
+					DiffCount:    acc.count,
+					TopReason:    topReason,
+					ReasonCounts: acc.reasonCounts,
+					SampleSource: acc.sampleSrc,
+					SampleTarget: acc.sampleDst,
+				})
+			}
+			sort.Slice(stats, func(i, j int) bool {
+				if stats[i].DiffCount != stats[j].DiffCount {
+					return stats[i].DiffCount > stats[j].DiffCount
+				}
+				return stats[i].Column < stats[j].Column
+			})
+			td.ColumnDiffStats = stats
+		}
 		if err != nil {
 			td.SkippedReason = "比对中断: " + err.Error()
 		}
@@ -389,7 +473,11 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 	}
 	defer cleanup()
 
-	plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, req.TableRules, req.Transforms)
+	resolvedRules, rErr := s.resolveRequestPlaceholders(ctx, req.TableRules, req.ProfileID, req.SinceExpr, req.LastSyncAtMs)
+	if rErr != nil {
+		return nil, rErr
+	}
+	plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, resolvedRules, req.Transforms)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +602,11 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 		}
 		defer closeWrite()
 
-		plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, req.TableRules, req.Transforms)
+		resolvedRules, rErr := s.resolveRequestPlaceholders(ctx, req.TableRules, req.ProfileID, req.SinceExpr, req.LastSyncAtMs)
+		if rErr != nil {
+			return rErr
+		}
+		plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, resolvedRules, req.Transforms)
 		if err != nil {
 			return err
 		}
@@ -835,6 +927,12 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 
 		audit.DurationMs = time.Since(jobStart).Milliseconds()
 		rep.SetAuditSummary(&audit)
+		// 同步成功且无失败行时，若关联了迁移方案则自动记录本次同步起点作为最新高水位线 (Watermark)
+		if strings.TrimSpace(req.ProfileID) != "" && audit.TotalFailed == 0 && s.store != nil {
+			if wErr := s.store.UpdateSyncProfileWatermark(context.Background(), req.ProfileID, jobStart.UnixMilli()); wErr == nil {
+				rep.Log("已自动更新方案高水位线 last_sync_at = %s", jobStart.Format("2006-01-02 15:04:05"))
+			}
+		}
 		return nil
 	})
 	return rec, nil

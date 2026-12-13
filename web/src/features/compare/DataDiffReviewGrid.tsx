@@ -19,6 +19,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  ColumnTransformRule,
+  CompareOptions,
   DataCompareReport,
   DataRowDiff,
   DataRowPatchItem,
@@ -28,6 +30,7 @@ import type {
 } from '@/shared/api/types';
 import { formatCellText } from '@/features/result-grid/cellFormat';
 import { CellDiffEditorModal, type CellEditContext } from './CellDiffEditorModal';
+import { DiffColumnInsightsBar } from './DiffColumnInsightsBar';
 
 export type DataRowFilter = 'all' | 'insert' | 'update' | 'delete';
 
@@ -107,6 +110,13 @@ interface Props {
   busy: boolean;
   /** 打开策略抽屉并聚焦到某张表 */
   onConfigureTableRule: (tableName: string) => void;
+  /** P0 差异列归因一键消噪回调 */
+  compareOpts: CompareOptions;
+  onIgnoreColumn: (tableName: string, colName: string) => void;
+  onPatchCompareOptions: (patch: Partial<CompareOptions>, hint: string) => void;
+  onJumpToTransform: (tableName: string, colName: string, suggestedOp: ColumnTransformRule['op']) => void;
+  onRerunCompare?: () => void;
+  pendingRerunHint?: string | null;
   /** 导出全量差异复核表 */
   onExportDiffReview: (format: 'xlsx' | 'csv') => void;
   /** 预览可视化勾选精确行 DML + 逆向 Undo SQL */
@@ -144,6 +154,12 @@ export function DataDiffReviewGrid({
   onBackupBeforeSyncChange,
   busy,
   onConfigureTableRule,
+  compareOpts,
+  onIgnoreColumn,
+  onPatchCompareOptions,
+  onJumpToTransform,
+  onRerunCompare,
+  pendingRerunHint,
   onExportDiffReview,
   onPreviewCheckedRows,
   onApplyCheckedRows,
@@ -651,6 +667,14 @@ export function DataDiffReviewGrid({
                           {tb.table}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
+                          {(tb.rule_warnings?.length ?? 0) > 0 && (
+                            <span
+                              title={tb.rule_warnings.join('\n')}
+                              className="text-amber-400 shrink-0"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                            </span>
+                          )}
                           {rowCheckedCnt > 0 && selectedDataTables[tb.table] && (
                             <span className="px-1 rounded text-[9px] bg-emerald-500/18 text-emerald-300 font-mono-code">
                               选{rowCheckedCnt}
@@ -786,6 +810,17 @@ export function DataDiffReviewGrid({
                   差异行超过预览上限 {maxDiffRows} 行，网格展示前 {currentTable.diffs.length} 行；你可勾选精确行先小批执行，或直接点底部「后台全量流式同步」（自动带上你在预览页里取消勾选和手工修改的行覆写）。
                 </div>
               )}
+
+              {/* P0 差异列聚合归因 + 规则告警 + 一键消噪 */}
+              <DiffColumnInsightsBar
+                table={currentTable}
+                compareOpts={compareOpts}
+                onIgnoreColumn={onIgnoreColumn}
+                onPatchCompareOptions={onPatchCompareOptions}
+                onJumpToTransform={onJumpToTransform}
+                onRerunCompare={onRerunCompare}
+                pendingRerunHint={pendingRerunHint}
+              />
 
               <div className="flex-1 overflow-auto">
                 <table className="w-full border-collapse text-[11px] font-mono-code">

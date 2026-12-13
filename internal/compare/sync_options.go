@@ -19,10 +19,17 @@ import (
 
 // CompareOptions 异构数据语义等价比对配置（消除 MSSQL/PG/Kingbase/Oracle 跨库假差异）
 type CompareOptions struct {
-	// TemporalSemanticEqual 默认开启：将时间解析为 UTC 瞬间并按 TemporalPrecision 截断比对
+	// TemporalSemanticEqual 默认开启：将时间解析为绝对瞬间并按 TemporalPrecision 截断比对
 	TemporalSemanticEqual *bool `json:"temporal_semantic_equal,omitempty"`
 	// TemporalPrecision 时间截断精度：microsecond（默认，适配 7 位 vs 6 位小数）| millisecond | second | exact
 	TemporalPrecision string `json:"temporal_precision,omitempty" enum:"microsecond,millisecond,second,exact,"`
+	// TemporalTZMode 跨库时间时区比对策略：
+	//   "" / "utc_instant"（默认）: 统一按 UTC 绝对瞬间比对；
+	//   "assume_tz": 将无时区时间按 NaiveTimezone 解释后再按 UTC 瞬间比对（适配 MSSQL datetime2 ↔ PG/Kingbase timestamptz）；
+	//   "wall_clock": 忽略时区偏移，仅比较两端本地日历墙钟字面时间。
+	TemporalTZMode string `json:"temporal_tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
+	// NaiveTimezone 当 TemporalTZMode == "assume_tz" 时，无时区时间假定的时区（默认 "+08:00"，支持 ±HH:MM / UTC / Local / IANA）
+	NaiveTimezone string `json:"naive_timezone,omitempty"`
 	// TreatEmptyAsNull 将空串 "" 与 NULL 视为等价（适配 Kingbase Oracle 模式 / Oracle / DM8）
 	TreatEmptyAsNull bool `json:"treat_empty_as_null,omitempty"`
 	// NormalizeLineEndings 忽略 \r\n 与 \n 换行符差异
@@ -45,13 +52,16 @@ type TableSyncRule struct {
 
 // DataDiffExportRequest 全量数据差异明细导出请求（供切流前人工复核双端变更与并行期新增记录）
 type DataDiffExportRequest struct {
-	Source     EndpointRef                    `json:"source"`
-	Target     EndpointRef                    `json:"target"`
-	Tables     []string                       `json:"tables,omitempty"`
-	Options    CompareOptions                 `json:"options,omitempty"`
-	TableRules []TableSyncRule                `json:"table_rules,omitempty"`
-	Transforms []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
-	Format     string                         `json:"format" enum:"csv,xlsx"`
+	Source       EndpointRef                    `json:"source"`
+	Target       EndpointRef                    `json:"target"`
+	Tables       []string                       `json:"tables,omitempty"`
+	Options      CompareOptions                 `json:"options,omitempty"`
+	TableRules   []TableSyncRule                `json:"table_rules,omitempty"`
+	Transforms   []pipeline.ColumnTransformRule `json:"transforms,omitempty"`
+	Format       string                         `json:"format" enum:"csv,xlsx"`
+	ProfileID    string                         `json:"profile_id,omitempty"`
+	SinceExpr    string                         `json:"since_expr,omitempty"`
+	LastSyncAtMs int64                          `json:"last_sync_at_ms,omitempty"`
 }
 
 func (o CompareOptions) temporalEnabled() bool {
@@ -59,6 +69,114 @@ func (o CompareOptions) temporalEnabled() bool {
 		return true
 	}
 	return *o.TemporalSemanticEqual
+}
+
+func (o CompareOptions) normalizedTemporalTZMode() string {
+	switch strings.ToLower(strings.TrimSpace(o.TemporalTZMode)) {
+	case "assume_tz":
+		return "assume_tz"
+	case "wall_clock":
+		return "wall_clock"
+	default:
+		return "utc_instant"
+	}
+}
+
+func (o CompareOptions) resolvedNaiveLocation() *time.Location {
+	tz := strings.TrimSpace(o.NaiveTimezone)
+	if tz == "" {
+		if o.normalizedTemporalTZMode() == "assume_tz" {
+			return time.FixedZone("+08:00", 8*3600)
+		}
+		return time.UTC
+	}
+	return resolveTimezoneLocation(tz)
+}
+
+// resolveTimezoneLocation 零外部 tzdata 依赖解析时区（兼容固定偏移 ±HH:MM / ±HHMM / ±HH、UTC、Local 与常见 IANA 名称）
+func resolveTimezoneLocation(tz string) *time.Location {
+	s := strings.TrimSpace(tz)
+	if s == "" || strings.EqualFold(s, "utc") || strings.EqualFold(s, "z") || strings.EqualFold(s, "gmt") {
+		return time.UTC
+	}
+	if strings.EqualFold(s, "local") {
+		return time.Local
+	}
+	// 解析固定偏移：+08:00 / -05:00 / +0800 / +08 / +05:30
+	if loc, ok := parseFixedOffsetTZ(s); ok {
+		return loc
+	}
+	if loc, err := time.LoadLocation(s); err == nil {
+		return loc
+	}
+	// 离线/精简信创系统可能缺少外部 zoneinfo，内置常见东八区/亚太/欧美静态回退
+	switch strings.ToLower(s) {
+	case "asia/shanghai", "asia/chongqing", "asia/hong_kong", "asia/taipei", "asia/singapore", "prc", "cst":
+		return time.FixedZone("+08:00", 8*3600)
+	case "asia/tokyo", "asia/seoul":
+		return time.FixedZone("+09:00", 9*3600)
+	default:
+		return time.UTC
+	}
+}
+
+func parseFixedOffsetTZ(s string) (*time.Location, bool) {
+	if len(s) < 2 || (s[0] != '+' && s[0] != '-') {
+		return nil, false
+	}
+	sign := 1
+	if s[0] == '-' {
+		sign = -1
+	}
+	body := s[1:]
+	var hours, mins int
+	if strings.Contains(body, ":") {
+		parts := strings.Split(body, ":")
+		if len(parts) != 2 {
+			return nil, false
+		}
+		h, err1 := parseSmallInt(parts[0])
+		m, err2 := parseSmallInt(parts[1])
+		if err1 != nil || err2 != nil {
+			return nil, false
+		}
+		hours, mins = h, m
+	} else if len(body) == 4 {
+		h, err1 := parseSmallInt(body[:2])
+		m, err2 := parseSmallInt(body[2:])
+		if err1 != nil || err2 != nil {
+			return nil, false
+		}
+		hours, mins = h, m
+	} else if len(body) == 1 || len(body) == 2 {
+		h, err := parseSmallInt(body)
+		if err != nil {
+			return nil, false
+		}
+		hours = h
+	} else {
+		return nil, false
+	}
+	if hours > 14 || mins > 59 {
+		return nil, false
+	}
+	offset := sign * (hours*3600 + mins*60)
+	label := fmt.Sprintf("%c%02d:%02d", s[0], hours, mins)
+	return time.FixedZone(label, offset), true
+}
+
+func parseSmallInt(s string) (int, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty")
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("invalid digit")
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n, nil
 }
 
 func (o CompareOptions) temporalTruncateDuration() time.Duration {
@@ -118,7 +236,7 @@ func valuesEqualWithOptions(a, b core.Value, opts CompareOptions) bool {
 
 	// 1. 时间语义等价（支持双端均为 KindTemporal，或一端 KindTemporal 一端时间文本）
 	if opts.temporalEnabled() && (a.Kind == core.KindTemporal || b.Kind == core.KindTemporal) {
-		if eq, handled := compareTemporalSemantic(a, b, opts.temporalTruncateDuration()); handled {
+		if eq, handled := compareTemporalSemantic(a, b, opts); handled {
 			return eq
 		}
 	}
@@ -208,8 +326,11 @@ func parseLooseBool(s string) (bool, bool) {
 	}
 }
 
-// compareTemporalSemantic 跨方言时间瞬间比对，解决 MSSQL datetimeoffset(7)+08:00 与 PG/Kingbase timestamptz(6) UTC 的假差异
-func compareTemporalSemantic(a, b core.Value, trunc time.Duration) (equal bool, handled bool) {
+// compareTemporalSemantic 跨方言时间语义比对，支持三种通用模式：
+// 1) utc_instant（默认）：统一按 UTC 瞬间比对，解决 MSSQL datetimeoffset(7)+08:00 与 PG/Kingbase timestamptz(6) 假差异；
+// 2) assume_tz：将无时区值按 NaiveTimezone 解释后再换算 UTC 瞬间，解决 MSSQL datetime2 与 PG/Kingbase timestamptz 差 8 小时问题；
+// 3) wall_clock：忽略双方时区偏移，仅比较本地墙钟日历时间。
+func compareTemporalSemantic(a, b core.Value, opts CompareOptions) (equal bool, handled bool) {
 	if a.Kind == core.KindTemporal && b.Kind == core.KindTemporal {
 		if a.Temporal.Sentinel != 0 || b.Temporal.Sentinel != 0 {
 			return a.Temporal.Sentinel == b.Temporal.Sentinel, true
@@ -220,26 +341,115 @@ func compareTemporalSemantic(a, b core.Value, trunc time.Duration) (equal bool, 
 	if aRaw == "" || bRaw == "" {
 		return false, false
 	}
-	at, aHasTZ, aOK := parseTemporalInstant(aRaw)
-	bt, bHasTZ, bOK := parseTemporalInstant(bRaw)
+	mode := opts.normalizedTemporalTZMode()
+	naiveLoc := time.UTC
+	if mode == "assume_tz" {
+		naiveLoc = opts.resolvedNaiveLocation()
+	}
+	at, aHasTZ, aOK := parseTemporalInstantInLocation(aRaw, naiveLoc)
+	bt, bHasTZ, bOK := parseTemporalInstantInLocation(bRaw, naiveLoc)
 	if !aOK || !bOK {
 		return false, false
 	}
-	// 当双端均携带时区偏移时统一折算到 UTC 瞬间；双端均无时区时同按 wall-clock 截断比较；
-	// 一端有时区一端无时区时，仅在 UTC 绝对时间一致时判等，防止静默掩盖时区偏差。
-	if aHasTZ && bHasTZ {
+
+	switch mode {
+	case "wall_clock":
+		at = projectWallClockUTC(at)
+		bt = projectWallClockUTC(bt)
+	case "assume_tz":
 		at = at.UTC()
 		bt = bt.UTC()
-	} else if aHasTZ != bHasTZ {
-		at = at.UTC()
-		bt = bt.UTC()
+	default:
+		// 当双端均携带时区偏移或一端有时区一端无时区时统一折算到 UTC 瞬间；双端均无时区时同按 wall-clock 截断比较。
+		if aHasTZ || bHasTZ {
+			at = at.UTC()
+			bt = bt.UTC()
+		}
 	}
+
+	trunc := opts.temporalTruncateDuration()
 	if trunc > 0 {
 		// 同时兼容异构迁移中「截断(Truncate)」与「四舍五入(Round)」两种小数位落盘方式：
 		// 例如 MSSQL datetimeoffset(7) .1214336 写入 PG/Kingbase timestamptz(6) 会四舍五入为 .121434
 		return at.Truncate(trunc).Equal(bt.Truncate(trunc)) || at.Round(trunc).Equal(bt.Round(trunc)), true
 	}
 	return at.Equal(bt), true
+}
+
+func projectWallClockUTC(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
+// diagnoseCellDiffReason 对已确认存在差异的单元格进行通用原因归因（零业务硬编码），供前端差异列聚合与一键消噪消费
+func diagnoseCellDiffReason(a, b core.Value, opts CompareOptions) string {
+	// 1. 空串 vs NULL
+	if (a.Kind == core.KindNull && b.Kind == core.KindText && strings.TrimSpace(b.Str) == "") ||
+		(b.Kind == core.KindNull && a.Kind == core.KindText && strings.TrimSpace(a.Str) == "") {
+		return "empty_vs_null"
+	}
+	if a.Kind == core.KindNull || b.Kind == core.KindNull {
+		return "value_changed"
+	}
+
+	// 2. 时间类差异细粒度归因（时区偏移 vs 亚秒精度）
+	if a.Kind == core.KindTemporal || b.Kind == core.KindTemporal {
+		aRaw := extractTemporalRaw(a)
+		bRaw := extractTemporalRaw(b)
+		if at, aHasTZ, aOK := parseTemporalInstant(aRaw); aOK {
+			if bt, bHasTZ, bOK := parseTemporalInstant(bRaw); bOK {
+				// 墙钟完全一致（1ms 内）但因一端无时区或时区偏移不同导致的假差异
+				wDiff := projectWallClockUTC(at).Sub(projectWallClockUTC(bt))
+				if wDiff < 0 {
+					wDiff = -wDiff
+				}
+				if wDiff < time.Second && (aHasTZ != bHasTZ || !at.UTC().Equal(bt.UTC())) {
+					return "tz_offset"
+				}
+				uDiff := at.UTC().Sub(bt.UTC())
+				if uDiff < 0 {
+					uDiff = -uDiff
+				}
+				// 绝对瞬间几乎一致但墙钟相差较大（如 wall_clock 模式下 Z vs +08:00 / +07:36:42），本质仍是时区偏移
+				if uDiff < time.Second && wDiff >= time.Second {
+					return "tz_offset"
+				}
+				if uDiff < time.Second {
+					return "temporal_precision"
+				}
+				// 检查是否为整半小时/整小时的典型时区偏移（15 分钟 ~ 14 小时内，距整 30 分钟误差 < 1 秒）
+				if uDiff >= 30*time.Minute && uDiff <= 14*time.Hour+time.Second {
+					rem := uDiff % (30 * time.Minute)
+					if rem < time.Second || (30*time.Minute-rem) < time.Second {
+						return "tz_offset"
+					}
+				}
+			}
+		}
+	}
+
+	// 3. 文本类常见假差异归因（尾空格 / 换行符 / 分隔符方向 / 首尾空白）
+	aStr := pipeline.FormatValuePlainText(a)
+	bStr := pipeline.FormatValuePlainText(b)
+	if aStr != bStr {
+		if strings.TrimRight(aStr, " \t") == strings.TrimRight(bStr, " \t") {
+			return "trailing_spaces"
+		}
+		aLF := strings.ReplaceAll(strings.ReplaceAll(aStr, "\r\n", "\n"), "\r", "\n")
+		bLF := strings.ReplaceAll(strings.ReplaceAll(bStr, "\r\n", "\n"), "\r", "\n")
+		if aLF == bLF {
+			return "line_endings"
+		}
+		if strings.TrimSpace(aStr) == strings.TrimSpace(bStr) {
+			return "whitespace_diff"
+		}
+		if (strings.Contains(aStr, `\`) || strings.Contains(bStr, `\`)) &&
+			strings.ReplaceAll(aStr, `\`, `/`) == strings.ReplaceAll(bStr, `\`, `/`) {
+			return "separator_diff"
+		}
+	}
+
+	_ = opts
+	return "value_changed"
 }
 
 func extractTemporalRaw(v core.Value) string {
@@ -253,8 +463,16 @@ func extractTemporalRaw(v core.Value) string {
 	}
 }
 
-// parseTemporalInstant 解析常见跨数据库时间字符串（RFC3339Nano、MSSQL datetimeoffset(7)、PG timestamptz、MySQL/SQLite datetime/date）
+// parseTemporalInstant 解析常见跨数据库时间字符串（无时区默认按 UTC 解析）
 func parseTemporalInstant(raw string) (t time.Time, hasTZ bool, ok bool) {
+	return parseTemporalInstantInLocation(raw, time.UTC)
+}
+
+// parseTemporalInstantInLocation 解析常见跨数据库时间字符串（无时区时间使用 naiveLoc 解析）
+func parseTemporalInstantInLocation(raw string, naiveLoc *time.Location) (t time.Time, hasTZ bool, ok bool) {
+	if naiveLoc == nil {
+		naiveLoc = time.UTC
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}, false, false
@@ -295,7 +513,7 @@ func parseTemporalInstant(raw string) (t time.Time, hasTZ bool, ok bool) {
 		"2006-01-02",
 	}
 	for _, layout := range naiveLayouts {
-		if parsed, err := time.ParseInLocation(layout, normalized, time.UTC); err == nil {
+		if parsed, err := time.ParseInLocation(layout, normalized, naiveLoc); err == nil {
 			return parsed, false, true
 		}
 	}
@@ -338,7 +556,11 @@ func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record,
 		}
 		defer cleanup()
 
-		plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, req.TableRules, req.Transforms)
+		resolvedRules, rErr := s.resolveRequestPlaceholders(ctx, req.TableRules, req.ProfileID, req.SinceExpr, req.LastSyncAtMs)
+		if rErr != nil {
+			return rErr
+		}
+		plans, skipped, err := s.buildUnifiedComparePlans(ctx, env, req.Tables, resolvedRules, req.Transforms)
 		if err != nil {
 			return err
 		}

@@ -87,6 +87,29 @@ type SyncProfileDeleteResponse struct {
 	}
 }
 
+type InspectCompareTablesHTTPRequest struct {
+	Body compare.InspectCompareTablesRequest
+}
+
+type InspectCompareTablesHTTPResponse struct {
+	Body compare.InspectCompareTablesResult
+}
+
+type ValidateWhereHTTPRequest struct {
+	Body compare.ValidateWhereRequest
+}
+
+type ValidateWhereHTTPResponse struct {
+	Body compare.ValidateWhereResult
+}
+
+type SyncProfileWatermarkHTTPRequest struct {
+	ID   string `path:"id" doc:"增量迁移方案 ID"`
+	Body struct {
+		LastSyncAtMs int64 `json:"last_sync_at_ms" doc:"高水位线毫秒时间戳（传入 0 表示重置清空）"`
+	}
+}
+
 func (s *Server) registerCompareRoutes() {
 	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "compare-capabilities",
@@ -272,6 +295,60 @@ func (s *Server) registerCompareRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &SyncProfileHTTPResponse{Body: saved}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-inspect-tables",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/inspect-tables",
+		Summary:     "单次短连接批量自省双端表列元数据、主键、时间列、外键层级与方言引号规格",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *InspectCompareTablesHTTPRequest) (*InspectCompareTablesHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.InspectCompareTables(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &InspectCompareTablesHTTPResponse{Body: *res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compare-validate-where",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compare/validate-where",
+		Summary:     "在真实连接上执行 0 行扫描（可选 COUNT）毫秒级预检逐表 WHERE 条件语法、列存在性与引号",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *ValidateWhereHTTPRequest) (*ValidateWhereHTTPResponse, error) {
+		if s.compare == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
+		}
+		res, err := s.compare.ValidateWhere(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &ValidateWhereHTTPResponse{Body: *res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "update-sync-profile-watermark",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/compare/profiles/{id}/watermark",
+		Summary:     "手动设定或重置增量迁移方案的高水位线时间戳 (last_sync_at)",
+		Tags:        []string{"compare"},
+	}, func(ctx context.Context, input *SyncProfileWatermarkHTTPRequest) (*SyncProfileHTTPResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		if err := s.store.UpdateSyncProfileWatermark(ctx, input.ID, input.Body.LastSyncAtMs); err != nil {
+			return nil, mapHumaError(err)
+		}
+		updated, err := s.store.GetSyncProfile(ctx, input.ID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &SyncProfileHTTPResponse{Body: updated}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

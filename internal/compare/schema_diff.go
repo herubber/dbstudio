@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dbstudio/internal/catalog"
@@ -15,6 +16,7 @@ import (
 	"dbstudio/internal/pipeline"
 	"dbstudio/internal/schemaops"
 	"dbstudio/internal/session"
+	"dbstudio/internal/storage"
 )
 
 // EndpointRef 统一描述比对的源端或目标端定位（支持 database 数据库连接 / file 导入文件 / dbbak 逻辑备份归档）
@@ -134,22 +136,32 @@ type Service struct {
 	catalog  *catalog.Service
 	jobs     *job.Manager
 	pipeline *pipeline.Service
+	store    *storage.Store
 	sqlglot  *SQLGlotPlugin
+
+	inspectMu    sync.RWMutex
+	inspectCache map[string]inspectTablesCacheEntry
 }
 
 // NewService 构造双向比对服务（纯 Go 零强制依赖 + 可选 sqlglot-worker 插件）
 func NewService(sessions *session.Manager, cat *catalog.Service, jobs *job.Manager) *Service {
 	return &Service{
-		sessions: sessions,
-		catalog:  cat,
-		jobs:     jobs,
-		sqlglot:  NewSQLGlotPlugin(),
+		sessions:     sessions,
+		catalog:      cat,
+		jobs:         jobs,
+		sqlglot:      NewSQLGlotPlugin(),
+		inspectCache: make(map[string]inspectTablesCacheEntry),
 	}
 }
 
 // SetPipeline 注入数据搬运引擎，用于同步前自动执行 .dbbak 目标表逻辑备份
 func (s *Service) SetPipeline(p *pipeline.Service) {
 	s.pipeline = p
+}
+
+// SetStore 注入本地配置仓库，用于解析与自动回写迁移方案高水位线 (last_sync_at)
+func (s *Service) SetStore(st *storage.Store) {
+	s.store = st
 }
 
 // Capabilities 返回比对工作室可选增强插件状态

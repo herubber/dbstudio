@@ -35,6 +35,11 @@ type SyncProfileConfig struct {
 
 // ParseSyncProfileConfig 将方案 JSON 反序列化为 DataSyncRequest（支持临时表覆写与 {{since}} 动态时间窗口替换）
 func ParseSyncProfileConfig(rawJSON string, tablesOverride []string, sinceExpr string, now time.Time) (DataSyncRequest, string, error) {
+	return ParseSyncProfileConfigWithWatermark(rawJSON, tablesOverride, sinceExpr, 0, now)
+}
+
+// ParseSyncProfileConfigWithWatermark 将方案 JSON 反序列化为 DataSyncRequest，同时支持 {{since}} 与高水位线 {{last_sync_at}} 替换
+func ParseSyncProfileConfigWithWatermark(rawJSON string, tablesOverride []string, sinceExpr string, lastSyncAtMs int64, now time.Time) (DataSyncRequest, string, error) {
 	var cfg SyncProfileConfig
 	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
 		return DataSyncRequest{}, "", core.NewError(core.CodeBadRequest, "解析增量迁移方案 JSON 失败", err)
@@ -60,15 +65,9 @@ func ParseSyncProfileConfig(rawJSON string, tablesOverride []string, sinceExpr s
 		}
 	}
 
-	// 解析 {{since}} 占位符：支持直接时间文本或相对窗口（如 -24h / -7d / -30m）
-	resolvedSince := ResolveSinceExpression(sinceExpr, now)
-	rules := make([]TableSyncRule, len(cfg.TableRules))
-	for i, r := range cfg.TableRules {
-		if resolvedSince != "" {
-			r.SourceWhere = strings.ReplaceAll(r.SourceWhere, "{{since}}", resolvedSince)
-			r.TargetWhere = strings.ReplaceAll(r.TargetWhere, "{{since}}", resolvedSince)
-		}
-		rules[i] = r
+	rules, err := ResolveProfilePlaceholders(cfg.TableRules, sinceExpr, lastSyncAtMs, now)
+	if err != nil {
+		return DataSyncRequest{}, "", err
 	}
 
 	incIns := true
@@ -98,8 +97,71 @@ func ParseSyncProfileConfig(rawJSON string, tablesOverride []string, sinceExpr s
 		DisableFKChecks:  cfg.DisableFKChecks,
 		BackupBeforeSync: cfg.BackupBeforeSync,
 		PostSQL:          cfg.PostSQL,
+		SinceExpr:        sinceExpr,
+		LastSyncAtMs:     lastSyncAtMs,
 	}
 	return req, cfg.Name, nil
+}
+
+// ResolveProfilePlaceholders 统一替换逐表 WHERE 中的 {{since}} 与 {{last_sync_at}} 动态时间占位符
+func ResolveProfilePlaceholders(rules []TableSyncRule, sinceExpr string, lastSyncAtMs int64, now time.Time) ([]TableSyncRule, error) {
+	if len(rules) == 0 {
+		return rules, nil
+	}
+	resolvedSince := ResolveSinceExpression(sinceExpr, now)
+	resolvedWM := ""
+	if lastSyncAtMs > 0 {
+		resolvedWM = time.UnixMilli(lastSyncAtMs).Format("2006-01-02 15:04:05")
+	} else if resolvedSince != "" {
+		// 首次运行尚未记录高水位线时，优雅回退至 sinceExpr（如 -24h），保证无缝冷启动
+		resolvedWM = resolvedSince
+	}
+
+	out := make([]TableSyncRule, len(rules))
+	for i, r := range rules {
+		if strings.Contains(r.SourceWhere, "{{last_sync_at}}") || strings.Contains(r.TargetWhere, "{{last_sync_at}}") {
+			if resolvedWM == "" {
+				return nil, core.NewError(
+					core.CodeBadRequest,
+					fmt.Sprintf("表 %s 的 WHERE 条件使用了 {{last_sync_at}}，但当前方案尚未记录上次同步时间；请先完成一次全量/窗口同步，或手动设置方案高水位线 / 传入 --since 兜底值", r.Table),
+					nil,
+				)
+			}
+			r.SourceWhere = strings.ReplaceAll(r.SourceWhere, "{{last_sync_at}}", resolvedWM)
+			r.TargetWhere = strings.ReplaceAll(r.TargetWhere, "{{last_sync_at}}", resolvedWM)
+		}
+		if resolvedSince != "" {
+			r.SourceWhere = strings.ReplaceAll(r.SourceWhere, "{{since}}", resolvedSince)
+			r.TargetWhere = strings.ReplaceAll(r.TargetWhere, "{{since}}", resolvedSince)
+		}
+		out[i] = r
+	}
+	return out, nil
+}
+
+// resolveRequestPlaceholders 在数据比对/同步/导出接口执行前自动解析请求中的 {{since}} 与 {{last_sync_at}}（自动按 ProfileID 查本地仓库水位线）
+func (s *Service) resolveRequestPlaceholders(
+	ctx context.Context,
+	rules []TableSyncRule,
+	profileID, sinceExpr string,
+	lastSyncAtMs int64,
+) ([]TableSyncRule, error) {
+	if len(rules) == 0 {
+		return rules, nil
+	}
+	needLookup := false
+	for _, r := range rules {
+		if strings.Contains(r.SourceWhere, "{{last_sync_at}}") || strings.Contains(r.TargetWhere, "{{last_sync_at}}") {
+			needLookup = true
+			break
+		}
+	}
+	if needLookup && lastSyncAtMs <= 0 && strings.TrimSpace(profileID) != "" && s.store != nil {
+		if prof, err := s.store.GetSyncProfile(ctx, profileID); err == nil {
+			lastSyncAtMs = prof.LastSyncAtMs
+		}
+	}
+	return ResolveProfilePlaceholders(rules, sinceExpr, lastSyncAtMs, time.Now())
 }
 
 // ResolveSinceExpression 将相对时间窗口（如 "-24h" / "-7d" / "-30m"）换算为标准本地时间戳，非相对格式原样返回

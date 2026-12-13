@@ -684,6 +684,55 @@ async function runTier1ApiWsE2E(baseUrl: string, wsUrl: string, tmpDir: string, 
     `CLI dbstudio sync --dry-run 失败 (code=${syncCliProc.exitCode}): ${syncCliProc.stderr.toString()}`,
   );
 
+  // 7c. 体验与防呆增强 API 闭环：批量表列自省 + 0 行/COUNT WHERE 预检 + 高水位线设定 + 列归因/防呆告警
+  const cmpInspectRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/inspect-tables`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { kind: 'database', conn_id: connRes.conn_id },
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+      }),
+    })
+  ).json();
+  assert(
+    cmpInspectRes.source_dialect?.quote_style &&
+      cmpInspectRes.tables?.some((t: any) => t.table === 'departments' && t.common_count >= 2),
+    `批量表列元数据自省异常: ${JSON.stringify(cmpInspectRes)}`,
+  );
+
+  const vwRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/validate-where`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: { kind: 'database', conn_id: connRes.conn_id },
+        target: { kind: 'database', conn_id: xferConnRes.conn_id },
+        count_matches: true,
+        items: [
+          { table: 'departments', source_where: 'id >= 1', target_where: 'bad_col = 1' },
+        ],
+      }),
+    })
+  ).json();
+  assert(
+    vwRes.results?.length === 1 &&
+      vwRes.results[0].source?.valid === true &&
+      vwRes.results[0].source?.matched_rows >= 1 &&
+      vwRes.results[0].target?.valid === false,
+    `WHERE 预检结果异常: ${JSON.stringify(vwRes)}`,
+  );
+
+  const wmFixed = Date.parse('2026-12-01T00:00:00Z');
+  const wmRes = await (
+    await fetch(`${baseUrl}/api/v1/compare/profiles/${cliProf.id}/watermark`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ last_sync_at_ms: wmFixed }),
+    })
+  ).json();
+  assert(wmRes.last_sync_at_ms === wmFixed, `更新方案高水位线失败: ${JSON.stringify(wmRes)}`);
+
   // 8. Phase 7：执行计划静态诊断 + DBA 监控/权限/变量 + Cron 校验 + 真单二进制 CLI `task-trigger` 触发定期备份
   const expRep = await (
     await fetch(`${baseUrl}/api/v1/dba/explain`, {
@@ -993,20 +1042,27 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByText('CREATE TABLE', { exact: false }).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '数据比对与裁决' }).click();
     await page.getByText('时间语义等价').waitFor({ timeout: 5_000 });
+    await page.getByText('忽略尾空格').waitFor({ timeout: 5_000 });
+    await page.getByLabel('跨库时间时区比对策略').waitFor({ timeout: 5_000 });
     // 验证三源切换按钮（库 / 文件 / 备份）可见
     await page.getByRole('button', { name: '文件', exact: true }).waitFor({ timeout: 5_000 });
     await page.getByRole('button', { name: '备份', exact: true }).first().waitFor({ timeout: 5_000 });
-    // 验证高级策略弹窗（含匹配键列）
+    // 验证高级策略弹窗：批量元数据就绪、导出/导入规则按钮、WHERE 预检、全选批量操作条与防呆多选控件
     await page.getByRole('button', { name: /高级策略/ }).click();
     const syncCfgDialog = page.getByRole('dialog');
     await syncCfgDialog.getByText('生产增量迁移与并行割接策略配置').waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '导出规则' }).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByRole('button', { name: '导入规则' }).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByText(/一键预检全部 WHERE/).waitFor({ timeout: 5_000 });
+    await syncCfgDialog.getByLabel('全选当前筛选表').check();
+    await syncCfgDialog.getByText(/批量操作/).waitFor({ timeout: 5_000 });
     await syncCfgDialog.getByRole('button', { name: '确认配置' }).click();
     // 验证保存迁移方案使用统一模态弹窗而非浏览器原生 prompt
     await page.getByRole('button', { name: '保存', exact: true }).click();
     const saveProfDialog = page.getByRole('dialog');
     await saveProfDialog.getByText('保存增量迁移方案').waitFor({ timeout: 5_000 });
     await saveProfDialog.getByRole('button', { name: '取消' }).click();
-    console.log('  [9/11] 双向比对工作室 + 三源切换 + 逐表策略弹窗 + 统一保存方案弹窗验证通过');
+    console.log('  [9/11] 双向比对工作室 + 异构消噪选项 + 策略多选批量/WHERE预检/规则导入导出验证通过');
 
     // 10. Phase 7：打开顶栏「DBA 运维」验证会话监控 / 参数变量检索 / 定期任务列表，并测试查询页签「执行计划」可视化
     currentStep = 'dba-monitor-and-explain';

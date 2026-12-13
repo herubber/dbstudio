@@ -50,6 +50,7 @@ func newTestCompareHarness(t *testing.T) *testCompareHarness {
 	pipe := pipeline.NewService(sessions, cat, jobs, filepath.Join(tmp, "pipe"))
 	cmp := NewService(sessions, cat, jobs)
 	cmp.SetPipeline(pipe)
+	cmp.SetStore(store)
 
 	return &testCompareHarness{
 		ctx:      ctx,

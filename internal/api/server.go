@@ -133,6 +133,9 @@ func NewServer(cfg ServerConfig) *Server {
 			if pipeSvc != nil {
 				cmpSvc.SetPipeline(pipeSvc)
 			}
+			if cfg.Store != nil {
+				cmpSvc.SetStore(cfg.Store)
+			}
 		}
 		if dbaSvc == nil {
 			dbaSvc = dba.NewService(cfg.Store, cfg.Sessions, jobMgr, pipeSvc, dataDir)

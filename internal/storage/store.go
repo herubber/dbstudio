@@ -186,12 +186,13 @@ func (s *Store) migrate() error {
 			updated_at    INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS sync_profiles (
-			id          TEXT PRIMARY KEY,
-			name        TEXT NOT NULL,
-			description TEXT NOT NULL DEFAULT '',
-			config_json TEXT NOT NULL,
-			created_at  INTEGER NOT NULL,
-			updated_at  INTEGER NOT NULL
+			id           TEXT PRIMARY KEY,
+			name         TEXT NOT NULL,
+			description  TEXT NOT NULL DEFAULT '',
+			config_json  TEXT NOT NULL,
+			last_sync_at INTEGER NOT NULL DEFAULT 0,
+			created_at   INTEGER NOT NULL,
+			updated_at   INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_sync_profiles_updated ON sync_profiles(updated_at DESC)`,
 	}
@@ -199,6 +200,37 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return core.NewError(core.CodeInternal, "初始化本地配置表失败", err)
 		}
+	}
+	// 幂等兼容老库升级：补齐 sync_profiles.last_sync_at 高水位线列
+	if err := s.ensureColumn("sync_profiles", "last_sync_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return core.NewError(core.CodeInternal, "检查配置表结构失败", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue any
+			pk        int
+		)
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr == nil {
+			if strings.EqualFold(name, column) {
+				return nil
+			}
+		}
+	}
+	if _, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef)); err != nil {
+		return core.NewError(core.CodeInternal, fmt.Sprintf("升级配置表 %s.%s 失败", table, column), err)
 	}
 	return nil
 }

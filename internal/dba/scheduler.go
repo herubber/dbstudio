@@ -504,10 +504,14 @@ func (s *Service) executeSyncProfileTask(ctx context.Context, task storage.Sched
 	if err != nil {
 		return "", "", err
 	}
-	syncReq, _, err := compare.ParseSyncProfileConfig(prof.ConfigJSON, task.Payload.Tables, task.Payload.SyncSinceExpr, time.Now())
+	syncStart := time.Now()
+	syncReq, _, err := compare.ParseSyncProfileConfigWithWatermark(
+		prof.ConfigJSON, task.Payload.Tables, task.Payload.SyncSinceExpr, prof.LastSyncAtMs, syncStart,
+	)
 	if err != nil {
 		return "", "", err
 	}
+	syncReq.ProfileID = prof.ID
 	if task.Payload.SyncDryRun {
 		rep, cErr := s.compare.CompareData(ctx, compare.DataCompareRequest{
 			Source:      syncReq.Source,
@@ -528,6 +532,10 @@ func (s *Service) executeSyncProfileTask(ctx context.Context, task storage.Sched
 	jobRec, err := s.compare.RunDataSyncBlocking(ctx, syncReq)
 	if err != nil {
 		return "", "", err
+	}
+	// 若同步全部成功无失败行，确保回写方案高水位线（兼容未向 compare.Service 注入 store 的测试实例）
+	if jobRec.AuditSummary == nil || jobRec.AuditSummary.TotalFailed == 0 {
+		_ = s.store.UpdateSyncProfileWatermark(ctx, prof.ID, syncStart.UnixMilli())
 	}
 	artPath := ""
 	if p, _, ok := s.jobs.ArtifactInfo(jobRec.ID); ok {

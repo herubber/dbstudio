@@ -63,6 +63,9 @@ func runSync(args []string) int {
 			if p.Description != "" {
 				fmt.Printf("  说明: %s\n", p.Description)
 			}
+			if p.LastSyncAtMs > 0 {
+				fmt.Printf("  上次同步水位线: %s\n", time.UnixMilli(p.LastSyncAtMs).Format("2006-01-02 15:04:05"))
+			}
 			fmt.Printf("  只读试算: %s sync --data-dir %q --profile %s --dry-run\n", exe, *dataDir, p.ID)
 			fmt.Printf("  定时增量: 0 2 * * * %s sync --data-dir %q --profile %s --apply --since -24h\n", exe, *dataDir, p.ID)
 		}
@@ -73,9 +76,11 @@ func runSync(args []string) int {
 		return 0
 	}
 
-	// 读取方案 JSON
+	// 读取方案 JSON（若来自加密库，一并读取上次同步高水位线 last_sync_at）
 	var rawConfig string
 	var title string
+	var boundProfileID string
+	var lastSyncAtMs int64
 	if strings.TrimSpace(*profileFile) != "" {
 		b, rErr := os.ReadFile(*profileFile)
 		if rErr != nil {
@@ -92,6 +97,8 @@ func runSync(args []string) int {
 		}
 		rawConfig = prof.ConfigJSON
 		title = prof.Name
+		boundProfileID = prof.ID
+		lastSyncAtMs = prof.LastSyncAtMs
 	}
 
 	var tablesOverride []string
@@ -103,11 +110,12 @@ func runSync(args []string) int {
 		}
 	}
 
-	syncReq, parsedName, err := compare.ParseSyncProfileConfig(rawConfig, tablesOverride, *sinceFlag, time.Now())
+	syncReq, parsedName, err := compare.ParseSyncProfileConfigWithWatermark(rawConfig, tablesOverride, *sinceFlag, lastSyncAtMs, time.Now())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "解析迁移方案配置失败: %v\n", err)
 		return 1
 	}
+	syncReq.ProfileID = boundProfileID
 	if parsedName != "" {
 		title = parsedName
 	}
@@ -122,6 +130,7 @@ func runSync(args []string) int {
 	pipe := pipeline.NewService(sessions, cat, jobMgr, *dataDir)
 	cmpSvc := compare.NewService(sessions, cat, jobMgr)
 	cmpSvc.SetPipeline(pipe)
+	cmpSvc.SetStore(store)
 
 	// 可选：先导出全量差异复核表
 	if outDiff := strings.TrimSpace(*exportDiffPath); outDiff != "" {
@@ -173,6 +182,9 @@ func runSync(args []string) int {
 			} else {
 				fmt.Printf("  - %-28s 源=%d 目=%d 一致=%d +%d ~%d 保留=%d\n",
 					t.Table, t.SourceRows, t.TargetRows, t.IdenticalRows, t.InsertCount, t.UpdateCount, t.DeleteCount)
+				for _, w := range t.RuleWarnings {
+					fmt.Printf("      [WARN] %s\n", w)
+				}
 			}
 		}
 		if rp := strings.TrimSpace(*reportPath); rp != "" {

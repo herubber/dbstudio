@@ -48,6 +48,7 @@ type DataRowPatchRequest struct {
 	DisableFKChecks  bool             `json:"disable_fk_checks,omitempty"`
 	BackupBeforeSync bool             `json:"backup_before_sync,omitempty"`
 	PostSQL          string           `json:"post_sql,omitempty"`
+	ProfileID        string           `json:"profile_id,omitempty"` // 可选：精确行提交成功后自动回写方案高水位线
 }
 
 // DataRowPatchPreviewResult 精确行预览结果（含同步 SQL 与自动生成的逆向回滚 Undo SQL）
@@ -334,6 +335,10 @@ func (s *Service) ApplyDataRowPatch(ctx context.Context, req DataRowPatchRequest
 		result.UndoStatements = append(result.UndoStatements, compiled[i].undoInsDel...)
 	}
 	result.DurationMs = time.Since(start).Milliseconds()
+	if strings.TrimSpace(req.ProfileID) != "" && result.FailedCount == 0 && s.store != nil &&
+		(result.AppliedInsert+result.AppliedUpdate+result.AppliedDelete) > 0 {
+		_ = s.store.UpdateSyncProfileWatermark(context.Background(), req.ProfileID, start.UnixMilli())
+	}
 	return result, nil
 }
 
