@@ -1,0 +1,19 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法或交互体验优化建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 您在实际数据库查询、迁移或运维中遇到了什么问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 您希望 DBStudio 如何解决或展示这一能力？
+    validations:
+      required: true

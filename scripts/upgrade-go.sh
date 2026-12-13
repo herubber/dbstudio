@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 一键将本机 /mnt/sdb/sdk/go 升级至官方最新稳定版（带 SHA256 校验）
+# 一键将本机 Go 工具链（默认 $GOROOT 或 /usr/local/go）升级至官方最新稳定版（带 SHA256 校验）
 set -euo pipefail
 
-TARGET_DIR="${GOROOT:-/mnt/sdb/sdk/go}"
+TARGET_DIR="${GOROOT:-/usr/local/go}"
 MIRROR="${GO_DL_MIRROR:-https://golang.google.cn/dl}"
 
 echo "[1/4] 查询官方最新稳定版 Go..."

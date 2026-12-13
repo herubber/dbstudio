@@ -326,10 +326,12 @@ func mustQueryCount(t *testing.T, ctx context.Context, conn Conn, sql string) in
 
 func loadLocalTestEnv() map[string]string {
 	res := make(map[string]string)
-	// 先加载旧仓或新仓的 local.env 文件（如果存在），再用进程环境变量覆写
+	// 先加载本地 testenv/local.env（或环境变量 DBSTUDIO_TEST_ENV 指定文件），再用进程环境变量覆写
 	candidates := []string{
 		filepath.Join("..", "..", "testenv", "local.env"),
-		"/mnt/sdb/workspace/byProject/sql查询分析器/testenv/local.env",
+	}
+	if custom := strings.TrimSpace(os.Getenv("DBSTUDIO_TEST_ENV")); custom != "" {
+		candidates = append([]string{custom}, candidates...)
 	}
 	for _, p := range candidates {
 		f, err := os.Open(p)

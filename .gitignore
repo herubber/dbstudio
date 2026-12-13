@@ -2,10 +2,15 @@
 /bin/
 /dist/
 /backups/
+/data/
+/uploads/
 *.db
 *.db-wal
 *.db-shm
 *.dbbak
+*.dbpatch
+*.dbdiff.json
+*.dbdiff.json.gz
 *.log
 *.tmp
 

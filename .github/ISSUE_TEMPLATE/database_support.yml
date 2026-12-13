@@ -1,0 +1,30 @@
+name: 数据库适配申请 / Database Dialect Request
+description: 申请适配新的数据库或国产数据库兼容模式
+labels: ["dialect"]
+body:
+  - type: input
+    id: db-name
+    attributes:
+      label: 数据库名称与版本
+      placeholder: 例如 GBase 8s V8.8 / YashanDB 23.2 / 神通 Oscar
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: 底层通信协议 / 兼容体系
+      options:
+        - MySQL 线协议兼容
+        - PostgreSQL 线协议兼容
+        - Oracle 协议兼容
+        - 独立原生协议 / 需 ODBC
+        - 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 已知特性差异或官方文档链接
+      description: 如系统视图名、标识符引号规则、分页语法、官方 Docker 测试镜像等。

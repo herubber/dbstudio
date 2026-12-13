@@ -220,7 +220,9 @@ func loadLocalEnvForCatalog() map[string]string {
 	res := make(map[string]string)
 	candidates := []string{
 		filepath.Join("..", "..", "testenv", "local.env"),
-		"/mnt/sdb/workspace/byProject/sql查询分析器/testenv/local.env",
+	}
+	if custom := strings.TrimSpace(os.Getenv("DBSTUDIO_TEST_ENV")); custom != "" {
+		candidates = append([]string{custom}, candidates...)
 	}
 	for _, p := range candidates {
 		f, err := os.Open(p)

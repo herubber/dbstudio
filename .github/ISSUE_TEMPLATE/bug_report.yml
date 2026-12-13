@@ -1,0 +1,43 @@
+name: Bug 反馈 / Bug Report
+description: 反馈程序异常、SQL 执行报错、异构比对偏差或 UI 交互问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述发生了什么，以及您期望的正确行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 连接数据库（如 KingbaseES V8R6 / SQL Server 2019）
+        2. 打开「双向比对」并执行...
+        3. 观察到报错...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: DBStudio 版本与运行平台
+      placeholder: 例如 v0.1.0 / Linux amd64 / Chrome 130
+    validations:
+      required: true
+
+  - type: input
+    id: database
+    attributes:
+      label: 涉及数据库类型与版本
+      placeholder: 例如 SQL Server 2019 -> KingbaseES V8R6 (PG模式)
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或截图
+      description: 请务必去除真实 IP、账号密码及业务敏感信息。
+      render: text

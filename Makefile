@@ -1,9 +1,6 @@
 .PHONY: help gen-api dev-backend dev-web build-web build build-all package test e2e lint clean upgrade-go
 
-GO := /mnt/sdb/sdk/go/bin/go
-ifeq ($(wildcard $(GO)),)
-GO := go
-endif
+GO ?= go
 
 # 前端包管理器优先使用 bun（安装与脚本执行更快），无 bun 时自动回退 pnpm
 WEB_PM := $(shell command -v bun >/dev/null 2>&1 && echo "bun" || echo "pnpm")

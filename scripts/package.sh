@@ -39,11 +39,8 @@ err()   { printf "${C_RED}[ERR]${C_RESET}  %s\n" "$*" >&2; }
 die()   { err "$*"; exit 1; }
 
 # ---- 检测工具链 ----
-GO_BIN="${GO:-/mnt/sdb/sdk/go/bin/go}"
-if [[ ! -x "${GO_BIN}" ]]; then
-  GO_BIN="$(command -v go || true)"
-fi
-[[ -n "${GO_BIN}" ]] || die "未找到 Go 工具链，请先安装 Go 或设置环境变量 GO"
+GO_BIN="${GO:-$(command -v go || true)}"
+[[ -n "${GO_BIN}" && -x "${GO_BIN}" ]] || die "未找到 Go 工具链，请先安装 Go 或设置环境变量 GO"
 
 if command -v bun >/dev/null 2>&1; then
   WEB_PM="bun"

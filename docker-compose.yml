@@ -1,0 +1,18 @@
+services:
+  dbstudio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dbstudio:latest
+    container_name: dbstudio
+    restart: unless-stopped
+    # 默认仅绑定本机 127.0.0.1；若需内网访问，请改为 "8520:8520" 并置于带认证的反向代理后
+    ports:
+      - "127.0.0.1:8520:8520"
+    volumes:
+      - ./data:/data
+      - ./uploads:/app/uploads
+    environment:
+      - TZ=Asia/Shanghai
+    # 如需挂在反向代理子路径下（如 https://ops.example.com/dbstudio），可启用以下启动参数：
+    # command: ["serve", "--addr", "0.0.0.0:8520", "--data-dir", "/data", "--base-path", "/dbstudio"]

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Go Test & Vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go unit tests (with race detector)
+        run: go test -race ./...
+
+      - name: Run Go vet
+        run: go vet ./...
+
+  frontend-and-build:
+    name: Web Typecheck & Static Single-Binary Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install web dependencies
+        run: bun install --cwd web
+
+      - name: Typecheck & build web
+        run: |
+          bun run --cwd web typecheck
+          make build
+
+      - name: Smoke test binary version & openapi export
+        run: |
+          ./bin/dbstudio version
+          ./bin/dbstudio openapi --out /tmp/openapi.json
