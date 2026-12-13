@@ -232,8 +232,9 @@ func (s *Server) registerStaticFallback() {
 			return
 		}
 		cleaned := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if cleaned == "" || cleaned == "." {
-			cleaned = "index.html"
+		if cleaned == "" || cleaned == "." || cleaned == "index.html" {
+			serveIndexHTML(w, r, webFS, s.cfg.BasePath)
+			return
 		}
 		if f, err := webFS.Open(cleaned); err == nil {
 			info, statErr := f.Stat()
@@ -241,23 +242,76 @@ func (s *Server) registerStaticFallback() {
 			if statErr == nil && !info.IsDir() {
 				if strings.HasPrefix(cleaned, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if cleaned == "index.html" {
-					w.Header().Set("Cache-Control", "no-cache")
 				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}
 		}
-		// SPA 路由回退至 index.html
-		indexBytes, err := fs.ReadFile(webFS, "index.html")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = w.Write(indexBytes)
+		// SPA 路由回退至 index.html（同样注入反代子路径基址）
+		serveIndexHTML(w, r, webFS, s.cfg.BasePath)
 	})
+}
+
+// serveIndexHTML 输出 index.html，并在配置了 --base-path 或反代透传 X-Forwarded-Prefix 时动态注入
+// <base href="/prefix/" /> 与 window.__DBSTUDIO_BASE__，确保浏览器即使访问无末尾斜杠的 /dbstudio
+// 也能正确解析相对路径 ./assets/*.js、API 与 WebSocket 地址，避免 404。
+func serveIndexHTML(w http.ResponseWriter, r *http.Request, webFS fs.FS, cfgBase string) {
+	indexBytes, err := fs.ReadFile(webFS, "index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if base := resolveEffectiveBasePath(cfgBase, r); base != "" {
+		baseJSON, _ := json.Marshal(base)
+		inject := `<base href="` + base + `/" /><script>window.__DBSTUDIO_BASE__=` + string(baseJSON) + `;</script>`
+		html := string(indexBytes)
+		if idx := strings.Index(strings.ToLower(html), "<head>"); idx >= 0 {
+			pos := idx + len("<head>")
+			html = html[:pos] + "\n    " + inject + html[pos:]
+			indexBytes = []byte(html)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(indexBytes)
+}
+
+// resolveEffectiveBasePath 优先取服务端显式配置的 BasePath，其次自动识别反代透传的 X-Forwarded-Prefix
+func resolveEffectiveBasePath(cfgBase string, r *http.Request) string {
+	if cfgBase != "" {
+		return cfgBase
+	}
+	if r == nil {
+		return ""
+	}
+	for _, hdr := range []string{"X-Forwarded-Prefix", "X-Script-Name", "X-Proxy-Prefix"} {
+		if raw := strings.TrimSpace(r.Header.Get(hdr)); raw != "" {
+			// 多层反代可能用逗号拼接，取最外层首个前缀并做字符安全过滤
+			if comma := strings.IndexByte(raw, ','); comma >= 0 {
+				raw = raw[:comma]
+			}
+			norm := NormalizeBasePath(raw)
+			if isSafeBasePath(norm) {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
+func isSafeBasePath(p string) bool {
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // wrapBasePath 同时兼容「网关保留前缀转发」和「网关剥离前缀转发」两种反代配置

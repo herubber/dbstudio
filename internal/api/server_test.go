@@ -360,6 +360,51 @@ func TestCatalogStreamingQueryAndEditEndToEnd(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
+func TestBasePathIndexHTMLInjectionAndRedirect(t *testing.T) {
+	mockWeb := fstest.MapFS{
+		"index.html": {Data: []byte(`<!doctype html><html><head><title>DBStudio</title></head><body><script src="./assets/app.js"></script></body></html>`)},
+		"assets/app.js": {Data: []byte(`console.log("ok");`)},
+	}
+
+	// 场景 1：显式配置 --base-path /dbstudio，既支持直接带前缀请求，也支持 Nginx 剥离前缀后转发到 "/"
+	srvWithBase := NewServer(ServerConfig{BasePath: "/dbstudio", WebFS: mockWeb})
+
+	// 1a) 访问 /dbstudio（无末尾斜杠）应 308 重定向到 /dbstudio/
+	recRedir := httptest.NewRecorder()
+	srvWithBase.Handler().ServeHTTP(recRedir, httptest.NewRequest(http.MethodGet, "/dbstudio", nil))
+	if recRedir.Code != http.StatusPermanentRedirect || recRedir.Header().Get("Location") != "/dbstudio/" {
+		t.Fatalf("访问 /dbstudio 应重定向至 /dbstudio/，实际 code=%d loc=%q", recRedir.Code, recRedir.Header().Get("Location"))
+	}
+
+	// 1b) Nginx 剥离前缀转发到达 "/" 时，index.html 必须注入 <base href="/dbstudio/" /> 与 window.__DBSTUDIO_BASE__
+	recStripped := httptest.NewRecorder()
+	srvWithBase.Handler().ServeHTTP(recStripped, httptest.NewRequest(http.MethodGet, "/", nil))
+	body1 := recStripped.Body.String()
+	if recStripped.Code != http.StatusOK ||
+		!strings.Contains(body1, `<base href="/dbstudio/" />`) ||
+		!strings.Contains(body1, `window.__DBSTUDIO_BASE__="/dbstudio"`) {
+		t.Fatalf("剥离前缀转发时未正确注入 base 标签: code=%d body=%s", recStripped.Code, body1)
+	}
+
+	// 1c) 静态资源 /dbstudio/assets/app.js 正常 200
+	recAsset := httptest.NewRecorder()
+	srvWithBase.Handler().ServeHTTP(recAsset, httptest.NewRequest(http.MethodGet, "/dbstudio/assets/app.js", nil))
+	if recAsset.Code != http.StatusOK || !strings.Contains(recAsset.Body.String(), `console.log("ok")`) {
+		t.Fatalf("带前缀静态资源请求失败: code=%d body=%s", recAsset.Code, recAsset.Body.String())
+	}
+
+	// 场景 2：未配置 --base-path，但反代传入 X-Forwarded-Prefix: /dbstudio 时自动注入
+	srvAuto := NewServer(ServerConfig{WebFS: mockWeb})
+	reqHdr := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqHdr.Header.Set("X-Forwarded-Prefix", "/dbstudio")
+	recHdr := httptest.NewRecorder()
+	srvAuto.Handler().ServeHTTP(recHdr, reqHdr)
+	body2 := recHdr.Body.String()
+	if !strings.Contains(body2, `<base href="/dbstudio/" />`) || !strings.Contains(body2, `window.__DBSTUDIO_BASE__="/dbstudio"`) {
+		t.Fatalf("通过 X-Forwarded-Prefix 自动识别前缀失败: body=%s", body2)
+	}
+}
+
 func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

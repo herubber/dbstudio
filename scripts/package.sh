@@ -666,7 +666,29 @@ location / {
 }
 \`\`\`
 
-> 若需挂载在子路径（例如 \`/dbstudio\`），请在 \`dbstudio.env\` 中设置 \`DBSTUDIO_BASE_PATH="/dbstudio"\`，并将 Nginx \`location /dbstudio/\` 透传至 \`http://127.0.0.1:8520/dbstudio/\`。
+### 子路径挂载示例（例如 \`https://host:8088/dbstudio\`）
+
+请先在 \`dbstudio.env\` 中设置 \`DBSTUDIO_BASE_PATH="/dbstudio"\`（或由 Nginx 透传 \`X-Forwarded-Prefix\`），并按下方配置确保无末尾斜杠自动跳转与静态资源/WebSocket 全部命中：
+
+\`\`\`nginx
+location = /dbstudio {
+    return 301 \$scheme://\$http_host/dbstudio/;
+}
+
+location /dbstudio/ {
+    proxy_pass http://127.0.0.1:8520/;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$http_host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_set_header X-Forwarded-Prefix /dbstudio;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    client_max_body_size 512m;
+}
+\`\`\`
 
 ---
 
