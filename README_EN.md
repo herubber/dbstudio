@@ -7,7 +7,7 @@
 **Zero-CGO Single Binary · 100% Offline (Zero CDN) · 47 SQL Dialects · Production-Grade Diff/Sync with Exact `.dbpatch` Rollback**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Arch-amd64%20%7C%20arm64%20%7C%20loong64-emerald)](#quick-start)
 
@@ -72,7 +72,7 @@ docker compose up -d --build
 
 ### Option 3: Build from Source
 
-Requires Go 1.24+ and [Bun](https://bun.sh/) (or Node.js 20+ with pnpm):
+Requires Go 1.27+ and [Bun](https://bun.sh/) (or Node.js 20+ with pnpm):
 
 ```bash
 bun install --cwd web

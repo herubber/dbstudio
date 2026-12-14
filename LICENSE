@@ -18,8 +18,8 @@
       "control" means (i) the power, direct or indirect, to cause the
       direction of the management or policies of such entity, whether by
       contract or otherwise, or (ii) ownership of fifty percent (50%) or
-      more of the outstanding shares, or (iii) beneficial ownership of such
-      entity.
+      more of the outstanding shares, or (iii) beneficial ownership of
+      such entity.
 
       "You" (or "Your") shall mean an individual or Legal Entity
       exercising permissions granted by this License.
@@ -81,9 +81,9 @@
       Contribution(s) alone or by combination of their Contribution(s)
       with the Work to which such Contribution(s) was submitted. If You
       institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a database or lawsuit) alleging that the
-      Work or a Contribution incorporated within the Work constitutes
-      direct or contributory patent infringement, then any patent licenses
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
       granted to You under this License for that Work shall terminate
       as of the date such litigation is filed.
 
@@ -129,10 +129,10 @@
 
    5. Submission of Contributions. Unless You explicitly state otherwise,
       any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall intended to be under the terms and
-      conditions of this License, without any additional terms or
-      conditions. Notwithstanding the above, nothing herein shall supersede
-      or modify the terms of any separate license terms you may have executed
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license terms you may have executed
       with the Licensor regarding such Contribution.
 
    6. Trademarks. This License does not grant permission to use the trade
@@ -147,8 +147,8 @@
       implied, including, without limitation, any warranties or conditions
       of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
       PARTICULAR PURPOSE. You are solely responsible for determining the
-      references of using or redistributing the Work and assume any risks
-      associated with Your exercise of permissions granted under this License.
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions granted under this License.
 
    8. Limitation of Liability. In no event and under no legal theory,
       whether in tort (including negligence), contract, or otherwise,
@@ -174,6 +174,17 @@
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identifying within third-party documents.
 
    Copyright 2026 DBStudio Contributors
 

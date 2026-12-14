@@ -29,7 +29,7 @@ DBStudio 站在众多优秀开源项目的肩膀上构建。本文件列出项�
 | 组件 | 许可证 | 用途 |
 |---|---|---|
 | `react` / `react-dom` | MIT | UI 渲染框架 |
-| `codemirror` / `@codemirror/*` | MIT | SQL 代码编辑器与补全高亮 |
+| `codemirror` / `@codemirror/*` / `@lezer/highlight` | MIT | SQL 代码编辑器、方言高亮、补全与静态诊断 |
 | `@tanstack/react-query` / `@tanstack/react-virtual` | MIT | 服务端状态管理与百万行虚拟滚动 |
 | `@xyflow/react` | MIT | 离线 ER 关系图渲染 |
 | `@radix-ui/react-dialog` | MIT | 无障碍弹窗基础组件 |

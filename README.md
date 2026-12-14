@@ -7,7 +7,7 @@
 **零 CGO 静态单二进制 · 零外网 CDN · 47 种数据库方言 · 生产级异构割接与 `.dbpatch` 精确回滚**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Arch-amd64%20%7C%20arm64%20%7C%20loong64-emerald)](#快速开始)
 
@@ -90,7 +90,7 @@ docker compose up -d --build
 
 ### 方式 3：从源码构建
 
-前置依赖：Go 1.24+，以及 [Bun](https://bun.sh/)（或 Node.js 20+ 与 pnpm）。
+前置依赖：Go 1.27+，以及 [Bun](https://bun.sh/)（或 Node.js 20+ 与 pnpm）。
 
 ```bash
 # 1. 安装前端依赖

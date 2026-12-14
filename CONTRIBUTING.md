@@ -4,7 +4,7 @@
 
 ## 开发环境要求
 
-- **Go**：1.24+（本项目默认静态纯 Go 编译 `CGO_ENABLED=0`，无 C 编译器依赖）
+- **Go**：1.27+（本项目默认静态纯 Go 编译 `CGO_ENABLED=0`，无 C 编译器依赖）
 - **前端工具链**：[Bun](https://bun.sh/)（推荐，速度快）或 Node.js 20+ 与 pnpm 9+
 - **可选 E2E 验收**：Chromium / Playwright（用于运行 `make e2e` 真浏览器回归）
 

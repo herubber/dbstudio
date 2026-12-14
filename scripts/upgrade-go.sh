@@ -3,7 +3,7 @@
 set -euo pipefail
 
 TARGET_DIR="${GOROOT:-/usr/local/go}"
-MIRROR="${GO_DL_MIRROR:-https://golang.google.cn/dl}"
+MIRROR="${GO_DL_MIRROR:-https://go.dev/dl}"
 
 echo "[1/4] 查询官方最新稳定版 Go..."
 META=$(curl -fsSL --connect-timeout 10 "${MIRROR}/?mode=json" | python3 -c '

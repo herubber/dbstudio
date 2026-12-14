@@ -12,6 +12,7 @@ RUN bun run build
 
 # 阶段 2：编译内嵌前端的零 CGO 静态 Go 单二进制
 FROM golang:alpine AS go-builder
+ENV GOTOOLCHAIN=auto
 ARG VERSION=0.1.0
 ARG COMMIT=docker
 ARG BUILD_TIME=unknown

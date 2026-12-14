@@ -1,2 +1,4 @@
-[install]
-registry = "https://registry.npmmirror.com/"
+# 默认使用官方 npm registry（海外及 GitHub Actions CI 更快更稳）。
+# 中国大陆本地开发如需镜像加速，可取消下行注释或设置环境变量 BUN_CONFIG_REGISTRY：
+# [install]
+# registry = "https://registry.npmmirror.com/"
