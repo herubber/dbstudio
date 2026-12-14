@@ -32,10 +32,10 @@ else
   C_RESET='' C_BOLD='' C_CYAN='' C_GREEN='' C_YELLOW='' C_RED='' C_DIM=''
 fi
 
-info()  { printf "${C_CYAN}[INFO]${C_RESET} %s\n" "$*"; }
-ok()    { printf "${C_GREEN}[OK]${C_RESET}   %s\n" "$*"; }
-warn()  { printf "${C_YELLOW}[WARN]${C_RESET} %s\n" "$*"; }
-err()   { printf "${C_RED}[ERR]${C_RESET}  %s\n" "$*" >&2; }
+info()  { printf -- "${C_CYAN}[INFO]${C_RESET} %s\n" "$*"; }
+ok()    { printf -- "${C_GREEN}[OK]${C_RESET}   %s\n" "$*"; }
+warn()  { printf -- "${C_YELLOW}[WARN]${C_RESET} %s\n" "$*"; }
+err()   { printf -- "${C_RED}[ERR]${C_RESET}  %s\n" "$*" >&2; }
 die()   { err "$*"; exit 1; }
 
 # ---- 检测工具链 ----
@@ -147,9 +147,9 @@ prompt_input() {
   local default_val="$2"
   local ans=""
   if [[ -n "${default_val}" ]]; then
-    printf "${C_BOLD}%s${C_RESET} ${C_DIM}[默认: %s]${C_RESET}: " "${prompt}" "${default_val}" >&2
+    printf -- "${C_BOLD}%s${C_RESET} ${C_DIM}[默认: %s]${C_RESET}: " "${prompt}" "${default_val}" >&2
   else
-    printf "${C_BOLD}%s${C_RESET}: " "${prompt}" >&2
+    printf -- "${C_BOLD}%s${C_RESET}: " "${prompt}" >&2
   fi
   read -r ans || true
   if [[ -z "${ans}" ]]; then
@@ -165,7 +165,7 @@ prompt_yn() {
   local hint="y/N"
   [[ "${default_yn}" == "y" ]] && hint="Y/n"
   local ans=""
-  printf "${C_BOLD}%s${C_RESET} ${C_DIM}[%s]${C_RESET}: " "${prompt}" "${hint}" >&2
+  printf -- "${C_BOLD}%s${C_RESET} ${C_DIM}[%s]${C_RESET}: " "${prompt}" "${hint}" >&2
   read -r ans || true
   ans="$(echo "${ans}" | tr '[:upper:]' '[:lower:]')"
   if [[ -z "${ans}" ]]; then
@@ -222,12 +222,12 @@ parse_targets_spec() {
 
 # ---- 交互式菜单引导 ----
 if [[ "${NON_INTERACTIVE}" -eq 0 ]]; then
-  printf "\n${C_BOLD}${C_CYAN}==============================================================${C_RESET}\n"
-  printf "${C_BOLD}${C_CYAN}          DBStudio 交互式编译打包向导（离线生产交付）          ${C_RESET}\n"
-  printf "${C_BOLD}${C_CYAN}==============================================================${C_RESET}\n"
-  printf "${C_DIM}构建环境: %s | 前端工具: %s | Commit: %s${C_RESET}\n\n" "$("${GO_BIN}" version | awk '{print $3}')" "${WEB_PM}" "${GIT_COMMIT}"
+  printf -- "\n${C_BOLD}${C_CYAN}==============================================================${C_RESET}\n"
+  printf -- "${C_BOLD}${C_CYAN}          DBStudio 交互式编译打包向导（离线生产交付）          ${C_RESET}\n"
+  printf -- "${C_BOLD}${C_CYAN}==============================================================${C_RESET}\n"
+  printf -- "${C_DIM}构建环境: %s | 前端工具: %s | Commit: %s${C_RESET}\n\n" "$("${GO_BIN}" version | awk '{print $3}')" "${WEB_PM}" "${GIT_COMMIT}"
 
-  printf "${C_BOLD}1) 请选择要打包的目标平台（支持多选，用逗号或空格分隔）：${C_RESET}\n"
+  printf -- "${C_BOLD}1) 请选择要打包的目标平台（支持多选，用逗号或空格分隔）：${C_RESET}\n"
   printf "   [1] linux/amd64    — %s\n" "$(target_label linux/amd64)"
   printf "   [2] linux/arm64    — %s\n" "$(target_label linux/arm64)"
   printf "   [3] linux/loong64  — %s\n" "$(target_label linux/loong64)"
@@ -301,16 +301,17 @@ if [[ "${OUT_DIR}" == /* ]]; then
 fi
 
 # ---- 构建摘要确认 ----
-printf "\n${C_BOLD}------------------- 打包构建清单 -------------------${C_RESET}\n"
-printf "  版本号       : %s (commit: %s)\n" "${VERSION}" "${GIT_COMMIT}"
-printf "  目标平台(%d)  : %s\n" "${#SELECTED_TARGETS[@]}" "${SELECTED_TARGETS[*]}"
-printf "  默认监听地址 : %s\n" "${LISTEN_ADDR}"
-printf "  默认数据目录 : %s\n" "${DATA_DIR_DEFAULT}"
-printf "  反向代理前缀 : %s\n" "${BASE_PATH_DEFAULT:-（无，根路径 /）}"
-printf "  重新编译前端 : %s\n" "$([[ "${REBUILD_WEB}" == "y" ]] && echo '是' || echo '否（复用现有 dist）')"
-printf "  打包前测试   : %s\n" "$([[ "${RUN_TESTS}" == "y" ]] && echo '是（go test + typecheck）' || echo '否')"
-printf "  输出目录     : %s\n" "${RELEASE_ROOT}"
-printf "${C_BOLD}----------------------------------------------------${C_RESET}\n\n"
+# 统一使用 `printf --` 防止非 TTY 下颜色变量为空时以 `-` 开头被误判为 printf 选项
+printf -- "\n${C_BOLD}------------------- 打包构建清单 -------------------${C_RESET}\n"
+printf -- "  版本号       : %s (commit: %s)\n" "${VERSION}" "${GIT_COMMIT}"
+printf -- "  目标平台(%d)  : %s\n" "${#SELECTED_TARGETS[@]}" "${SELECTED_TARGETS[*]}"
+printf -- "  默认监听地址 : %s\n" "${LISTEN_ADDR}"
+printf -- "  默认数据目录 : %s\n" "${DATA_DIR_DEFAULT}"
+printf -- "  反向代理前缀 : %s\n" "${BASE_PATH_DEFAULT:-（无，根路径 /）}"
+printf -- "  重新编译前端 : %s\n" "$([[ "${REBUILD_WEB}" == "y" ]] && echo '是' || echo '否（复用现有 dist）')"
+printf -- "  打包前测试   : %s\n" "$([[ "${RUN_TESTS}" == "y" ]] && echo '是（go test + typecheck）' || echo '否')"
+printf -- "  输出目录     : %s\n" "${RELEASE_ROOT}"
+printf -- "${C_BOLD}----------------------------------------------------${C_RESET}\n\n"
 
 if [[ "${AUTO_YES}" -eq 0 ]]; then
   if ! prompt_yn "确认开始编译打包？" "y"; then
@@ -775,11 +776,11 @@ info "[Step 4] 生成 SHA256SUMS.txt 校验清单..."
 )
 
 # ---- 输出汇总 ----
-printf "\n${C_BOLD}${C_GREEN}==============================================================${C_RESET}\n"
-printf "${C_BOLD}${C_GREEN}  🎉 DBStudio %s 编译打包全部完成！${C_RESET}\n" "${VERSION}"
-printf "${C_BOLD}${C_GREEN}==============================================================${C_RESET}\n"
-printf "输出目录：${C_CYAN}%s${C_RESET}\n\n" "${RELEASE_ROOT}"
+printf -- "\n${C_BOLD}${C_GREEN}==============================================================${C_RESET}\n"
+printf -- "${C_BOLD}${C_GREEN}  🎉 DBStudio %s 编译打包全部完成！${C_RESET}\n" "${VERSION}"
+printf -- "${C_BOLD}${C_GREEN}==============================================================${C_RESET}\n"
+printf -- "输出目录：${C_CYAN}%s${C_RESET}\n\n" "${RELEASE_ROOT}"
 ls -lh "${RELEASE_ROOT}"
-printf "\n${C_BOLD}校验清单 (SHA256SUMS.txt)：${C_RESET}\n"
+printf -- "\n${C_BOLD}校验清单 (SHA256SUMS.txt)：${C_RESET}\n"
 cat "${RELEASE_ROOT}/SHA256SUMS.txt"
-printf "\n${C_DIM}提示：将对应架构的压缩包上传至生产服务器解压后，按包内 DEPLOY.md 执行 ./start.sh 或 sudo ./install-systemd.sh 即可。${C_RESET}\n"
+printf -- "\n${C_DIM}提示：将对应架构的压缩包上传至生产服务器解压后，按包内 DEPLOY.md 执行 ./start.sh 或 sudo ./install-systemd.sh 即可。${C_RESET}\n"

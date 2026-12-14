@@ -57,3 +57,14 @@ jobs:
         run: |
           ./bin/dbstudio version
           ./bin/dbstudio openapi --out /tmp/openapi.json
+
+      - name: Smoke test non-interactive packaging script
+        run: |
+          ./scripts/package.sh \
+            --targets linux/amd64 \
+            --version ci-smoke \
+            --out-dir /tmp/dbstudio-ci-pkg \
+            --skip-web \
+            --yes
+          test -f /tmp/dbstudio-ci-pkg/ci-smoke/dbstudio-ci-smoke-linux-amd64.tar.gz
+          test -f /tmp/dbstudio-ci-pkg/ci-smoke/SHA256SUMS.txt
