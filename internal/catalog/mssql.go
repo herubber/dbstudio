@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 type mssqlProvider struct{}
@@ -321,7 +321,7 @@ func (mssqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 		sch = "dbo"
 	}
 	rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT s.name, o.name, RTRIM(o.type)
+		SELECT s.name, o.name, RTRIM(o.type), o.object_id
 		FROM sys.objects o
 		JOIN sys.schemas s ON s.schema_id = o.schema_id
 		WHERE s.name = N'%s' AND o.type IN ('P', 'FN', 'IF', 'TF', 'TR') AND o.is_ms_shipped = 0
@@ -330,6 +330,39 @@ func (mssqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 	if err != nil {
 		return nil, err
 	}
+	paramMap := make(map[string][]RoutineParam)
+	retMap := make(map[string]string)
+	if pRows, pErr := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT o.object_id, p.parameter_id, p.name, TYPE_NAME(p.user_type_id), p.is_output
+		FROM sys.parameters p
+		JOIN sys.objects o ON o.object_id = p.object_id
+		JOIN sys.schemas s ON s.schema_id = o.schema_id
+		WHERE s.name = N'%s' AND o.is_ms_shipped = 0
+		ORDER BY o.object_id, p.parameter_id
+	`, escSQL(sch))); pErr == nil {
+		for _, pr := range pRows {
+			oid := valStr(pr, 0)
+			pid := valStr(pr, 1)
+			pName := strings.TrimSpace(valStr(pr, 2))
+			pType := strings.TrimSpace(valStr(pr, 3))
+			if pid == "0" || pName == "" {
+				if pType != "" {
+					retMap[oid] = pType
+				}
+				continue
+			}
+			mode := "IN"
+			if valBool(pr, 4) {
+				mode = "OUT"
+			}
+			paramMap[oid] = append(paramMap[oid], RoutineParam{
+				Name: pName,
+				Type: pType,
+				Mode: mode,
+			})
+		}
+	}
+
 	out := make([]RoutineInfo, 0, len(rows))
 	for _, r := range rows {
 		name := valStr(r, 1)
@@ -345,7 +378,20 @@ func (mssqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 		default:
 			kind = KindFunction
 		}
-		out = append(out, RoutineInfo{Schema: valStr(r, 0), Name: name, Kind: kind})
+		oid := valStr(r, 3)
+		params := paramMap[oid]
+		var sig string
+		if kind != KindTrigger {
+			sig = formatRoutineSignature(name, params)
+		}
+		out = append(out, RoutineInfo{
+			Schema:     valStr(r, 0),
+			Name:       name,
+			Kind:       kind,
+			Params:     params,
+			Signature:  sig,
+			ReturnType: retMap[oid],
+		})
 	}
 	return out, nil
 }

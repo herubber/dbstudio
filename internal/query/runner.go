@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // ExecSummary 单条语句执行完成后的精确统计摘要（Navicat 风格摘要 + 消息双页签数据源）

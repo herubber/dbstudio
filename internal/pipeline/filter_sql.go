@@ -6,13 +6,13 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/schemaops"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/schemaops"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // ImportRowFilter 流式导入行级条件过滤规则（在内存恒定 O(1) 阶段即时筛选）

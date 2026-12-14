@@ -6,9 +6,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/ai"
-	"dbstudio/internal/core"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/ai"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 type AIProvidersListResponse struct {

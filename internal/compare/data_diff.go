@@ -13,13 +13,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // DataCompareRequest 第 1 步数据比对请求（支持异构库 / 文件 / .dbbak 统一比对、异构宽松语义、逐表过滤与列变换）

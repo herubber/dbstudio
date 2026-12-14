@@ -6,8 +6,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 type SessionIDPath struct {

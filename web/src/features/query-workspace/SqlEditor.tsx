@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import {
   EditorView,
@@ -25,6 +25,10 @@ import {
   closeBracketsKeymap,
   completionKeymap,
   completionStatus,
+  nextSnippetField,
+  prevSnippetField,
+  snippet,
+  snippetCompletion,
   type Completion,
   type CompletionContext,
   type CompletionResult,
@@ -32,15 +36,23 @@ import {
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { apiClient } from '@/shared/api/client';
+import { toast } from '@/shared/ui/Toast';
 import type { ThemeMode } from '@/entities/workbench/store';
+import {
+  convertToCMSnippetTemplate,
+  renderRichDocCard,
+  utf16ToUtf8Bytes,
+  utf8BytesToUtf16,
+  type CompletionItemDTO,
+  type EditorContextSnapshot,
+  type EvaluatedDialectPack,
+} from './dialectKnowledge';
 import { buildEditorTheme, buildSqlLanguageExtension } from './sqlDialectExt';
+import { buildSqlSignatureTooltip } from './sqlSignatureTooltip';
+import { buildSqlHoverTooltip } from './sqlHoverTooltip';
+import { buildSqlLinter } from './sqlLinter';
 
-const utf8Encoder = new TextEncoder();
-
-/** 计算 JS UTF-16 偏移量对应的 UTF-8 字节偏移（兼容中文注释与多字节表名） */
-export function utf16OffsetToUtf8Bytes(text: string, utf16Pos: number): number {
-  return utf8Encoder.encode(text.slice(0, utf16Pos)).length;
-}
+export { utf16ToUtf8Bytes as utf16OffsetToUtf8Bytes };
 
 export interface EditorSelectionSnapshot {
   cursorUtf16: number;
@@ -51,6 +63,15 @@ export interface EditorSelectionSnapshot {
   col: number;
 }
 
+export interface SqlEditorHandle {
+  /** 在当前光标位置插入普通文本或带参数占位符的 Snippet 模板 */
+  insertTemplate: (rawTemplate: string, isSnippet?: boolean) => void;
+  /** 触发一键展开当前语句的 `SELECT *` / `alias.*` */
+  expandStarAtCursor: () => Promise<void>;
+  /** 聚焦编辑器 */
+  focus: () => void;
+}
+
 interface SqlEditorProps {
   value: string;
   driver: string;
@@ -58,22 +79,19 @@ interface SqlEditorProps {
   sessionId: string;
   sessionOpen: boolean;
   schema: string;
+  knowledgePack?: EvaluatedDialectPack | null;
+  editorContext?: EditorContextSnapshot | null;
+  lintEnabled?: boolean;
+  onDiagnosticsChange?: (summary: { errors: number; warnings: number; infos: number }) => void;
   onChange: (nextValue: string) => void;
   onSelectionChange?: (snap: EditorSelectionSnapshot) => void;
   onRunAll: () => void;
   onRunCurrent: () => void;
   onFormat?: () => void;
+  onToggleReference?: () => void;
 }
 
-const LOCAL_FALLBACK_KEYWORDS = [
-  'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'INNER JOIN', 'RIGHT JOIN',
-  'ON', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'DISTINCT',
-  'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'CREATE TABLE',
-  'ALTER TABLE', 'DROP TABLE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'WITH', 'AS',
-  'AND', 'OR', 'NOT', 'IN', 'IS NULL', 'IS NOT NULL', 'LIKE', 'BETWEEN', 'CASE', 'WHEN', 'THEN', 'END',
-];
-
-const CLAUSE_SPACE_RE = /\b(FROM|JOIN|UPDATE|INTO|TABLE|SELECT|WHERE|ON|SET|BY|AND|OR)\s+$/i;
+const CLAUSE_SPACE_RE = /\b(FROM|JOIN|UPDATE|INTO|TABLE|SELECT|WHERE|ON|SET|BY|AND|OR|CALL|EXEC|EXECUTE)\s+$/i;
 
 function mapCompletionType(kind: string): string {
   switch (kind) {
@@ -88,6 +106,10 @@ function mapCompletionType(kind: string): string {
       return 'function';
     case 'schema':
       return 'namespace';
+    case 'type':
+      return 'type';
+    case 'snippet':
+      return 'constant';
     case 'keyword':
       return 'keyword';
     default:
@@ -95,59 +117,259 @@ function mapCompletionType(kind: string): string {
   }
 }
 
+/** 后端 sort_score 越小越优（1..200），CodeMirror 6 boost 越大越优（-99..99），必须正确翻转映射 */
+function scoreToCMBoost(sortScore: number, deprecated?: boolean): number {
+  if (deprecated) return -95;
+  return Math.max(-90, Math.min(99, 85 - sortScore));
+}
+
+function buildCompletionOptionFromDTO(item: CompletionItemDTO): Completion {
+  const hasRichCard = Boolean(
+    item.signature || item.doc || item.example || item.pitfall || item.version_note || (item.params && item.params.length > 0),
+  );
+  const infoFn = hasRichCard
+    ? () =>
+        renderRichDocCard({
+          title: item.label,
+          subtitle: item.category || item.kind,
+          signature: item.signature,
+          returns: item.returns,
+          summary: item.doc,
+          params: item.params,
+          example: item.example,
+          pitfall: item.pitfall,
+          versionNote: item.version_note,
+          deprecated: item.deprecated,
+        })
+    : undefined;
+
+  const base: Completion = {
+    label: item.label,
+    type: mapCompletionType(item.kind),
+    detail: item.version_note ? `⚠ ${item.version_note}` : item.detail || item.kind,
+    info: infoFn,
+    boost: scoreToCMBoost(item.sort_score, item.deprecated),
+  };
+
+  // 将附加元信息挂到不可枚举/扩展属性上，供 addToOptions 渲染置灰与徽章
+  const tagged = base as Completion & { _deprecated?: boolean; _versionNote?: string };
+  tagged._deprecated = item.deprecated;
+  tagged._versionNote = item.version_note;
+
+  const rawInsert = item.insert_text || item.label;
+  if (item.snippet || rawInsert.includes('${')) {
+    return Object.assign(
+      snippetCompletion(convertToCMSnippetTemplate(rawInsert), base),
+      { _deprecated: item.deprecated, _versionNote: item.version_note },
+    );
+  }
+  base.apply = rawInsert;
+  return base;
+}
+
+/** 未连库或离线时，直接基于方言知识包提供 0ms 本地函数/关键字/数据类型/语法模板补全 */
+function buildOfflineKnowledgeCompletions(pack: EvaluatedDialectPack | null, prefix: string): Completion[] {
+  const prefixLower = prefix.toLowerCase();
+  const out: Completion[] = [];
+
+  if (!pack) {
+    for (const kw of ['SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'GROUP BY', 'ORDER BY', 'LIMIT', 'INSERT INTO', 'UPDATE', 'DELETE FROM']) {
+      if (!prefixLower || kw.toLowerCase().includes(prefixLower)) {
+        out.push({ label: kw, type: 'keyword', detail: 'SQL 关键字', apply: kw, boost: 10 });
+      }
+    }
+    return out;
+  }
+
+  for (const sn of pack.snippets ?? []) {
+    if (!prefixLower || sn.prefix.toLowerCase().includes(prefixLower) || sn.label.toLowerCase().includes(prefixLower)) {
+      out.push(
+        snippetCompletion(convertToCMSnippetTemplate(sn.insert_text), {
+          label: sn.prefix,
+          type: 'constant',
+          detail: sn.label,
+          info: () => renderRichDocCard({ title: sn.prefix, subtitle: '方言语法模板', summary: sn.doc, example: sn.insert_text }),
+          boost: sn.prefix.toLowerCase().startsWith(prefixLower) ? 60 : 40,
+        }),
+      );
+    }
+  }
+
+  for (const fn of pack.functions ?? []) {
+    if (prefixLower && !fn.name.toLowerCase().includes(prefixLower)) continue;
+    const ov = fn.overloads?.[0];
+    const insertRaw = ov?.insert_text || `${fn.name}()`;
+    const base: Completion = {
+      label: fn.name,
+      type: 'function',
+      detail: fn.version_note ? `⚠ ${fn.version_note}` : ov?.signature || `${fn.name}()`,
+      info: () =>
+        renderRichDocCard({
+          title: fn.name,
+          subtitle: `${pack.dialect_name} 内置函数`,
+          signature: ov?.signature,
+          returns: ov?.returns,
+          summary: fn.summary,
+          params: ov?.params,
+          example: fn.example,
+          pitfall: fn.pitfall,
+          versionNote: fn.version_note,
+          deprecated: fn.is_deprecated_or_unsupported,
+        }),
+      boost: fn.is_deprecated_or_unsupported ? -95 : fn.name.toLowerCase().startsWith(prefixLower) ? 45 : 20,
+    };
+    const comp = insertRaw.includes('${')
+      ? snippetCompletion(convertToCMSnippetTemplate(insertRaw), base)
+      : { ...base, apply: insertRaw };
+    Object.assign(comp, { _deprecated: fn.is_deprecated_or_unsupported, _versionNote: fn.version_note });
+    out.push(comp);
+  }
+
+  for (const kw of pack.keywords ?? []) {
+    if (prefixLower && !kw.toLowerCase().includes(prefixLower)) continue;
+    out.push({
+      label: kw,
+      type: 'keyword',
+      detail: `${pack.pack_key} keyword`,
+      apply: kw,
+      boost: kw.toLowerCase().startsWith(prefixLower) ? 15 : 0,
+    });
+  }
+
+  return out.slice(0, 80);
+}
+
 /**
- * 基于 CodeMirror 6 的零 Web Worker 方言感知 SQL 编辑器：
- * - 100% 本地离线运行，支持暗/浅双主题与 47 方言语法高亮
- * - 实时挂接后端 7 类上下文智能补全（含 UTF-8 偏移精准对齐）
- * - 支持 Ctrl/Cmd+Enter 运行、Ctrl+Shift+R 运行当前语句、Ctrl+/ 注释
+ * 基于 CodeMirror 6 的零 Web Worker 方言感知 SQL 编辑器（全面升级版）：
+ * - 47 方言精准动态语法高亮（含活体自省关键字与扩展函数）
+ * - 离线/在线双轨智能补全：双向作用域、CTE、外键 JOIN/ON、存储过程签名、版本门控置灰、Snippet Tab 跳转、富文本函数卡片
+ * - 0ms 本地嵌套函数参数签名浮窗（Signature Tooltip）与上下文富文本 Hover 卡片
+ * - 防抖轻量跨方言静态诊断波浪线 + `SELECT *` 一键展开 Quick Fix（Alt+E）
  */
-export function SqlEditor({
-  value,
-  driver,
-  theme,
-  sessionId,
-  sessionOpen,
-  schema,
-  onChange,
-  onSelectionChange,
-  onRunAll,
-  onRunCurrent,
-  onFormat,
-}: SqlEditorProps) {
+export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
+  {
+    value,
+    driver,
+    theme,
+    sessionId,
+    sessionOpen,
+    schema,
+    knowledgePack,
+    editorContext,
+    lintEnabled = true,
+    onDiagnosticsChange,
+    onChange,
+    onSelectionChange,
+    onRunAll,
+    onRunCurrent,
+    onFormat,
+    onToggleReference,
+  },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
 
   const langCompartment = useRef(new Compartment());
   const themeCompartment = useRef(new Compartment());
 
-  // 用 ref 保持最新回调与会话参数，避免重建 EditorView
   const propsRef = useRef({
     sessionId,
     sessionOpen,
     schema,
+    knowledgePack: knowledgePack ?? null,
+    editorContext: editorContext ?? null,
+    lintEnabled,
+    onDiagnosticsChange,
     onChange,
     onSelectionChange,
     onRunAll,
     onRunCurrent,
     onFormat,
+    onToggleReference,
   });
   propsRef.current = {
     sessionId,
     sessionOpen,
     schema,
+    knowledgePack: knowledgePack ?? null,
+    editorContext: editorContext ?? null,
+    lintEnabled,
+    onDiagnosticsChange,
     onChange,
     onSelectionChange,
     onRunAll,
     onRunCurrent,
     onFormat,
+    onToggleReference,
   };
+
+  const expandStarInView = async (view: EditorView, posUtf16?: number) => {
+    const { sessionId: sid, sessionOpen: isOpen, schema: curSchema } = propsRef.current;
+    if (!isOpen || !sid) {
+      toast.warning('请先连接数据库后再展开 SELECT *');
+      return;
+    }
+    const docText = view.state.doc.toString();
+    const head = posUtf16 ?? view.state.selection.main.head;
+    const { data, error } = await apiClient.POST('/api/v1/query/expand-star', {
+      body: {
+        session_id: sid,
+        sql: docText,
+        cursor_pos: utf16ToUtf8Bytes(docText, head),
+        schema: curSchema || undefined,
+      },
+    });
+    if (error || !data) {
+      toast.error('展开 SELECT * 失败');
+      return;
+    }
+    if (!data.expanded) {
+      toast.info(data.message || '未找到可展开的 * 或 alias.*');
+      return;
+    }
+    const from = utf8BytesToUtf16(docText, data.replace_from);
+    const to = utf8BytesToUtf16(docText, data.replace_to);
+    view.dispatch({
+      changes: { from, to, insert: data.replacement },
+      selection: { anchor: from + data.replacement.length },
+    });
+    view.focus();
+    toast.success(`已展开 ${data.column_count} 个字段`);
+  };
+
+  useImperativeHandle(ref, () => ({
+    insertTemplate(rawTemplate: string, isSnippet = true) {
+      const view = viewRef.current;
+      if (!view) return;
+      const { from, to } = view.state.selection.main;
+      if (isSnippet || rawTemplate.includes('${')) {
+        const cmTpl = convertToCMSnippetTemplate(rawTemplate);
+        snippet(cmTpl)(view, null, from, to);
+      } else {
+        view.dispatch({
+          changes: { from, to, insert: rawTemplate },
+          selection: { anchor: from + rawTemplate.length },
+        });
+      }
+      view.focus();
+    },
+    async expandStarAtCursor() {
+      const view = viewRef.current;
+      if (!view) return;
+      await expandStarInView(view);
+    },
+    focus() {
+      viewRef.current?.focus();
+    },
+  }));
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
     const sqlCompletionSource = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-      const { sessionId: sid, sessionOpen: isOpen, schema: curSchema } = propsRef.current;
+      const { sessionId: sid, sessionOpen: isOpen, schema: curSchema, knowledgePack: pack } = propsRef.current;
 
       const beforeToken = ctx.matchBefore(/[A-Za-z0-9_$\u4e00-\u9fa5."`[\]]+$/);
       const linePrefix = ctx.state.doc.sliceString(Math.max(0, ctx.pos - 80), ctx.pos);
@@ -157,24 +379,16 @@ export function SqlEditor({
         return null;
       }
 
-      // 会话尚未连通时，提供本地 SQL 关键字兜底提示，避免完全空白
+      // 离线/未连库时：0ms 使用当前方言离线知识包（函数/签名/中文说明/语法模板/关键字）
       if (!isOpen || !sid) {
         const word = ctx.matchBefore(/[A-Za-z_]+$/);
         if (!ctx.explicit && (!word || word.from === word.to)) return null;
-        const prefixLower = (word?.text ?? '').toLowerCase();
-        const opts: Completion[] = LOCAL_FALLBACK_KEYWORDS.filter((kw) =>
-          kw.toLowerCase().startsWith(prefixLower),
-        ).map((kw) => ({
-          label: kw,
-          type: 'keyword',
-          detail: '本地关键字（连接后解锁表/列智能补全）',
-          apply: kw,
-        }));
+        const opts = buildOfflineKnowledgeCompletions(pack, word?.text ?? '');
         return opts.length > 0 ? { from: word ? word.from : ctx.pos, options: opts } : null;
       }
 
       const fullDoc = ctx.state.doc.toString();
-      const cursorBytes = utf16OffsetToUtf8Bytes(fullDoc, ctx.pos);
+      const cursorBytes = utf16ToUtf8Bytes(fullDoc, ctx.pos);
 
       const { data, error } = await apiClient.POST('/api/v1/query/complete', {
         body: {
@@ -186,18 +400,17 @@ export function SqlEditor({
         },
       });
       if (error || !data || !data.items || data.items.length === 0) {
+        // 后端异常时优雅退回本地 0ms 方言知识包
+        const word = ctx.matchBefore(/[A-Za-z_]+$/);
+        if (word && word.from < word.to) {
+          const fallback = buildOfflineKnowledgeCompletions(pack, word.text);
+          if (fallback.length > 0) return { from: word.from, options: fallback };
+        }
         return null;
       }
 
       const from = Math.max(0, ctx.pos - (data.prefix?.length ?? 0));
-      const options: Completion[] = data.items.map((item) => ({
-        label: item.label,
-        type: mapCompletionType(item.kind),
-        detail: item.detail || item.kind,
-        info: item.doc || undefined,
-        apply: item.insert_text || item.label,
-        boost: item.sort_score,
-      }));
+      const options: Completion[] = data.items.map(buildCompletionOptionFromDTO);
 
       return {
         from,
@@ -207,13 +420,15 @@ export function SqlEditor({
     };
 
     // 智能 Tab / Shift+Tab 协同：
-    // 1) 补全菜单激活时：Tab 直接确认采纳补全（与 Enter 并行）；
-    // 2) 选中了任意文本（哪怕只选中单行的部分内容）：Tab / Shift+Tab 触发整行/多行整体缩进与反缩进，绝不误删选中内容；
-    // 3) 无选区单光标：Tab 插入缩进空格，Shift+Tab 反缩进当前行。
+    // 1) 补全菜单激活时：Tab 直接确认采纳补全；
+    // 2) 处于 Snippet 参数占位模式时：Tab / Shift+Tab 在参数占位符间流畅跳转；
+    // 3) 有选区时：整行缩进/反缩进，绝不误删选中内容；
+    // 4) 无选区单光标：插入缩进。
     const smartTabCommand = (view: EditorView): boolean => {
       if (completionStatus(view.state) === 'active') {
         if (acceptCompletion(view)) return true;
       }
+      if (nextSnippetField(view)) return true;
       const hasAnySelection = view.state.selection.ranges.some((r) => !r.empty);
       if (hasAnySelection) {
         return indentMore(view);
@@ -221,16 +436,15 @@ export function SqlEditor({
       return insertTab(view);
     };
 
+    const smartShiftTabCommand = (view: EditorView): boolean => {
+      if (prevSnippetField(view)) return true;
+      return indentLess(view);
+    };
+
     const runShortcutKeymap = Prec.highest(
       keymap.of([
-        {
-          key: 'Tab',
-          run: smartTabCommand,
-        },
-        {
-          key: 'Shift-Tab',
-          run: indentLess,
-        },
+        { key: 'Tab', run: smartTabCommand },
+        { key: 'Shift-Tab', run: smartShiftTabCommand },
         {
           key: 'Mod-Enter',
           run: () => {
@@ -239,7 +453,7 @@ export function SqlEditor({
           },
         },
         {
-          // 兼容 Navicat 习惯：Ctrl+R / Cmd+R 运行选中或全部 SQL，同时拦截浏览器刷新（防止误刷重置左侧树）
+          // 兼容 Navicat 习惯：Ctrl+R / Cmd+R 运行选中或全部 SQL，同时拦截浏览器刷新
           key: 'Mod-r',
           preventDefault: true,
           run: () => {
@@ -280,9 +494,27 @@ export function SqlEditor({
           },
         },
         {
-          key: 'Mod-/',
-          run: toggleComment,
+          // Alt+E 一键展开 SELECT * / alias.*
+          key: 'Alt-e',
+          preventDefault: true,
+          run: (view) => {
+            void expandStarInView(view);
+            return true;
+          },
         },
+        {
+          // Alt+K 切换方言函数/语法模板速查抽屉
+          key: 'Alt-k',
+          preventDefault: true,
+          run: () => {
+            if (propsRef.current.onToggleReference) {
+              propsRef.current.onToggleReference();
+              return true;
+            }
+            return false;
+          },
+        },
+        { key: 'Mod-/', run: toggleComment },
       ]),
     );
 
@@ -295,7 +527,7 @@ export function SqlEditor({
       const selectedText = sel.empty ? '' : view.state.sliceDoc(sel.from, sel.to);
       cb({
         cursorUtf16: sel.head,
-        cursorBytes: utf16OffsetToUtf8Bytes(docStr, sel.head),
+        cursorBytes: utf16ToUtf8Bytes(docStr, sel.head),
         selectedText,
         selectedLength: selectedText.length,
         line: lineInfo.number,
@@ -317,11 +549,33 @@ export function SqlEditor({
         closeBrackets(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        placeholder('-- 输入 SQL，Ctrl+Enter / Ctrl+R / F9 运行（有选中时仅运行选中内容），Ctrl+Shift+Enter 运行当前语句，Ctrl+Space 智能提示'),
+        placeholder(
+          '-- 输入 SQL（Ctrl+Enter / Ctrl+R 运行，Ctrl+Space 智能提示，Alt+E 展开 SELECT *，Alt+K 打开方言函数速查）',
+        ),
         autocompletion({
           override: [sqlCompletionSource],
           activateOnTyping: true,
-          maxRenderedOptions: 40,
+          maxRenderedOptions: 45,
+          optionClass: (c) => ((c as Completion & { _deprecated?: boolean })._deprecated ? 'cm-completion-deprecated' : ''),
+        }),
+        buildSqlSignatureTooltip({
+          getPack: () => propsRef.current.knowledgePack,
+          getEditorContext: () => propsRef.current.editorContext,
+        }),
+        buildSqlHoverTooltip({
+          getSessionId: () => propsRef.current.sessionId,
+          isSessionOpen: () => propsRef.current.sessionOpen,
+          getSchema: () => propsRef.current.schema,
+          getPack: () => propsRef.current.knowledgePack,
+          getEditorContext: () => propsRef.current.editorContext,
+        }),
+        buildSqlLinter({
+          isEnabled: () => propsRef.current.lintEnabled,
+          getSessionId: () => propsRef.current.sessionId,
+          isSessionOpen: () => propsRef.current.sessionOpen,
+          getSchema: () => propsRef.current.schema,
+          onDiagnosticsChange: (sum) => propsRef.current.onDiagnosticsChange?.(sum),
+          onExpandStar: (v, pos) => expandStarInView(v, pos),
         }),
         runShortcutKeymap,
         keymap.of([
@@ -332,7 +586,9 @@ export function SqlEditor({
           ...historyKeymap,
           ...defaultKeymap,
         ]),
-        langCompartment.current.of(buildSqlLanguageExtension(driver)),
+        langCompartment.current.of(
+          buildSqlLanguageExtension(driver, propsRef.current.knowledgePack, propsRef.current.editorContext),
+        ),
         themeCompartment.current.of(buildEditorTheme(theme)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -353,32 +609,34 @@ export function SqlEditor({
       view.destroy();
       viewRef.current = null;
     };
-    // 仅在首次挂载时创建 EditorView；外部文档/主题/方言变化通过下方轻量 effect 同步
+    // 编辑器实例在页签生命周期内稳定存在，语言与主题通过 Compartment 热更新
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 同步外部 SQL 内容变更（如切换页签或外部插入语句）
+  // 同步外部受控 value（如格式化 SQL、AI 写回、打开历史记录）
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const current = view.state.doc.toString();
-    if (current !== value) {
+    const cur = view.state.doc.toString();
+    if (cur !== value) {
       view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
+        changes: { from: 0, to: cur.length, insert: value },
       });
     }
   }, [value]);
 
-  // 动态切换方言语法高亮
+  // 知识包、活体自省上下文或方言变化时，0ms 热重配精确词法高亮
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: langCompartment.current.reconfigure(buildSqlLanguageExtension(driver)),
+      effects: langCompartment.current.reconfigure(
+        buildSqlLanguageExtension(driver, knowledgePack, editorContext),
+      ),
     });
-  }, [driver]);
+  }, [driver, knowledgePack, editorContext]);
 
-  // 动态切换暗/浅主题
+  // 暗/浅主题热切换
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -387,5 +645,5 @@ export function SqlEditor({
     });
   }, [theme]);
 
-  return <div ref={hostRef} className="h-full w-full overflow-hidden" />;
-}
+  return <div ref={hostRef} className="h-full w-full overflow-hidden text-[13px]" />;
+});

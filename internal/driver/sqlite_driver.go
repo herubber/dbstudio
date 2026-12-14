@@ -10,7 +10,7 @@ import (
 	// 纯 Go SQLite 驱动（零 CGO，原生支持 linux/amd64、arm64、loong64）
 	_ "modernc.org/sqlite"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 type sqliteConn struct {

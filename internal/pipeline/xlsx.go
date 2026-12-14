@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // StreamXLSXWriter 纯 Go 零外部依赖的流式 Excel (.xlsx / OOXML) 写出器：

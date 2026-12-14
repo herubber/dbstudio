@@ -8,7 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 //go:embed data/rules/*.yaml

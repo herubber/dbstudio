@@ -10,12 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 const (

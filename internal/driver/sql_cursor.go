@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // sqlCellDecoder 由具体驱动按列元数据将 database/sql 原始扫描值转换为强语义 core.Value

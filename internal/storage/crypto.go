@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 const encPrefix = "enc:v1:"

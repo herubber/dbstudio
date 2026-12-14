@@ -6,8 +6,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 type DatabasesResponse struct {

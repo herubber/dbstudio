@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // queryAllRows 收集元数据查询的全部结果行（系统目录结果集小，统一关闭游标防连接占用）

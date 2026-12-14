@@ -13,7 +13,7 @@ import (
 
 	go_ora "github.com/sijms/go-ora/v2"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // oracleConn 纯 Go Oracle 原生驱动连接封装（基于 go-ora/v2，免 Instant Client，零 CGO）

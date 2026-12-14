@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/compare"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // runSync CLI 增量同步与只读比对触发器（默认安全 Dry-Run，显式传 --apply 才执行写入；支持 Crontab 无人值守）

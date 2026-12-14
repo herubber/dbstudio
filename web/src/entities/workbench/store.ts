@@ -28,6 +28,7 @@ export interface WorkbenchTab {
   sessionId: string;
   sessionStatus: TabSessionStatus;
   sessionError?: string;
+  serverVersion?: string;
   adoptedBanner?: boolean;
   capabilities?: Capabilities;
   tx: TxSnapshot;

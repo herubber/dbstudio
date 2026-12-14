@@ -7,8 +7,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
 )
 
 type DialectsResponse struct {

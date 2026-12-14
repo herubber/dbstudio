@@ -13,8 +13,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
 )
 
 type mysqlConn struct {

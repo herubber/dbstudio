@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // ansiODBCProvider 通用 ANSI INFORMATION_SCHEMA 系统目录自省（服务通用 ODBC、神通、GBase8s、DB2、Trino、Snowflake 等）

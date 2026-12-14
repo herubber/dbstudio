@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // TaskPayload 定期任务执行配置载荷（备份计划、定时 SQL 脚本或定时增量同步方案）

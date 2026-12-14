@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
 )
 
 type postgresConn struct {

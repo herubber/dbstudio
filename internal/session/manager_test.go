@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 func TestSessionLifecycleOrphanAdoptAndScopeClose(t *testing.T) {

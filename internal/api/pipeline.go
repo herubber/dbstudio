@@ -10,9 +10,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
 )
 
 type JobIDPath struct {

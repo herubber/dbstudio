@@ -1484,10 +1484,19 @@
       "CompletionItem": {
         "additionalProperties": false,
         "properties": {
+          "category": {
+            "type": "string"
+          },
+          "deprecated": {
+            "type": "boolean"
+          },
           "detail": {
             "type": "string"
           },
           "doc": {
+            "type": "string"
+          },
+          "example": {
             "type": "string"
           },
           "insert_text": {
@@ -1499,9 +1508,33 @@
           "label": {
             "type": "string"
           },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/FuncParamDoc"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pitfall": {
+            "type": "string"
+          },
+          "returns": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "boolean"
+          },
           "sort_score": {
             "format": "int64",
             "type": "integer"
+          },
+          "version_note": {
+            "type": "string"
           }
         },
         "required": [
@@ -2594,6 +2627,76 @@
         ],
         "type": "object"
       },
+      "DiagnoseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "sql"
+        ],
+        "type": "object"
+      },
+      "DiagnoseResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "DiagnosticItem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "from": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info",
+              "hint"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "severity",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "DialectQuoteMeta": {
         "additionalProperties": false,
         "properties": {
@@ -2615,6 +2718,29 @@
           "quote_style",
           "unquoted_fold",
           "quoted_case_sensitive"
+        ],
+        "type": "object"
+      },
+      "DialectSnippet": {
+        "additionalProperties": false,
+        "properties": {
+          "doc": {
+            "type": "string"
+          },
+          "insert_text": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefix",
+          "label",
+          "insert_text"
         ],
         "type": "object"
       },
@@ -3018,6 +3144,69 @@
         ],
         "type": "object"
       },
+      "EditorContextSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "foreign_keys": {
+            "items": {
+              "$ref": "#/components/schemas/ForeignKeyEdge"
+            },
+            "type": "array"
+          },
+          "introspected": {
+            "type": "boolean"
+          },
+          "live_functions": {
+            "items": {
+              "$ref": "#/components/schemas/LiveFunctionInfo"
+            },
+            "type": "array"
+          },
+          "live_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "routines": {
+            "items": {
+              "$ref": "#/components/schemas/RoutineInfo"
+            },
+            "type": "array"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "server_version_short": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "tables_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "dialect",
+          "database",
+          "introspected",
+          "live_functions",
+          "live_keywords",
+          "routines",
+          "foreign_keys",
+          "tables_count"
+        ],
+        "type": "object"
+      },
       "EndpointRef": {
         "additionalProperties": false,
         "properties": {
@@ -3166,6 +3355,190 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "EvaluatedDialectPack": {
+        "additionalProperties": false,
+        "properties": {
+          "concat_op": {
+            "type": "string"
+          },
+          "data_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "dialect_name": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "functions": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluatedFunctionDoc"
+            },
+            "type": "array"
+          },
+          "keywords": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pack_key": {
+            "type": "string"
+          },
+          "quote_style": {
+            "type": "string"
+          },
+          "reserved_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "server_version_short": {
+            "type": "string"
+          },
+          "snippets": {
+            "items": {
+              "$ref": "#/components/schemas/DialectSnippet"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "dialect_name",
+          "pack_key",
+          "quote_style",
+          "concat_op",
+          "etag",
+          "keywords",
+          "reserved_keywords",
+          "data_types",
+          "snippets",
+          "functions"
+        ],
+        "type": "object"
+      },
+      "EvaluatedFunctionDoc": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "compat": {
+            "$ref": "#/components/schemas/VersionCompat"
+          },
+          "deprecated": {
+            "type": "string"
+          },
+          "example": {
+            "type": "string"
+          },
+          "is_deprecated_or_unsupported": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overloads": {
+            "items": {
+              "$ref": "#/components/schemas/FuncOverload"
+            },
+            "type": "array"
+          },
+          "pitfall": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "version_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "compat",
+          "is_deprecated_or_unsupported",
+          "name",
+          "category",
+          "summary",
+          "overloads"
+        ],
+        "type": "object"
+      },
+      "ExpandStarRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor_pos": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "quote_mode": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "sql",
+          "cursor_pos"
+        ],
+        "type": "object"
+      },
+      "ExpandStarResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "column_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expanded": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "replace_from": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "replace_to": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "replacement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expanded",
+          "replace_from",
+          "replace_to",
+          "replacement",
+          "column_count"
+        ],
         "type": "object"
       },
       "ExplainReport": {
@@ -3331,6 +3704,74 @@
         ],
         "type": "object"
       },
+      "ForeignKeyEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "from_col": {
+            "type": "string"
+          },
+          "from_table": {
+            "type": "string"
+          },
+          "to_col": {
+            "type": "string"
+          },
+          "to_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_table",
+          "from_col",
+          "to_table",
+          "to_col"
+        ],
+        "type": "object"
+      },
+      "FuncOverload": {
+        "additionalProperties": false,
+        "properties": {
+          "insert_text": {
+            "type": "string"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/FuncParamDoc"
+            },
+            "type": "array"
+          },
+          "returns": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "signature",
+          "insert_text",
+          "params"
+        ],
+        "type": "object"
+      },
+      "FuncParamDoc": {
+        "additionalProperties": false,
+        "properties": {
+          "desc": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "HealthResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -3350,6 +3791,99 @@
         "required": [
           "status",
           "timestamp"
+        ],
+        "type": "object"
+      },
+      "HoverRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor_pos": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "sql",
+          "cursor_pos"
+        ],
+        "type": "object"
+      },
+      "HoverResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "badges": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "deprecated": {
+            "type": "boolean"
+          },
+          "details": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "example": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/FuncParamDoc"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pitfall": {
+            "type": "string"
+          },
+          "returns": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "found"
         ],
         "type": "object"
       },
@@ -3887,6 +4421,33 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "LiveFunctionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "return_type": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -4862,6 +5423,9 @@
       "RoutineInfo": {
         "additionalProperties": false,
         "properties": {
+          "comment": {
+            "type": "string"
+          },
           "kind": {
             "enum": [
               "function",
@@ -4873,13 +5437,46 @@
           "name": {
             "type": "string"
           },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/RoutineParam"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "return_type": {
+            "type": "string"
+          },
           "schema": {
+            "type": "string"
+          },
+          "signature": {
             "type": "string"
           }
         },
         "required": [
           "name",
           "kind"
+        ],
+        "type": "object"
+      },
+      "RoutineParam": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -5533,6 +6130,9 @@
           },
           "orphaned": {
             "type": "boolean"
+          },
+          "server_version": {
+            "type": "string"
           },
           "session_id": {
             "type": "string"
@@ -6849,6 +7449,32 @@
         },
         "required": [
           "conn_id"
+        ],
+        "type": "object"
+      },
+      "VersionCompat": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "since_deprecated": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "supported",
+              "requires_newer",
+              "deprecated"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
         ],
         "type": "object"
       }
@@ -8548,6 +9174,78 @@
         ]
       }
     },
+    "/api/v1/dialects/{dialect}/knowledge": {
+      "get": {
+        "operationId": "getDialectKnowledge",
+        "parameters": [
+          {
+            "description": "数据库方言标识（47 种之一）",
+            "in": "path",
+            "name": "dialect",
+            "required": true,
+            "schema": {
+              "description": "数据库方言标识（47 种之一）",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选：当前连接实例的原始版本号，用于评估函数兼容与版本置灰",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "description": "可选：当前连接实例的原始版本号，用于评估函数兼容与版本置灰",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatedDialectPack"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取指定方言的全量离线知识包（关键字/数据类型/函数文档/示例/避坑/模板/版本兼容评估）",
+        "tags": [
+          "Dialect"
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "operationId": "getHealth",
@@ -9313,6 +10011,47 @@
         ]
       }
     },
+    "/api/v1/query/diagnose": {
+      "post": {
+        "operationId": "diagnoseSQL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiagnoseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnoseResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "轻量跨方言静态诊断（未闭合括号引号/低版本函数预警/高危无 WHERE DML/未知表/SELECT * 提示）",
+        "tags": [
+          "Query"
+        ]
+      }
+    },
     "/api/v1/query/edit/apply": {
       "post": {
         "operationId": "editApply",
@@ -9433,6 +10172,88 @@
         "summary": "生成结果网格变更对应的目标方言 DML 预览 SQL",
         "tags": [
           "GridEdit"
+        ]
+      }
+    },
+    "/api/v1/query/expand-star": {
+      "post": {
+        "operationId": "expandStarSQL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpandStarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpandStarResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "一键展开 SELECT * 或 alias.* 为带目标方言引号的完整列清单",
+        "tags": [
+          "Query"
+        ]
+      }
+    },
+    "/api/v1/query/hover": {
+      "post": {
+        "operationId": "hoverSQL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoverResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "解析光标处表/列/外键/存储过程/CTE/内置函数的富文本悬停文档",
+        "tags": [
+          "Query"
         ]
       }
     },
@@ -9960,6 +10781,69 @@
         "summary": "列出当前连接下的全部数据库",
         "tags": [
           "Catalog"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/editor-context": {
+      "get": {
+        "operationId": "getEditorContext",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选当前 schema",
+            "explode": false,
+            "in": "query",
+            "name": "schema",
+            "schema": {
+              "description": "可选当前 schema",
+              "type": "string"
+            }
+          },
+          {
+            "description": "是否跳过缓存强制重新自省",
+            "explode": false,
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "description": "是否跳过缓存强制重新自省",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditorContextSnapshot"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取或刷新当前会话的编辑器活体自省上下文快照（扩展函数/精确关键字/存储过程签名/外键边）",
+        "tags": [
+          "Query"
         ]
       }
     },

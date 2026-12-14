@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/query"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // ApplyDDLResult DDL 批量执行结果

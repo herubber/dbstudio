@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // SQLHistoryEntry SQL 执行历史记录条目（供历史回溯与快速重跑）

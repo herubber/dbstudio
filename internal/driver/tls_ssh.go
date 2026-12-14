@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // BuildTLSConfig 统一构造全驱动复用的纯 Go TLS 配置（零 OpenSSL 依赖）

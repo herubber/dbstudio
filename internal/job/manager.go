@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // Kind 后台搬运与运维任务类型

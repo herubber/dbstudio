@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // clickhouseProvider ClickHouse 权威系统目录 Provider（直查 system.databases / system.tables / system.columns）

@@ -1281,7 +1281,41 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     await page.getByRole('button', { name: '插入编辑器' }).first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: '插入编辑器' }).first().click();
     await page.getByText('已插入当前查询编辑器').waitFor({ timeout: 5_000 });
-    console.log('  [11/11] AI 深度优化联动、SQL 提取与一键插入编辑器全绿通过');
+    console.log('  [11/12] AI 深度优化联动、SQL 提取与一键插入编辑器全绿通过');
+
+    // 12. SQL 智能编写体验：验证方言知识包版本门控 API、语法速查抽屉搜索插入、一键展开 SELECT * 与编辑器微状态条
+    currentStep = 'sql-intelligent-editor';
+    await page.getByLabel('关闭 AI 助手').click();
+
+    const mysql57Pack = await (
+      await fetch(`${baseUrl}/api/v1/dialects/mysql/knowledge?version=5.7.44`)
+    ).json();
+    const denseRank = (mysql57Pack.functions ?? []).find((f: any) => f.name === 'DENSE_RANK');
+    assert(
+      denseRank && denseRank.is_deprecated_or_unsupported && denseRank.version_note,
+      `MySQL 5.7 知识包应对 DENSE_RANK 启用版本门控置灰: ${JSON.stringify(denseRank)}`,
+    );
+
+    // 打开方言函数/语法模板速查抽屉并搜索 COALESCE
+    await page.getByRole('button', { name: '语法速查' }).click();
+    await page.getByText('方言语法速查').waitFor({ timeout: 5_000 });
+    await page.getByPlaceholder('搜函数名、中文用途、语法模板...').fill('COALESCE');
+    await page.getByText('COALESCE', { exact: true }).first().waitFor({ timeout: 5_000 });
+    await page.getByTitle('关闭速查抽屉 (Alt+K)').click();
+
+    // 在查询编辑器写入 `SELECT * FROM e2e_products` 并点击「展开 *」按钮验证自动展开精准列名
+    await expEditor.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('SELECT * FROM e2e_products', { delay: 2 });
+    await page.getByRole('button', { name: '展开 *' }).click();
+    await page.getByText('已展开', { exact: false }).waitFor({ timeout: 5_000 });
+    const expandedText = await expEditor.innerText();
+    assert(
+      !expandedText.includes('*') && expandedText.includes('id') && expandedText.includes('name'),
+      `展开 SELECT * 未替换为具体列名: ${expandedText}`,
+    );
+    console.log('  [12/12] 方言知识包版本门控、语法速查抽屉与一键展开 SELECT * 全绿通过');
 
     // 强制硬红线审计：真浏览器零外网 CDN 请求、零运行时 JS 错误
     assert(
@@ -1291,7 +1325,7 @@ async function runTier2BrowserE2E(baseUrl: string, tmpDir: string) {
     assert(pageErrors.length === 0, `检测到页面未捕获 JS 异常: ${pageErrors.join(' | ')}`);
     assert(consoleErrors.length === 0, `检测到控制台报错: ${consoleErrors.join(' | ')}`);
 
-    console.log('PASS [Tier 2]: 真浏览器 11 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
+    console.log('PASS [Tier 2]: 真浏览器 12 大交互链路 + 0 外网 CDN 请求 + 0 JS 报错全绿通过！');
   } catch (err) {
     fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const shotPath = path.join(ARTIFACTS_DIR, `fail-${currentStep}.png`);

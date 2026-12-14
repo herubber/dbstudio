@@ -22,7 +22,7 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY --from=web-builder /src/web/dist ./internal/webembed/dist
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-s -w -X dbstudio/internal/core.Version=${VERSION} -X dbstudio/internal/core.Commit=${COMMIT} -X dbstudio/internal/core.BuildTime=${BUILD_TIME}" \
+    -ldflags "-s -w -X github.com/herubber/dbstudio/internal/core.Version=${VERSION} -X github.com/herubber/dbstudio/internal/core.Commit=${COMMIT} -X github.com/herubber/dbstudio/internal/core.BuildTime=${BUILD_TIME}" \
     -o /out/dbstudio ./cmd/dbstudio
 
 # 阶段 3：最小生产运行时（~45MB，非 root 运行，含时区与基础证书）

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // LocalUploadFile 项目 upload 目录或服务端暂存目录中的可直接选择导入/恢复的文件

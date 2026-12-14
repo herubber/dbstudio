@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // EditCandidate 多表 JOIN 查询时供用户确认的候选可编辑表

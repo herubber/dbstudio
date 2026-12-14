@@ -11,10 +11,10 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/query"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // WSProtocolVersion WebSocket 流式协议版本

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // XLSXSheetMeta 单个 Excel 工作表元信息

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // ODBCProbeResult 本机 unixODBC/ODBC 驱动管理器弱加载探测状态

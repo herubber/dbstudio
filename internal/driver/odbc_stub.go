@@ -5,7 +5,7 @@ package driver
 import (
 	"context"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // ProbeODBC 非 Linux/macOS (amd64/arm64/loong64) 平台的静态安全占位

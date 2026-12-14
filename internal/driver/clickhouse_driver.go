@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // clickhouseConn 纯 Go 零外部依赖 ClickHouse 原生 HTTP 流式驱动：

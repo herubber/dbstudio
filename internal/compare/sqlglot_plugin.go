@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // SQLGlotStatus 描述可选离线 sqlglot-worker 插件的探测状态（零强制依赖，缺失时优雅降级）

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // AIProviderProfile AI 模型供应商持久化配置（API Key 经 AES-256-GCM 加密存储，列表查询仅返回脱敏掩码）

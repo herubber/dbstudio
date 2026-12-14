@@ -15,14 +15,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/compare"
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/query"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // CronValidationResult Cron 表达式校验与未来触发时刻预测结果

@@ -17,8 +17,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 const dbbakFormatVersion = 2

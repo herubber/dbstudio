@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/job"
 )
 
 func waitJobRecordDone(t *testing.T, h *testCompareHarness, jobID string) job.Record {

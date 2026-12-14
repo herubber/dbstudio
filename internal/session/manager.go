@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 const (
@@ -65,6 +65,7 @@ type SessionSummary struct {
 	Mode          SessionMode    `json:"mode"`
 	Dialect       core.DialectId `json:"dialect"`
 	Database      string         `json:"database"`
+	ServerVersion string         `json:"server_version,omitempty"`
 	Orphaned      bool           `json:"orphaned"`
 	OrphanUntilMs int64          `json:"orphan_until_ms,omitempty"`
 	Tx            TxSnapshot     `json:"tx"`
@@ -108,21 +109,7 @@ func (e *sessionEntry) isDisposable() bool {
 func (e *sessionEntry) summary() SessionSummary {
 	e.metaMu.Lock()
 	defer e.metaMu.Unlock()
-	var orphanMs int64
-	if e.orphanUntil != nil {
-		orphanMs = e.orphanUntil.UnixMilli()
-	}
-	return SessionSummary{
-		SessionID:     e.id,
-		ConnID:        e.connID,
-		Mode:          e.mode,
-		Dialect:       e.dialect,
-		Database:      e.currentDatabase,
-		Orphaned:      e.orphanUntil != nil,
-		OrphanUntilMs: orphanMs,
-		Tx:            e.tx.clone(),
-		CreatedAtMs:   e.createdAt.UnixMilli(),
-	}
+	return e.summaryLocked()
 }
 
 // Manager 应用侧数据库会话管理器（全局短锁 + 每会话独立锁 + 锁外建连 + 断连宽限期收养）
@@ -612,11 +599,23 @@ func (e *sessionEntry) summaryLocked() SessionSummary {
 		Mode:          e.mode,
 		Dialect:       e.dialect,
 		Database:      e.currentDatabase,
+		ServerVersion: e.serverVersion,
 		Orphaned:      e.orphanUntil != nil,
 		OrphanUntilMs: orphanMs,
 		Tx:            e.tx.clone(),
 		CreatedAtMs:   e.createdAt.UnixMilli(),
 	}
+}
+
+// GetSummary O(1) 获取指定会话的元信息快照（零 IO，不持物理连接锁）
+func (m *Manager) GetSummary(sessionID string) (SessionSummary, bool) {
+	m.mu.Lock()
+	ent, ok := m.sessions[sessionID]
+	m.mu.Unlock()
+	if !ok {
+		return SessionSummary{}, false
+	}
+	return ent.summary(), true
 }
 
 // CancelActiveQuery 无锁触发会话当前查询的驱动级真取消

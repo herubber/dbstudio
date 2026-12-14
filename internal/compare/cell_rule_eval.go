@@ -6,8 +6,8 @@ import (
 	"math"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/pipeline"
 )
 
 // CellRuleTestRequest 单元格级规则实时试算请求（纯内存执行，零数据库 IO，100% 复用正式比对与列变换引擎）

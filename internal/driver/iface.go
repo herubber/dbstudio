@@ -3,7 +3,7 @@ package driver
 import (
 	"context"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // ColumnMeta 查询结果列元信息

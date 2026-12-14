@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 type sqliteProvider struct{}

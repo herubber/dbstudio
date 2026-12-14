@@ -15,7 +15,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // ODBC 3.x 标准 ABI 常量（零 CGO，纯 Go purego 动态弱加载 libodbc）

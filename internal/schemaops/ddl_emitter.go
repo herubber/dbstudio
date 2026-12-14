@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
 )
 
 // DDLPlan DDL 生成与风险评估结果（预览与执行共享同一权威数据源）

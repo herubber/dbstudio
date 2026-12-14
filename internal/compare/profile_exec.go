@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
 )
 
 // SyncProfileConfig 描述持久化在 SyncProfileRecord.ConfigJSON 中的结构化迁移方案配置

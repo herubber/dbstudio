@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 func TestBuildExportSQLAndValidation(t *testing.T) {

@@ -700,7 +700,7 @@ EOF
 
 # ---- Step 3: 逐平台静态交叉编译并打包 ----
 mkdir -p "${RELEASE_ROOT}"
-LDFLAGS="-s -w -X dbstudio/internal/core.Version=${VERSION} -X dbstudio/internal/core.Commit=${GIT_COMMIT} -X dbstudio/internal/core.BuildTime=${BUILD_TIME}"
+LDFLAGS="-s -w -X github.com/herubber/dbstudio/internal/core.Version=${VERSION} -X github.com/herubber/dbstudio/internal/core.Commit=${GIT_COMMIT} -X github.com/herubber/dbstudio/internal/core.BuildTime=${BUILD_TIME}"
 
 BUILT_ARCHIVES=()
 STAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dbstudio-pkg.XXXXXX")"

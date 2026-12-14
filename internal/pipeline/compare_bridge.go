@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // FileStreamOptions 供外部引擎（如三源统一数据比对）复用流式文件读取的过滤参数

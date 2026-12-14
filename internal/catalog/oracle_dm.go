@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // oracleDMProvider 统一服务 Oracle / OceanBase-Oracle / 达梦 DM8（三者共用 Oracle 数据字典视图族，差异处精确分支）

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 func TestSQLiteCatalogIntrospection(t *testing.T) {

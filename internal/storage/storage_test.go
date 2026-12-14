@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 func TestStoreEncryptionCRUDCloneAndImport(t *testing.T) {

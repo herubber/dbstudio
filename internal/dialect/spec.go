@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // QuoteStyle 标识符引号字符风格

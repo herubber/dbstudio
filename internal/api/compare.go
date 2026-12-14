@@ -10,9 +10,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/compare"
-	"dbstudio/internal/core"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 type CompareCapabilitiesResponse struct {

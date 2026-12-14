@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/catalog"
 )
 
 // DictionaryResult 数据字典导出产出

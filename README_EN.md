@@ -28,8 +28,9 @@ DBStudio combines a **zero-CGO Go backend** (streaming WebSocket execution engin
   - Automatic noisy-diff diagnosis (cross-DB timezone shifts, mixed zero-offset rows, sentinel null dates, `\`/`/` path separators, trailing spaces) with cell-level 3-way resolution & live rule sandbox.
   - **High-Throughput Batch Sync & Chunked `.dbpatch` Archives**: Automatic Multi-Row `INSERT` & batch `DELETE IN` with SAVEPOINT fallback on conflict, FK topological ordering + self-referencing & cyclic-FK multi-round convergence. Streams committed changes into zstd-compressed `.dbpatch` chunks (85–95% smaller than raw SQL) supporting **exact LIFO rollback**, **per-table partial rollback**, **cross-environment forward replay**, and **on-demand streaming SQL export**.
   - Resumable `.dbdiff.json.gz` review snapshots with automatic endpoint restoration and mismatch guardrails.
-- **Complete Daily SQL & DBA Suite**:
-  - Multi-tab isolated sessions, dialect-aware CodeMirror 6 autocomplete, driver-level query cancellation, explicit transaction toolbar, million-row virtual grid with inline editing.
+- **Complete Daily SQL, Intelligent Editor & DBA Suite**:
+  - **47-Dialect Offline Knowledge Packs + Live Introspection Editor** (CodeMirror 6): Embedded 6 base + 14 differential dialect packs (2,200+ structured functions with docs/examples/pitfalls and server-version compatibility gating, plus hot-overlay `<dataDir>/knowledge/*.json`) combined with runtime live introspection (exact server keywords, installed extensions, stored procedure parameter signatures, FK graph). Features bidirectional scope & CTE completion, FK-aware smart `JOIN ... ON`, nested function Signature Help, rich Hover cards, lightweight linting (dangerous DML without `WHERE`, version-incompatible functions), one-click `SELECT *` expansion (`Alt+E`), and a searchable dialect reference drawer (`Alt+K`).
+  - Multi-tab isolated sessions, driver-level query cancellation, explicit transaction toolbar, million-row virtual grid with inline editing.
   - Visual table designer, offline React Flow ER diagram, data dictionary export, 7-in-1 streaming data pipeline (`.dbbak` backup/restore, import/export, copy, transfer), visual EXPLAIN diagnostics, active session/lock monitor, cron scheduler (`dbstudio task-trigger`), and privacy-masked read-only AI assistant.
 
 ---

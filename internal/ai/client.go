@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // LLMMessage 统一跨供应商对话消息模型

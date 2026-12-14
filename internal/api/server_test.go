@@ -13,9 +13,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"dbstudio/internal/driver"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 func TestOpenAPIExportAndSystemEndpoints(t *testing.T) {

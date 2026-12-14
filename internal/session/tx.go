@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // TxState 事务状态枚举

@@ -5,24 +5,26 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	"dbstudio/internal/ai"
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/compare"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dba"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/query"
-	"dbstudio/internal/schemaops"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
-	"dbstudio/internal/webembed"
+	"github.com/herubber/dbstudio/internal/ai"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dba"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/schemaops"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/webembed"
 )
 
 // ServerConfig 服务端运行配置与依赖注入
@@ -105,6 +107,7 @@ func NewServer(cfg ServerConfig) *Server {
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
+		_ = dialect.LoadExternalKnowledgeDir(filepath.Join(dataDir, "knowledge"))
 	}
 	if jobMgr == nil && cfg.Sessions != nil {
 		jobMgr = job.NewManager(dataDir)
@@ -176,6 +179,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	s.registerSystemRoutes()
+	s.registerDialectRoutes()
 	s.registerConnectionRoutes()
 	s.registerSessionRoutes()
 	s.registerCatalogRoutes()

@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"dbstudio/internal/driver"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // Service 面向会话层的统一系统目录服务，统一经 SessionManager.WithConn 借出连接直查，绝不另建连接池
@@ -109,6 +109,26 @@ func (s *Service) GetObjectSource(ctx context.Context, sessionID string, kind Ob
 		}
 		out, err = p.GetObjectSource(ctx, conn, kind, schema, name)
 		return err
+	})
+	return out, err
+}
+
+// IntrospectLiveCatalog 借出会话连接对当前实例执行轻量级活体自省（精准关键字与已装扩展函数）
+func (s *Service) IntrospectLiveCatalog(ctx context.Context, sessionID string) (LiveCatalogSnapshot, error) {
+	out := LiveCatalogSnapshot{Functions: []LiveFunctionInfo{}, Keywords: []string{}}
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
+		out = IntrospectLiveCatalog(ctx, conn, meta.Dialect)
+		return nil
+	})
+	return out, err
+}
+
+// ListForeignKeyEdges 借出会话连接批量采集当前 schema 下表间外键关系边
+func (s *Service) ListForeignKeyEdges(ctx context.Context, sessionID, schema string) ([]ForeignKeyEdge, error) {
+	out := []ForeignKeyEdge{}
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
+		out = ListForeignKeyEdges(ctx, conn, meta.Dialect, schema)
+		return nil
 	})
 	return out, err
 }

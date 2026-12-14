@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/compare"
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/session"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // TestScheduledTask_SyncProfile_DryRunAndApply 验证定期任务绑定 Sync Profile 的 Dry-Run 与真实增量同步执行闭环

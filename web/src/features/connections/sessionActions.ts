@@ -48,6 +48,7 @@ export async function ensureTabSession(tabId: string): Promise<string | null> {
     store.updateTab(tabId, {
       sessionId: data.session_id,
       database: data.database || tab.database,
+      serverVersion: data.server_version || undefined,
       capabilities: data.capabilities,
       tx: data.tx,
       sessionStatus: 'open',

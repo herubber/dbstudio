@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // SyncProfileRecord 可复用生产增量迁移与割接方案预设（存储源/目标配置、逐表策略、宽松比对、列变换、后置 SQL 与高水位线）

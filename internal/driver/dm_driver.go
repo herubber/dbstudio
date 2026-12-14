@@ -13,7 +13,7 @@ import (
 
 	dm "gitee.com/chunanyong/dm"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // dmConn 达梦 DM8 纯 Go 原生驱动封装（基于 gitee.com/chunanyong/dm，零 CGO、三架构静态可编）

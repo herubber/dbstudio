@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // Store 本地加密配置与元数据仓库（纯 Go SQLite + AES-256-GCM）

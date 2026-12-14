@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
 )
 
 // ColumnTransformRule 通用列级值变换规则（同时复用于比对同步、离线文件导入、批量导入与在线传输）

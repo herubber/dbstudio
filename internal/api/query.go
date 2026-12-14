@@ -6,8 +6,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/query"
 )
 
 type SplitSQLRequest struct {
@@ -38,6 +38,40 @@ type CompleteRequest struct {
 
 type CompleteResponse struct {
 	Body query.CompletionResponse
+}
+
+type EditorContextRequest struct {
+	SessionID string `path:"session_id" doc:"会话 ID"`
+	Schema    string `query:"schema" doc:"可选当前 schema"`
+	Refresh   bool   `query:"refresh" doc:"是否跳过缓存强制重新自省"`
+}
+
+type EditorContextResponse struct {
+	Body query.EditorContextSnapshot
+}
+
+type HoverHTTPRequest struct {
+	Body query.HoverRequest
+}
+
+type HoverHTTPResponse struct {
+	Body query.HoverResponse
+}
+
+type DiagnoseHTTPRequest struct {
+	Body query.DiagnoseRequest
+}
+
+type DiagnoseHTTPResponse struct {
+	Body query.DiagnoseResponse
+}
+
+type ExpandStarHTTPRequest struct {
+	Body query.ExpandStarRequest
+}
+
+type ExpandStarHTTPResponse struct {
+	Body query.ExpandStarResponse
 }
 
 type QueryPageRequest struct {
@@ -140,6 +174,74 @@ func (s *Server) registerQueryRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &CompleteResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "getEditorContext",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/editor-context",
+		Summary:     "获取或刷新当前会话的编辑器活体自省上下文快照（扩展函数/精确关键字/存储过程签名/外键边）",
+		Tags:        []string{"Query"},
+	}, func(ctx context.Context, req *EditorContextRequest) (*EditorContextResponse, error) {
+		if s.completer == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "补全引擎未初始化", nil))
+		}
+		res, err := s.completer.GetEditorContext(ctx, req.SessionID, req.Schema, req.Refresh)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &EditorContextResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "hoverSQL",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/query/hover",
+		Summary:     "解析光标处表/列/外键/存储过程/CTE/内置函数的富文本悬停文档",
+		Tags:        []string{"Query"},
+	}, func(ctx context.Context, req *HoverHTTPRequest) (*HoverHTTPResponse, error) {
+		if s.completer == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "补全引擎未初始化", nil))
+		}
+		res, err := s.completer.Hover(ctx, req.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &HoverHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "diagnoseSQL",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/query/diagnose",
+		Summary:     "轻量跨方言静态诊断（未闭合括号引号/低版本函数预警/高危无 WHERE DML/未知表/SELECT * 提示）",
+		Tags:        []string{"Query"},
+	}, func(ctx context.Context, req *DiagnoseHTTPRequest) (*DiagnoseHTTPResponse, error) {
+		if s.completer == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "补全引擎未初始化", nil))
+		}
+		res, err := s.completer.Diagnose(ctx, req.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &DiagnoseHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "expandStarSQL",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/query/expand-star",
+		Summary:     "一键展开 SELECT * 或 alias.* 为带目标方言引号的完整列清单",
+		Tags:        []string{"Query"},
+	}, func(ctx context.Context, req *ExpandStarHTTPRequest) (*ExpandStarHTTPResponse, error) {
+		if s.completer == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "补全引擎未初始化", nil))
+		}
+		res, err := s.completer.ExpandStar(ctx, req.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &ExpandStarHTTPResponse{Body: res}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

@@ -13,8 +13,10 @@
   - 原生支持子路径反向代理部署（`--base-path` / `X-Forwarded-Prefix` 动态基路径注入）。
 - **47 种数据库方言与驱动生态**
   - 原生纯 Go 驱动覆盖：MySQL / MariaDB / TiDB / OceanBase / Doris / StarRocks、PostgreSQL / KingbaseES（人大金仓）/ openGauss / GaussDB、SQL Server、Oracle、达梦 DM8、SQLite、ClickHouse，以及基于 `purego` 的零 CGO 通用 ODBC 桥。
-- **现代 SQL 查询工作台与可视化建模**
-  - 多页签独立会话隔离、CodeMirror 6 方言感知智能补全、流式/分页双执行模式、驱动级真取消、显式事务工具栏、刷新宽限期未提交事务收养。
+- **现代 SQL 查询工作台、深度智能编写与可视化建模**
+  - **47 方言全量离线知识包 + 运行时活体自省引擎**：以「6 基座 + 14 差分包」覆盖 47 种数据库（2,255 个清洗去噪函数与语法模板，支持 `<dataDir>/knowledge/*.json` 免编译热扩展）；结合运行时活体自省（当前精确版本关键字、扩展函数、存储过程/UDF 完整参数签名与外键边）与版本门控引擎（低版本/弃用函数沉底置灰标注并预警）。
+  - **CodeMirror 6 全栈智能编写体验**：动态 47 方言精准高亮、离线/在线双轨补全（双向作用域、CTE 虚拟列、外键感知智能 `JOIN ... ON`、`CALL/EXEC` 存储过程参数占位 Tab 跳转、富文本函数卡片）、0ms 嵌套函数参数签名浮窗（Signature Help）、上下文富文本 Hover、防抖轻量诊断（括号/高危无 WHERE DML/版本兼容预警）、`SELECT *` 一键展开（`Alt+E` + Quick Fix）以及方言函数/语法模板速查抽屉（`Alt+K`）。
+  - 多页签独立会话隔离、流式/分页双执行模式、驱动级真取消、显式事务工具栏、刷新宽限期未提交事务收养。
   - 百万行虚拟滚动网格、表单/JSON 三视图、结果网格在线直编（含多表主键安全规划与回滚预览）。
   - 可视化设计表、离线 React Flow ER 关系图、数据字典导出（Markdown / HTML）、SQL 执行历史与收藏夹。
 - **双向比对工作室 & 生产异构增量割接**

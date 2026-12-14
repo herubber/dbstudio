@@ -10,7 +10,7 @@ WEB_INSTALL = $(if $(filter bun,$(WEB_PM)),bun install --cwd web,pnpm --dir web 
 VERSION ?= 0.1.0-dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-LDFLAGS := -s -w -X dbstudio/internal/core.Version=$(VERSION) -X dbstudio/internal/core.Commit=$(COMMIT) -X dbstudio/internal/core.BuildTime=$(BUILD_TIME)
+LDFLAGS := -s -w -X github.com/herubber/dbstudio/internal/core.Version=$(VERSION) -X github.com/herubber/dbstudio/internal/core.Commit=$(COMMIT) -X github.com/herubber/dbstudio/internal/core.BuildTime=$(BUILD_TIME)
 
 help:
 	@echo "DBStudio 构建与开发命令（前端工具: $(WEB_PM)）："

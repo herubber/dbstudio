@@ -3,8 +3,8 @@ package catalog
 import (
 	"context"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // TableKind 表级对象类型
@@ -128,11 +128,46 @@ type TableSchema struct {
 	Triggers    []TriggerDef    `json:"triggers" nullable:"false"`
 }
 
-// RoutineInfo 函数/存储过程/触发器目录条目
+// RoutineParam 存储过程或自定义函数的单个参数定义
+type RoutineParam struct {
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	Mode string `json:"mode,omitempty"` // IN | OUT | INOUT
+}
+
+// RoutineInfo 函数/存储过程/触发器目录条目（含可选参数签名与注释，兼容对象树与智能补全）
 type RoutineInfo struct {
-	Schema string      `json:"schema,omitempty"`
-	Name   string      `json:"name"`
-	Kind   RoutineKind `json:"kind" enum:"function,procedure,trigger"`
+	Schema     string         `json:"schema,omitempty"`
+	Name       string         `json:"name"`
+	Kind       RoutineKind    `json:"kind" enum:"function,procedure,trigger"`
+	Params     []RoutineParam `json:"params,omitempty"`
+	Signature  string         `json:"signature,omitempty"`
+	ReturnType string         `json:"return_type,omitempty"`
+	Comment    string         `json:"comment,omitempty"`
+}
+
+// LiveFunctionInfo 运行时活体自省采集的当前实例内置/扩展函数或系统过程
+type LiveFunctionInfo struct {
+	Name        string `json:"name"`
+	Schema      string `json:"schema,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+	ReturnType  string `json:"return_type,omitempty"`
+	Description string `json:"description,omitempty"`
+	Category    string `json:"category,omitempty"`
+}
+
+// ForeignKeyEdge 表间外键关系边（供智能 JOIN 与 ON 等值条件推荐及 Hover 提示使用）
+type ForeignKeyEdge struct {
+	FromTable string `json:"from_table"`
+	FromCol   string `json:"from_col"`
+	ToTable   string `json:"to_table"`
+	ToCol     string `json:"to_col"`
+}
+
+// LiveCatalogSnapshot 会话级运行时活体自省输出（精准关键字 + 扩展函数）
+type LiveCatalogSnapshot struct {
+	Functions []LiveFunctionInfo `json:"functions" nullable:"false"`
+	Keywords  []string           `json:"keywords" nullable:"false"`
 }
 
 // Provider 各方言家族统一实现的系统目录自省接口

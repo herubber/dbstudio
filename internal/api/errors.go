@@ -6,7 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // mapHumaError 将内部 core.DbError 精确映射为 RFC 9457 HTTP 错误响应（保留全部数据库诊断细节）

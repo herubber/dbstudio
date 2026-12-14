@@ -2,12 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   Database,
   GitFork,
+  ListTree,
   Loader2,
   Play,
   PlugZap,
+  RefreshCw,
+  ShieldAlert,
   Sparkles,
   Square,
   StepForward,
@@ -24,7 +28,16 @@ import { ensureTabSession } from '@/features/connections/sessionActions';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
 import { ExplainPanel } from '@/features/dba/ExplainPanel';
 import { ParamPromptDialog } from './ParamPromptDialog';
-import { SqlEditor, type EditorSelectionSnapshot } from './SqlEditor';
+import { SqlEditor, type EditorSelectionSnapshot, type SqlEditorHandle } from './SqlEditor';
+import { DialectReferenceDrawer } from './DialectReferenceDrawer';
+import {
+  fetchDialectKnowledge,
+  fetchEditorContext,
+  getCachedDialectKnowledge,
+  getCachedEditorContext,
+  type EditorContextSnapshot,
+  type EvaluatedDialectPack,
+} from './dialectKnowledge';
 import { formatSQLText } from './sqlFormatter';
 import { useEditorSelectionStore } from './editorSelectionStore';
 import { AdoptedTxBanner, TxToolbar } from './TxToolbar';
@@ -71,6 +84,63 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   const [rebinding, setRebinding] = useState(false);
   const [explainBusy, setExplainBusy] = useState(false);
   const [explainAnalyze, setExplainAnalyze] = useState(false);
+
+  // 编辑器智能编写增强状态：方言知识包、会话活体自省上下文、速查抽屉与诊断开关
+  const editorRef = useRef<SqlEditorHandle | null>(null);
+  const [knowledgePack, setKnowledgePack] = useState<EvaluatedDialectPack | null>(() =>
+    getCachedDialectKnowledge(tab.driver, tab.serverVersion || ''),
+  );
+  const [editorCtx, setEditorCtx] = useState<EditorContextSnapshot | null>(() =>
+    getCachedEditorContext(tab.sessionId, tab.schema),
+  );
+  const [refDrawerOpen, setRefDrawerOpen] = useState(false);
+  const [lintEnabled, setLintEnabled] = useState(true);
+  const [diagSummary, setDiagSummary] = useState({ errors: 0, warnings: 0, infos: 0 });
+  const [refreshingCtx, setRefreshingCtx] = useState(false);
+
+  // 1) 加载并缓存当前方言的离线全量知识包（结合精确 serverVersion 做版本门控评估）
+  useEffect(() => {
+    let cancelled = false;
+    const ver = editorCtx?.server_version || tab.serverVersion || '';
+    void fetchDialectKnowledge(tab.driver, ver).then((pack) => {
+      if (!cancelled && pack) {
+        setKnowledgePack(pack);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab.driver, tab.serverVersion, editorCtx?.server_version]);
+
+  // 2) 会话就绪或切库后异步拉取一次活体自省快照（扩展函数/精确关键字/存储过程签名/外键边）
+  useEffect(() => {
+    if (tab.sessionStatus !== 'open' || !tab.sessionId) return;
+    let cancelled = false;
+    void fetchEditorContext(tab.sessionId, tab.schema, false).then((ctx) => {
+      if (!cancelled && ctx) {
+        setEditorCtx(ctx);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab.sessionId, tab.sessionStatus, tab.database, tab.schema]);
+
+  const handleRefreshEditorContext = async () => {
+    if (tab.sessionStatus !== 'open' || !tab.sessionId || refreshingCtx) return;
+    setRefreshingCtx(true);
+    try {
+      const ctx = await fetchEditorContext(tab.sessionId, tab.schema, true);
+      if (ctx) {
+        setEditorCtx(ctx);
+        toast.success(
+          `元数据已刷新（${ctx.tables_count} 张表 · ${ctx.live_functions.length} 活体函数 · ${ctx.foreign_keys.length} 条外键）`,
+        );
+      }
+    } finally {
+      setRefreshingCtx(false);
+    }
+  };
 
   // 查询当前会话可用数据库列表，供顶部库切换下拉使用
   const dbListQuery = useQuery({
@@ -302,6 +372,61 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                 <Sparkles className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
                 格式化
               </button>
+              <button
+                type="button"
+                disabled={tab.sessionStatus !== 'open'}
+                onClick={() => void editorRef.current?.expandStarAtCursor()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
+                title="一键将光标所在语句的 SELECT * 或 alias.* 展开为带方言引号的完整列清单 (Alt+E)"
+              >
+                <ListTree className="w-3.5 h-3.5 text-sky-400" />
+                展开 *
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefDrawerOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs border cursor-pointer ${
+                  refDrawerOpen
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                }`}
+                title="打开/关闭当前方言函数、存储过程与语法模板速查抽屉 (Alt+K)"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-purple-400" />
+                语法速查
+              </button>
+              <button
+                type="button"
+                onClick={() => setLintEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs border cursor-pointer ${
+                  lintEnabled
+                    ? 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                    : 'border-[var(--border-subtle)] opacity-55 hover:opacity-80'
+                }`}
+                title="开启/关闭实时静态诊断（括号/高危无 WHERE DML/低版本函数兼容预警）"
+              >
+                <ShieldAlert
+                  className={`w-3.5 h-3.5 ${
+                    diagSummary.errors > 0
+                      ? 'text-[var(--accent-danger)]'
+                      : diagSummary.warnings > 0
+                        ? 'text-[var(--accent-warning)]'
+                        : 'text-[var(--text-muted)]'
+                  }`}
+                />
+                <span>诊断</span>
+                {lintEnabled && diagSummary.errors + diagSummary.warnings > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 text-[10px] font-semibold ${
+                      diagSummary.errors > 0
+                        ? 'bg-red-500/20 text-red-400'
+                        : 'bg-amber-500/20 text-amber-400'
+                    }`}
+                  >
+                    {diagSummary.errors + diagSummary.warnings}
+                  </span>
+                )}
+              </button>
               <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
                 <button
                   type="button"
@@ -452,26 +577,83 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       {/* 刷新宽限期收养未提交事务提醒横幅 */}
       <AdoptedTxBanner tab={tab} />
 
-      {/* 上下可拖拽分屏：上编辑器 / 下结果三页签 */}
+      {/* 上下可拖拽分屏：上编辑器(+速查抽屉) / 下结果三页签 */}
       <div ref={containerRef} className="flex-1 min-h-0 flex flex-col">
-        {/* 上半区：CodeMirror 6 编辑器 */}
-        <div style={{ height: `${splitRatio * 100}%` }} className="min-h-[90px] overflow-hidden">
-          <SqlEditor
-            value={tab.sql}
-            driver={tab.driver}
-            theme={theme}
-            sessionId={tab.sessionId}
-            sessionOpen={tab.sessionStatus === 'open'}
-            schema={tab.schema}
-            onChange={(nextSql) => updateTab(tab.id, { sql: nextSql })}
-            onSelectionChange={(snap) => {
-              selectionRef.current = snap;
-              useEditorSelectionStore.getState().setSelection(snap);
-            }}
-            onRunAll={() => void triggerRun('all')}
-            onRunCurrent={() => void triggerRun('current')}
-            onFormat={handleFormatSQL}
-          />
+        {/* 上半区：CodeMirror 6 编辑器 + 可折叠方言语法速查抽屉 + 底部微状态栏 */}
+        <div style={{ height: `${splitRatio * 100}%` }} className="min-h-[110px] flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            <div className="flex-1 min-w-0 h-full overflow-hidden">
+              <SqlEditor
+                ref={editorRef}
+                value={tab.sql}
+                driver={tab.driver}
+                theme={theme}
+                sessionId={tab.sessionId}
+                sessionOpen={tab.sessionStatus === 'open'}
+                schema={tab.schema}
+                knowledgePack={knowledgePack}
+                editorContext={editorCtx}
+                lintEnabled={lintEnabled}
+                onDiagnosticsChange={setDiagSummary}
+                onChange={(nextSql) => updateTab(tab.id, { sql: nextSql })}
+                onSelectionChange={(snap) => {
+                  selectionRef.current = snap;
+                  useEditorSelectionStore.getState().setSelection(snap);
+                }}
+                onRunAll={() => void triggerRun('all')}
+                onRunCurrent={() => void triggerRun('current')}
+                onFormat={handleFormatSQL}
+                onToggleReference={() => setRefDrawerOpen((v) => !v)}
+              />
+            </div>
+            <DialectReferenceDrawer
+              open={refDrawerOpen}
+              onClose={() => setRefDrawerOpen(false)}
+              pack={knowledgePack}
+              editorCtx={editorCtx}
+              onInsertSnippet={(tpl, isSnip) => editorRef.current?.insertTemplate(tpl, isSnip)}
+            />
+          </div>
+
+          {/* 编辑器微状态条：展示精确服务器版本、活体自省统计、一键刷新元数据 */}
+          <div className="flex items-center justify-between gap-2 px-2.5 py-0.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[10.5px] text-[var(--text-muted)] shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="font-medium text-[var(--text-secondary)] truncate">
+                {knowledgePack?.dialect_name || tab.driver}
+                {(editorCtx?.server_version_short || knowledgePack?.server_version_short)
+                  ? ` ${editorCtx?.server_version_short || knowledgePack?.server_version_short}`
+                  : ''}
+              </span>
+              {knowledgePack && (
+                <span>
+                  离线库 {knowledgePack.functions.length} 函数 / {knowledgePack.snippets.length} 模板
+                </span>
+              )}
+              {editorCtx && (
+                <span className="truncate" title={editorCtx.server_version || undefined}>
+                  {editorCtx.introspected
+                    ? `活体自省 ${editorCtx.live_functions.length} 扩展`
+                    : '标准目录'}
+                  {editorCtx.foreign_keys.length > 0 ? ` · ${editorCtx.foreign_keys.length} 外键` : ''}
+                  {editorCtx.routines.length > 0 ? ` · ${editorCtx.routines.length} 过程/函数` : ''}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {tab.sessionStatus === 'open' && (
+                <button
+                  type="button"
+                  disabled={refreshingCtx}
+                  onClick={() => void handleRefreshEditorContext()}
+                  className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                  title="强制刷新当前会话的表、列、存储过程、外键与活体自省缓存"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingCtx ? 'animate-spin' : ''}`} />
+                  刷新元数据
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* 拖拽分隔条 */}

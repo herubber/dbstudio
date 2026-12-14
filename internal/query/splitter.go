@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
 )
 
 // StatementSpan 分割出的单条独立 SQL 语句及其在原文中的精确位置

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 // FormatValuePlainText 将 9 态 core.Value 转为 CSV / Excel / 文本展示串（零浮点科学计数精度破坏）

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // Registry 驱动注册与统一建连入口，支持按方言或方言族路由，方便 Phase 9 零侵入注册 Oracle/达梦/ClickHouse/ODBC

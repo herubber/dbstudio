@@ -670,6 +670,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dialects/{dialect}/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取指定方言的全量离线知识包（关键字/数据类型/函数文档/示例/避坑/模板/版本兼容评估） */
+        get: operations["getDialectKnowledge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -961,6 +978,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/query/diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 轻量跨方言静态诊断（未闭合括号引号/低版本函数预警/高危无 WHERE DML/未知表/SELECT * 提示） */
+        post: operations["diagnoseSQL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/query/edit/apply": {
         parameters: {
             query?: never;
@@ -1006,6 +1040,40 @@ export interface paths {
         put?: never;
         /** 生成结果网格变更对应的目标方言 DML 预览 SQL */
         post: operations["editPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query/expand-star": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 一键展开 SELECT * 或 alias.* 为带目标方言引号的完整列清单 */
+        post: operations["expandStarSQL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query/hover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 解析光标处表/列/外键/存储过程/CTE/内置函数的富文本悬停文档 */
+        post: operations["hoverSQL"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1225,6 +1293,23 @@ export interface paths {
         };
         /** 列出当前连接下的全部数据库 */
         get: operations["listDatabases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/editor-context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取或刷新当前会话的编辑器活体自省上下文快照（扩展函数/精确关键字/存储过程签名/外键边） */
+        get: operations["getEditorContext"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2003,13 +2088,22 @@ export interface components {
             temporal_columns: string[];
         };
         CompletionItem: {
+            category?: string;
+            deprecated?: boolean;
             detail?: string;
             doc?: string;
+            example?: string;
             insert_text: string;
             kind: string;
             label: string;
+            params?: components["schemas"]["FuncParamDoc"][] | null;
+            pitfall?: string;
+            returns?: string;
+            signature?: string;
+            snippet?: boolean;
             /** Format: int64 */
             sort_score: number;
+            version_note?: string;
         };
         CompletionRequest: {
             /** Format: int64 */
@@ -2314,11 +2408,35 @@ export interface components {
         DeleteSnippetResponseBody: {
             deleted: boolean;
         };
+        DiagnoseRequest: {
+            schema?: string;
+            session_id: string;
+            sql: string;
+        };
+        DiagnoseResponse: {
+            diagnostics: components["schemas"]["DiagnosticItem"][];
+        };
+        DiagnosticItem: {
+            code: string;
+            /** Format: int64 */
+            from: number;
+            message: string;
+            /** @enum {string} */
+            severity: "error" | "warning" | "info" | "hint";
+            /** Format: int64 */
+            to: number;
+        };
         DialectQuoteMeta: {
             dialect: string;
             quote_style: string;
             quoted_case_sensitive: boolean;
             unquoted_fold: string;
+        };
+        DialectSnippet: {
+            doc?: string;
+            insert_text: string;
+            label: string;
+            prefix: string;
         };
         DialectsResponseBody: {
             /** @description 全部 47 个受支持数据库方言规格 */
@@ -2418,6 +2536,20 @@ export interface components {
         EditPreviewResult: {
             statements: string[];
         };
+        EditorContextSnapshot: {
+            database: string;
+            dialect: string;
+            foreign_keys: components["schemas"]["ForeignKeyEdge"][];
+            introspected: boolean;
+            live_functions: components["schemas"]["LiveFunctionInfo"][];
+            live_keywords: string[];
+            routines: components["schemas"]["RoutineInfo"][];
+            server_version?: string;
+            server_version_short?: string;
+            session_id: string;
+            /** Format: int64 */
+            tables_count: number;
+        };
         EndpointRef: {
             conn_id?: string;
             database?: string;
@@ -2479,6 +2611,53 @@ export interface components {
              */
             type: string;
         };
+        EvaluatedDialectPack: {
+            concat_op: string;
+            data_types: string[];
+            dialect: string;
+            dialect_name: string;
+            etag: string;
+            functions: components["schemas"]["EvaluatedFunctionDoc"][];
+            keywords: string[];
+            pack_key: string;
+            quote_style: string;
+            reserved_keywords: string[];
+            server_version?: string;
+            server_version_short?: string;
+            snippets: components["schemas"]["DialectSnippet"][];
+        };
+        EvaluatedFunctionDoc: {
+            category: string;
+            compat: components["schemas"]["VersionCompat"];
+            deprecated?: string;
+            example?: string;
+            is_deprecated_or_unsupported: boolean;
+            name: string;
+            overloads: components["schemas"]["FuncOverload"][];
+            pitfall?: string;
+            since?: string;
+            summary: string;
+            version_note?: string;
+        };
+        ExpandStarRequest: {
+            /** Format: int64 */
+            cursor_pos: number;
+            quote_mode?: string;
+            schema?: string;
+            session_id: string;
+            sql: string;
+        };
+        ExpandStarResponse: {
+            /** Format: int64 */
+            column_count: number;
+            expanded: boolean;
+            message?: string;
+            /** Format: int64 */
+            replace_from: number;
+            /** Format: int64 */
+            replace_to: number;
+            replacement: string;
+        };
         ExplainReport: {
             analyze: boolean;
             diagnostics: components["schemas"]["PlanDiagnostic"][];
@@ -2522,6 +2701,23 @@ export interface components {
             ref_schema?: string;
             ref_table: string;
         };
+        ForeignKeyEdge: {
+            from_col: string;
+            from_table: string;
+            to_col: string;
+            to_table: string;
+        };
+        FuncOverload: {
+            insert_text: string;
+            params: components["schemas"]["FuncParamDoc"][];
+            returns?: string;
+            signature: string;
+        };
+        FuncParamDoc: {
+            desc?: string;
+            name: string;
+            optional?: boolean;
+        };
         HealthResponseBody: {
             /**
              * @description 服务健康状态
@@ -2533,6 +2729,29 @@ export interface components {
              * @description 服务端 UTC 毫秒时间戳
              */
             timestamp: number;
+        };
+        HoverRequest: {
+            /** Format: int64 */
+            cursor_pos: number;
+            schema?: string;
+            session_id: string;
+            sql: string;
+        };
+        HoverResponse: {
+            badges?: string[] | null;
+            deprecated?: boolean;
+            details?: string[] | null;
+            example?: string;
+            found: boolean;
+            kind?: string;
+            params?: components["schemas"]["FuncParamDoc"][] | null;
+            pitfall?: string;
+            returns?: string;
+            signature?: string;
+            subtitle?: string;
+            summary?: string;
+            title?: string;
+            version_note?: string;
         };
         ImportConnectionsRequestBody: {
             /** @description 待导入的脱敏连接列表 */
@@ -2652,6 +2871,14 @@ export interface components {
         };
         ListSnippetsResponseBody: {
             items: components["schemas"]["SQLSnippet"][];
+        };
+        LiveFunctionInfo: {
+            category?: string;
+            description?: string;
+            name: string;
+            return_type?: string;
+            schema?: string;
+            signature?: string;
         };
         LocalUploadFile: {
             filename: string;
@@ -2928,10 +3155,19 @@ export interface components {
             upload_id: string;
         };
         RoutineInfo: {
+            comment?: string;
             /** @enum {string} */
             kind: "function" | "procedure" | "trigger";
             name: string;
+            params?: components["schemas"]["RoutineParam"][] | null;
+            return_type?: string;
             schema?: string;
+            signature?: string;
+        };
+        RoutineParam: {
+            mode?: string;
+            name: string;
+            type?: string;
         };
         RoutinesResponseBody: {
             routines: components["schemas"]["RoutineInfo"][];
@@ -3134,6 +3370,7 @@ export interface components {
             /** Format: int64 */
             orphan_until_ms?: number;
             orphaned: boolean;
+            server_version?: string;
             session_id: string;
             tx: components["schemas"]["TxSnapshot"];
         };
@@ -3497,6 +3734,13 @@ export interface components {
             conn_id: string;
             database?: string;
             search?: string;
+        };
+        VersionCompat: {
+            current?: string;
+            since?: string;
+            since_deprecated?: string;
+            /** @enum {string} */
+            status: "supported" | "requires_newer" | "deprecated";
         };
     };
     responses: never;
@@ -4873,6 +5117,45 @@ export interface operations {
             };
         };
     };
+    getDialectKnowledge: {
+        parameters: {
+            query?: {
+                /** @description 可选：当前连接实例的原始版本号，用于评估函数兼容与版本置灰 */
+                version?: string;
+            };
+            header?: {
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description 数据库方言标识（47 种之一） */
+                dialect: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatedDialectPack"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getHealth: {
         parameters: {
             query?: never;
@@ -5481,6 +5764,39 @@ export interface operations {
             };
         };
     };
+    diagnoseSQL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnoseRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnoseResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     editApply: {
         parameters: {
             query?: never;
@@ -5567,6 +5883,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditPreviewResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    expandStarSQL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpandStarRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpandStarResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    hoverSQL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoverRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoverResponse"];
                 };
             };
             /** @description Error */
@@ -5990,6 +6372,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabasesResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getEditorContext: {
+        parameters: {
+            query?: {
+                /** @description 可选当前 schema */
+                schema?: string;
+                /** @description 是否跳过缓存强制重新自省 */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditorContextSnapshot"];
                 };
             };
             /** @description Error */

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // needsQuoting 按目标方言规则判定标识符在 Auto 模式下是否需要加引号
@@ -12,7 +12,7 @@ func needsQuoting(name string, spec Spec) bool {
 	if name == "" {
 		return true
 	}
-	if IsKeyword(name) {
+	if IsReservedKeyword(spec.ID, name) {
 		return true
 	}
 	for i, r := range name {

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
 )
 
 // TemporalColumnRule 针对单表/单列的精细时间比对覆盖规则（留空字段继承全局 CompareOptions）

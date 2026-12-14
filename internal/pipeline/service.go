@@ -15,13 +15,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"dbstudio/internal/catalog"
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/job"
-	"dbstudio/internal/schemaops"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/schemaops"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // ExportRequest 大表或自定义 SQL 流式导出请求（支持 csv / json / ndjson / sql / xlsx 及列裁剪与 WHERE 条件过滤）

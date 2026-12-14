@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/job"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/storage"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // TestTemporalTZModes_AssumeTZAndWallClock 验证跨库无时区 vs 有时区时间比对策略（utc_instant / assume_tz / wall_clock）

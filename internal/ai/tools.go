@@ -7,11 +7,11 @@ import (
 	"regexp"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dba"
-	"dbstudio/internal/driver"
-	"dbstudio/internal/pipeline"
-	"dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dba"
+	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/session"
 )
 
 // ToolTrace 记录一次 AI 自动调用只读工具的输入与输出摘要（前端可折叠审查，全过程透明可控）

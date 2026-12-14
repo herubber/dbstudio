@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // TestAll47DialectsHaveRegisteredDriver 确保全量 47 种数据库方言均有合法驱动路由（零遗漏）

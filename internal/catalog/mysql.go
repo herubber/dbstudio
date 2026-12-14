@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/dialect"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 type mysqlProvider struct{}
@@ -295,8 +295,33 @@ func (mysqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 		dbExpr = "'" + escSQL(schema) + "'"
 	}
 	out := make([]RoutineInfo, 0)
+	// 先容错拉取参数表，用于组装存储过程/自定义函数完整调用签名
+	paramMap := make(map[string][]RoutineParam)
+	if pRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT SPECIFIC_NAME, PARAMETER_MODE, PARAMETER_NAME, DTD_IDENTIFIER
+		FROM information_schema.PARAMETERS
+		WHERE BINARY SPECIFIC_SCHEMA = %s AND ORDINAL_POSITION > 0
+		ORDER BY SPECIFIC_NAME, ORDINAL_POSITION
+	`, dbExpr)); err == nil {
+		for _, r := range pRows {
+			spec := strings.ToLower(valStr(r, 0))
+			if spec == "" {
+				continue
+			}
+			pName := strings.TrimSpace(valStr(r, 2))
+			if pName == "" {
+				pName = fmt.Sprintf("arg%d", len(paramMap[spec])+1)
+			}
+			paramMap[spec] = append(paramMap[spec], RoutineParam{
+				Name: pName,
+				Mode: strings.TrimSpace(valStr(r, 1)),
+				Type: strings.TrimSpace(valStr(r, 3)),
+			})
+		}
+	}
+
 	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+		SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER, ROUTINE_COMMENT
 		FROM information_schema.ROUTINES
 		WHERE BINARY ROUTINE_SCHEMA = %s
 		ORDER BY ROUTINE_NAME
@@ -310,7 +335,16 @@ func (mysqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 			if strings.EqualFold(valStr(r, 2), "PROCEDURE") {
 				kind = KindProcedure
 			}
-			out = append(out, RoutineInfo{Schema: valStr(r, 0), Name: name, Kind: kind})
+			params := paramMap[strings.ToLower(name)]
+			out = append(out, RoutineInfo{
+				Schema:     valStr(r, 0),
+				Name:       name,
+				Kind:       kind,
+				Params:     params,
+				Signature:  formatRoutineSignature(name, params),
+				ReturnType: strings.TrimSpace(valStr(r, 3)),
+				Comment:    strings.TrimSpace(valStr(r, 4)),
+			})
 		}
 	}
 	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`

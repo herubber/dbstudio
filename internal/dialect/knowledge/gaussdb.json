@@ -1,0 +1,1 @@
+{"dialect":"gaussdb","extends":"opengauss","keywords":["BARRIER","NODE"],"reserved_keywords":[],"data_types":[],"snippets":[],"functions":[{"name":"GS_EXTEND_LIBRARY","category":"system","summary":"GaussDB 扩展库查询","overloads":[{"signature":"GS_EXTEND_LIBRARY()","insert_text":"GS_EXTEND_LIBRARY()","returns":"TEXT","params":[]}]}]}

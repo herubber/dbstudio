@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"dbstudio/internal/core"
-	"dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/driver"
 )
 
 type postgresProvider struct{}
@@ -406,7 +406,10 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 	var procSQL string
 	if verNum >= 110000 {
 		procSQL = fmt.Sprintf(`
-			SELECT n.nspname, p.proname, p.prokind::text
+			SELECT n.nspname, p.proname, p.prokind::text,
+			       pg_catalog.pg_get_function_arguments(p.oid),
+			       COALESCE(pg_catalog.pg_get_function_result(p.oid), ''),
+			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '')
 			FROM pg_catalog.pg_proc p
 			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 			WHERE n.nspname = %s AND p.prokind IN ('f', 'p')
@@ -414,7 +417,10 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 		`, schExpr)
 	} else {
 		procSQL = fmt.Sprintf(`
-			SELECT n.nspname, p.proname, 'f'
+			SELECT n.nspname, p.proname, 'f',
+			       pg_catalog.pg_get_function_arguments(p.oid),
+			       COALESCE(pg_catalog.pg_get_function_result(p.oid), ''),
+			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '')
 			FROM pg_catalog.pg_proc p
 			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 			WHERE n.nspname = %s AND NOT p.proisagg
@@ -433,12 +439,23 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 			if strings.TrimSpace(valStr(r, 2)) == "p" {
 				kind = KindProcedure
 			}
-			key := string(kind) + "|" + sch + "|" + name
+			argsRaw := strings.TrimSpace(valStr(r, 3))
+			key := string(kind) + "|" + sch + "|" + name + "|" + argsRaw
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			out = append(out, RoutineInfo{Schema: sch, Name: name, Kind: kind})
+			params := parsePGRoutineArgs(argsRaw)
+			sig := name + "(" + argsRaw + ")"
+			out = append(out, RoutineInfo{
+				Schema:     sch,
+				Name:       name,
+				Kind:       kind,
+				Params:     params,
+				Signature:  sig,
+				ReturnType: strings.TrimSpace(valStr(r, 4)),
+				Comment:    strings.TrimSpace(valStr(r, 5)),
+			})
 		}
 	}
 

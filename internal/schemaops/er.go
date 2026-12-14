@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/catalog"
 )
 
 // ERColumn 供 ER 图表卡片渲染的精简列节点
