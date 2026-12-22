@@ -133,14 +133,14 @@ func OpenSSHTunnel(ctx context.Context, cfg *core.SSHConfig) (*SSHTunnel, error)
 		port = 22
 	}
 
-	authMethod, err := buildSSHAuthMethod(cfg)
+	authMethods, err := buildSSHAuthMethods(cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	sshCfg := &ssh.ClientConfig{
 		User: user,
-		Auth: []ssh.AuthMethod{authMethod},
+		Auth: authMethods,
 		// 工具类内网环境跳板机通常无固定 known_hosts；后续可扩展指纹固定校验
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         15 * time.Second,
@@ -160,19 +160,32 @@ func OpenSSHTunnel(ctx context.Context, cfg *core.SSHConfig) (*SSHTunnel, error)
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return nil, core.NewError(core.CodeConnFailed, fmt.Sprintf("SSH 握手认证失败 (%s@%s)", user, addr), err)
+		dbErr := core.NewError(core.CodeConnFailed, fmt.Sprintf("SSH 握手认证失败 (%s@%s)", user, addr), err)
+		dbErr.Detail = err.Error()
+		return nil, dbErr
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 	return &SSHTunnel{client: ssh.NewClient(c, chans, reqs)}, nil
 }
 
-func buildSSHAuthMethod(cfg *core.SSHConfig) (ssh.AuthMethod, error) {
+func buildSSHAuthMethods(cfg *core.SSHConfig) ([]ssh.AuthMethod, error) {
 	switch cfg.Auth {
 	case core.SSHAuthPassword:
 		if cfg.Secret == "" {
 			return nil, core.NewError(core.CodeBadRequest, "SSH 密码认证缺少密码", nil)
 		}
-		return ssh.Password(cfg.Secret), nil
+		secret := cfg.Secret
+		// 同时支持 password 与 keyboard-interactive，兼容天翼云/欧拉/RHEL 等启用 PAM 交互认证的跳板机
+		return []ssh.AuthMethod{
+			ssh.Password(secret),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = secret
+				}
+				return answers, nil
+			}),
+		}, nil
 
 	case core.SSHAuthKey:
 		if strings.TrimSpace(cfg.Secret) == "" {
@@ -191,7 +204,7 @@ func buildSSHAuthMethod(cfg *core.SSHConfig) (ssh.AuthMethod, error) {
 		if err != nil {
 			return nil, core.NewError(core.CodeBadRequest, "解析 SSH 私钥失败（如私钥有口令请填写 passphrase）", err)
 		}
-		return ssh.PublicKeys(signer), nil
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 
 	default:
 		return nil, core.NewError(core.CodeBadRequest, "不支持的 SSH 认证方式: "+string(cfg.Auth), nil)

@@ -126,7 +126,10 @@ func openDM(ctx context.Context, profile core.ConnectionProfile) (Conn, error) {
 func (c *dmConn) Dialect() core.DialectId { return c.dialect }
 
 func (c *dmConn) Capabilities() core.Capabilities {
-	return core.DefaultCapabilities()
+	caps := core.DefaultCapabilities()
+	caps.RoutineDebugMode = "native"
+	caps.RoutineOutput = true
+	return caps
 }
 
 func (c *dmConn) Ping(ctx context.Context) error {
@@ -194,6 +197,37 @@ func (c *dmConn) Exec(ctx context.Context, sqlText string, args ...any) (ExecRes
 
 func (c *dmConn) ExecPlain(ctx context.Context, sqlText string) (ExecResult, error) {
 	return c.Exec(ctx, sqlText)
+}
+
+// EnableDBMSOutput 启用达梦 DM8 当前会话的 DBMS_OUTPUT 缓冲区
+func (c *dmConn) EnableDBMSOutput(ctx context.Context) error {
+	_, err := c.conn.ExecContext(ctx, "BEGIN DBMS_OUTPUT.ENABLE(1000000); END;")
+	return err
+}
+
+// DrainDBMSOutput 排干达梦 DM8 当前会话的 DBMS_OUTPUT 日志行
+func (c *dmConn) DrainDBMSOutput(ctx context.Context, maxLines int) ([]string, error) {
+	if maxLines <= 0 {
+		maxLines = 1000
+	}
+	out := make([]string, 0)
+	for len(out) < maxLines {
+		var line string
+		var status int64
+		_, err := c.conn.ExecContext(ctx,
+			"BEGIN DBMS_OUTPUT.GET_LINE(?, ?); END;",
+			sql.Out{Dest: &line},
+			sql.Out{Dest: &status},
+		)
+		if err != nil {
+			return out, err
+		}
+		if status != 0 {
+			break
+		}
+		out = append(out, line)
+	}
+	return out, nil
 }
 
 func (c *dmConn) Close() error {
@@ -278,9 +312,14 @@ func mapDMError(err error, fallback string) error {
 	if errors.As(err, &dbErr) {
 		return dbErr
 	}
+	rawMsg := strings.TrimSpace(err.Error())
+	line, col := parseLineColFromMessage(rawMsg)
 	return &core.DbError{
-		Code:    core.CodeDBServer,
-		Message: fmt.Sprintf("%s: %s", fallback, strings.TrimSpace(err.Error())),
-		Cause:   err,
+		Code:       core.CodeDBServer,
+		VendorCode: parseDMVendorCode(rawMsg),
+		Message:    fmt.Sprintf("%s: %s", fallback, rawMsg),
+		Line:       line,
+		ColNum:     col,
+		Cause:      err,
 	}
 }

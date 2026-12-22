@@ -55,6 +55,50 @@ func TestQuoteIdentAndQualified(t *testing.T) {
 	}
 }
 
+func TestReservedKeywordQuotingForMSSQLOracleSQLite(t *testing.T) {
+	cases := []struct {
+		name    string
+		dialect core.DialectId
+		want    string
+	}{
+		// SQL Server 核心保留字（如业务表常见的 User）
+		{"User", core.DialectSQLServer, "[User]"},
+		{"File", core.DialectSQLServer, "[File]"},
+		{"Top", core.DialectSQLServer, "[Top]"},
+		{"Percent", core.DialectSQLServer, "[Percent]"},
+		{"Plan", core.DialectSQLServer, "[Plan]"},
+		{"Public", core.DialectSQLServer, "[Public]"},
+		{"Rule", core.DialectSQLServer, "[Rule]"},
+		{"Option", core.DialectSQLServer, "[Option]"},
+		{"TopUser", core.DialectSQLServer, "TopUser"},
+		// Oracle / DM 官方保留字
+		{"USER", core.DialectOracle, `"USER"`},
+		{"LEVEL", core.DialectOracle, `"LEVEL"`},
+		{"COMMENT", core.DialectOracle, `"COMMENT"`},
+		{"MODE", core.DialectOracle, `"MODE"`},
+		{"SIZE", core.DialectOracle, `"SIZE"`},
+		{"USER", core.DialectDM, `"USER"`},
+		{"DOMAIN", core.DialectDM, `"DOMAIN"`},
+		// SQLite 官方保留字
+		{"abort", core.DialectSQLite, `"abort"`},
+		{"vacuum", core.DialectSQLite, `"vacuum"`},
+		{"pragma", core.DialectSQLite, `"pragma"`},
+	}
+	for _, tc := range cases {
+		got := QuoteIdent(tc.name, tc.dialect, core.QuoteAuto)
+		if got != tc.want {
+			t.Errorf("QuoteIdent(%q, %s, auto) = %q, want %q", tc.name, tc.dialect, got, tc.want)
+		}
+	}
+
+	if got := QuoteQualified("dbo", "User", "", core.DialectSQLServer, core.QuoteAuto); got != "dbo.[User]" {
+		t.Fatalf("MSSQL dbo.User 自动引号异常: %q", got)
+	}
+	if got := QuoteQualified("dbo", "User", "", core.DialectSQLServer, core.QuoteAlways); got != "[dbo].[User]" {
+		t.Fatalf("MSSQL dbo.User 强制引号异常: %q", got)
+	}
+}
+
 func TestPaginationAllSyntaxes(t *testing.T) {
 	got, ok := SpecFor(core.DialectMySQL).Paginate("SELECT * FROM t ORDER BY id;", 20, 51)
 	if !ok || got != "SELECT * FROM t ORDER BY id LIMIT 51 OFFSET 20" {
@@ -78,6 +122,26 @@ func TestPaginationAllSyntaxes(t *testing.T) {
 	got, ok = SpecFor(core.DialectGBase8s).Paginate("select * from t", 10, 20)
 	if !ok || got != "SELECT SKIP 10 FIRST 20 * from t" {
 		t.Fatalf("GBase 8s 分页异常: ok=%v got=%q", ok, got)
+	}
+
+	// 无 FROM 的标量查询（如 select 1, 2;）不做非法分页改写，返回 false 交由执行器游标切片
+	if _, ok := SpecFor(core.DialectSQLServer).Paginate("select 1, 2;", 0, 201); ok {
+		t.Fatalf("MSSQL 无 FROM 的 select 1, 2 不应拼接 OFFSET FETCH")
+	}
+	if _, ok := SpecFor(core.DialectKingbase).Paginate("select 1, 2;", 0, 201); ok {
+		t.Fatalf("Kingbase 无 FROM 的 select 1, 2 不应强制分页改写")
+	}
+	// MSSQL 带 FROM 但缺少顶层 ORDER BY 时自动补 ORDER BY (SELECT NULL)
+	got, ok = SpecFor(core.DialectSQLServer).Paginate("SELECT * FROM dbo.[User]", 0, 201)
+	if !ok || got != "SELECT * FROM dbo.[User] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 201 ROWS ONLY" {
+		t.Fatalf("MSSQL 无 ORDER BY 分页补全异常: ok=%v got=%q", ok, got)
+	}
+	// 用户已自带 LIMIT 或 TOP 时不应二次拼接分页子句
+	if _, ok := SpecFor(core.DialectPostgres).Paginate("SELECT * FROM t LIMIT 10", 0, 201); ok {
+		t.Fatalf("已有顶层 LIMIT 时不应二次拼接 LIMIT")
+	}
+	if _, ok := SpecFor(core.DialectSQLServer).Paginate("SELECT TOP 10 * FROM dbo.t", 0, 201); ok {
+		t.Fatalf("已有顶层 TOP 时不应拼接 OFFSET FETCH")
 	}
 }
 

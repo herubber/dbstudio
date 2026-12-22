@@ -128,7 +128,7 @@ func TestPatchArchive_MultiRowBatch_FKOrder_ExactRollbackAndForwardReplay(t *tes
 		t.Fatalf("导出全量回滚 SQL 异常: err=%v exp=%d total=%d trunc=%v", err, expCnt, totalMatched, truncated)
 	}
 	rbSQL := strings.ToLower(rollbackSQLBuf.String())
-	if !strings.Contains(rbSQL, "insert into emp") || !strings.Contains(rbSQL, "delete from emp") || !strings.Contains(rbSQL, "总公司_旧名") {
+	if !strings.Contains(rbSQL, `insert into "emp"`) || !strings.Contains(rbSQL, `delete from "emp"`) || !strings.Contains(rbSQL, "总公司_旧名") {
 		t.Fatalf("回滚 SQL 缺少预期逆向语句:\n%s", rbSQL[:min(len(rbSQL), 600)])
 	}
 	var sampleBuf bytes.Buffer

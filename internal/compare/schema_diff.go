@@ -847,10 +847,11 @@ func normalizeSQLForDiff(s string) string {
 }
 
 func quoteTableForDialect(schema, table string, d core.DialectId) string {
+	// 机器执行的内部表引用强制加引号，彻底免疫各方言保留字与特殊字符
 	if d.Family() == core.FamilySQLite {
-		return dialect.QuoteIdent(table, d, core.QuoteAuto)
+		return dialect.QuoteIdent(table, d, core.QuoteAlways)
 	}
-	return dialect.QuoteQualified(schema, table, "", d, core.QuoteAuto)
+	return dialect.QuoteQualified(schema, table, "", d, core.QuoteAlways)
 }
 
 func nonNilStrings(s []string) []string {

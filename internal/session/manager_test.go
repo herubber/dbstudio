@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -122,5 +123,54 @@ func TestClassifyTxStatement(t *testing.T) {
 	}
 	if got := ClassifyTxStatement(core.DialectKingbase, "/* 块注释 */ ROLLBACK TO SAVEPOINT s2"); got.Kind != TxEffectRollbackTo || got.Name != "s2" {
 		t.Fatalf("Kingbase ROLLBACK TO SAVEPOINT 分类失败: %+v", got)
+	}
+}
+
+func TestIdleReconnectOnlyWhenTxIdle(t *testing.T) {
+	ctx := context.Background()
+	reg := driver.NewDefaultRegistry()
+	mgr := NewManager(reg, nil, time.Minute)
+	mgr.idlePingThreshold = 5 * time.Millisecond
+	defer mgr.CloseAll(ctx)
+
+	dbFile := filepath.Join(t.TempDir(), "reconnect.sqlite")
+	res, err := mgr.Open(ctx, OpenOptions{
+		SessionID:     "tab-reconn",
+		OwnerClientID: "ws-1",
+		Mode:          ModePersistent,
+		Profile: &core.ConnectionProfile{
+			Name:     "reconn-sqlite",
+			Driver:   core.DialectSQLite,
+			FilePath: dbFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("打开 SQLite 会话失败: %v", err)
+	}
+
+	// 同客户端幂等 Open 应直接成功而非 409
+	again, err := mgr.Open(ctx, OpenOptions{
+		SessionID:     res.SessionID,
+		OwnerClientID: "ws-1",
+		Mode:          ModePersistent,
+	})
+	if err != nil || !again.Adopted {
+		t.Fatalf("同客户端幂等收养应成功: err=%v res=%+v", err, again)
+	}
+
+	// 模拟底层物理连接在空闲后断开（直接关闭底层 conn）
+	ent, err := mgr.getEntry(res.SessionID)
+	if err != nil {
+		t.Fatalf("获取会话条目失败: %v", err)
+	}
+	_ = ent.conn.Close()
+	time.Sleep(15 * time.Millisecond)
+
+	// 在 TxIdle 空闲态下调用 WithConn 应自动探活并无感重连成功
+	err = mgr.WithConn(ctx, res.SessionID, func(conn driver.Conn, _ SessionSummary) error {
+		return conn.Ping(ctx)
+	})
+	if err != nil {
+		t.Fatalf("非事务态空闲断链后应自动无感重连成功，实际失败: %v", err)
 	}
 }

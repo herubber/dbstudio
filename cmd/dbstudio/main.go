@@ -112,6 +112,9 @@ func runServe(args []string) int {
 	if dbaSvc := srv.DBAService(); dbaSvc != nil {
 		dbaSvc.StartScheduler(ctx)
 	}
+	if dbgSvc := srv.DebuggerService(); dbgSvc != nil {
+		dbgSvc.StartSweeper(ctx)
+	}
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

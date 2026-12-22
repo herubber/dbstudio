@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/golang-sql/sqlexp"
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
 
@@ -22,6 +23,8 @@ type mssqlConn struct {
 	conn      *sql.Conn
 	mu        sync.Mutex
 	cancelF   context.CancelFunc
+	noticeMu  sync.RWMutex
+	noticeFn  NoticeHandler
 }
 
 func openMSSQL(ctx context.Context, profile core.ConnectionProfile) (Conn, error) {
@@ -127,8 +130,17 @@ func openMSSQL(ctx context.Context, profile core.ConnectionProfile) (Conn, error
 
 func (c *mssqlConn) Dialect() core.DialectId { return c.dialectId }
 
+func (c *mssqlConn) SetNoticeHandler(fn NoticeHandler) {
+	c.noticeMu.Lock()
+	c.noticeFn = fn
+	c.noticeMu.Unlock()
+}
+
 func (c *mssqlConn) Capabilities() core.Capabilities {
-	return core.DefaultCapabilities()
+	caps := core.DefaultCapabilities()
+	caps.RoutineDebugMode = "none"
+	caps.RoutineOutput = true
+	return caps
 }
 
 func (c *mssqlConn) ServerVersion(ctx context.Context) (string, error) {
@@ -187,6 +199,80 @@ func (c *mssqlConn) Exec(ctx context.Context, query string, args ...any) (ExecRe
 func (c *mssqlConn) ExecPlain(ctx context.Context, query string) (ExecResult, error) {
 	// 无参 ExecContext 在 go-mssqldb 中走原生 TDS SQLBatch（非 sp_executesql），完美支持事务/#临时表/DDL/SET SHOWPLAN
 	return c.Exec(ctx, query)
+}
+
+// QueryMulti 专为 T-SQL 存储过程 EXEC 设计：使用 sqlexp.ReturnMessage 捕获全部结果集、PRINT 消息与受影响行数
+func (c *mssqlConn) QueryMulti(ctx context.Context, query string, maxRowsPerSet int) ([]ResultSetData, int64, []ServerNotice, error) {
+	if maxRowsPerSet <= 0 {
+		maxRowsPerSet = 500
+	}
+	qctx, cancel := context.WithCancel(ctx)
+	c.setActiveCancel(cancel)
+	defer func() {
+		c.clearActiveCancel()
+		cancel()
+	}()
+
+	var retMsg sqlexp.ReturnMessage
+	rows, err := c.conn.QueryContext(qctx, query, &retMsg)
+	if err != nil {
+		return nil, 0, nil, mapMSSQLErr(err, false)
+	}
+	defer func() { _ = rows.Close() }()
+
+	c.noticeMu.RLock()
+	noticeFn := c.noticeFn
+	c.noticeMu.RUnlock()
+
+	sets := make([]ResultSetData, 0)
+	notices := make([]ServerNotice, 0)
+	var affected int64
+
+	for {
+		msg := retMsg.Message(qctx)
+		if msg == nil {
+			break
+		}
+		switch m := msg.(type) {
+		case sqlexp.MsgNotice:
+			msgText := ""
+			lineNo := 0
+			if m.Message != nil {
+				if me, ok := m.Message.(mssql.Error); ok {
+					msgText = me.Message
+					lineNo = int(me.LineNo)
+				} else {
+					msgText = m.Message.String()
+				}
+			}
+			n := ServerNotice{
+				Severity: "PRINT",
+				Message:  msgText,
+				Line:     lineNo,
+			}
+			notices = append(notices, n)
+			if noticeFn != nil {
+				noticeFn(n)
+			}
+		case sqlexp.MsgRowsAffected:
+			affected += m.Count
+		case sqlexp.MsgNextResultSet:
+			colTypes, ctErr := rows.ColumnTypes()
+			if ctErr == nil && len(colTypes) > 0 {
+				rs, readErr := drainSQLResultSet(rows, colTypes, decodeMSSQLCell, maxRowsPerSet)
+				if readErr != nil {
+					return sets, affected, notices, mapMSSQLErr(readErr, false)
+				}
+				sets = append(sets, rs)
+			}
+		case sqlexp.MsgError:
+			return sets, affected, notices, mapMSSQLErr(m.Error, false)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sets, affected, notices, mapMSSQLErr(err, false)
+	}
+	return sets, affected, notices, nil
 }
 
 func (c *mssqlConn) SwitchDatabase(ctx context.Context, database string) error {
@@ -261,12 +347,23 @@ func mapMSSQLErr(err error, connecting bool) error {
 	// 严格保留 SQL Server 服务端错误码（如 5030 独占锁失败、2627 主键冲突、547 外键冲突），绝不误报成连接失败
 	var msErr mssql.Error
 	if errors.As(err, &msErr) {
+		diags := make([]core.CompileDiagnostic, 0, len(msErr.All))
+		for _, sub := range msErr.All {
+			diags = append(diags, core.CompileDiagnostic{
+				Line:     int(sub.LineNo),
+				Severity: "error",
+				Code:     strings.TrimSpace(sub.ProcName),
+				Message:  sub.Message,
+			})
+		}
 		return &core.DbError{
-			Code:       core.CodeDBServer,
-			VendorCode: int(msErr.Number),
-			Message:    msErr.Message,
-			Detail:     msErr.ProcName,
-			Cause:      err,
+			Code:          core.CodeDBServer,
+			VendorCode:    int(msErr.Number),
+			Message:       msErr.Message,
+			Detail:        msErr.ProcName,
+			Line:          int(msErr.LineNo),
+			CompileErrors: diags,
+			Cause:         err,
 		}
 	}
 	if connecting {

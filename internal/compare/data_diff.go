@@ -1550,11 +1550,11 @@ func buildOrderedSelectSQL(d core.DialectId, schema, table string, cols, pkCols 
 	tblRef := quoteTableForDialect(schema, table, d)
 	qCols := make([]string, len(cols))
 	for i, c := range cols {
-		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAlways)
 	}
 	qPK := make([]string, len(pkCols))
 	for i, c := range pkCols {
-		qPK[i] = dialect.QuoteIdent(c, d, core.QuoteAuto) + " ASC"
+		qPK[i] = dialect.QuoteIdent(c, d, core.QuoteAlways) + " ASC"
 	}
 	if strings.TrimSpace(whereClause) != "" {
 		return fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s", strings.Join(qCols, ", "), tblRef, whereClause, strings.Join(qPK, ", "))
@@ -1567,7 +1567,7 @@ func buildInsertDML(d core.DialectId, schema, table string, cols []string, row [
 	qCols := make([]string, len(cols))
 	vals := make([]string, len(cols))
 	for i, c := range cols {
-		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAlways)
 		vals[i] = pipeline.FormatValueSQLLiteral(row[i], d)
 	}
 	return fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", tblRef, strings.Join(qCols, ", "), strings.Join(vals, ", "))
@@ -1584,9 +1584,9 @@ func buildDeleteDML(d core.DialectId, schema, table string, pkCols []string, pkV
 	for i, pk := range pkCols {
 		v := pkVals[i]
 		if v.Kind == core.KindNull {
-			conds[i] = fmt.Sprintf("%s IS NULL", dialect.QuoteIdent(pk, d, core.QuoteAuto))
+			conds[i] = fmt.Sprintf("%s IS NULL", dialect.QuoteIdent(pk, d, core.QuoteAlways))
 		} else {
-			conds[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(pk, d, core.QuoteAuto), pipeline.FormatValueSQLLiteral(v, d))
+			conds[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(pk, d, core.QuoteAlways), pipeline.FormatValueSQLLiteral(v, d))
 		}
 	}
 	return fmt.Sprintf("DELETE FROM %s WHERE %s", tblRef, strings.Join(conds, " AND "))

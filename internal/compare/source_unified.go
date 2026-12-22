@@ -1438,12 +1438,12 @@ func buildBatchPKLookupSQL(
 	tblRef := quoteTableForDialect(schema, table, d)
 	qCols := make([]string, len(cols))
 	for i, c := range cols {
-		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAlways)
 	}
 
 	var keyPred string
 	if len(pkCols) == 1 {
-		qPK := dialect.QuoteIdent(pkCols[0], d, core.QuoteAuto)
+		qPK := dialect.QuoteIdent(pkCols[0], d, core.QuoteAlways)
 		nonNull := make([]string, 0, len(keyTuples))
 		hasNull := false
 		for _, tup := range keyTuples {
@@ -1467,7 +1467,7 @@ func buildBatchPKLookupSQL(
 	} else {
 		qPKs := make([]string, len(pkCols))
 		for i, pk := range pkCols {
-			qPKs[i] = dialect.QuoteIdent(pk, d, core.QuoteAuto)
+			qPKs[i] = dialect.QuoteIdent(pk, d, core.QuoteAlways)
 		}
 		clauses := make([]string, 0, len(keyTuples))
 		for _, tup := range keyTuples {

@@ -27,6 +27,7 @@ import {
 } from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
 import { toast } from '@/shared/ui/Toast';
+import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
 import { formatCellText } from '@/features/result-grid/cellFormat';
 import { safeCopyText } from '@/shared/lib/clipboard';
 
@@ -728,7 +729,10 @@ export function CellDiffEditorModal({
                         </select>
                       </label>
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-[var(--text-muted)]">时区策略</span>
+                        <span className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                          <span>时区策略</span>
+                          <QuickHelpButton topicId="compare-temporal-tz" title="查看三种时区比对模式真值对比表" />
+                        </span>
                         <select
                           value={tTzMode}
                           onChange={(e) =>
@@ -756,7 +760,14 @@ export function CellDiffEditorModal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                          <span>固定偏移 (分钟)</span>
+                          <span className="inline-flex items-center gap-1">
+                            固定偏移 (分钟)
+                            <QuickHelpButton
+                              topicId="compare-offset-vs-transform"
+                              label="改写入吗?"
+                              title="固定偏移仅判等不改写入值，列变换 time_shift 才改写入值"
+                            />
+                          </span>
                           <div className="flex gap-1">
                             {[
                               [0, '0'],

@@ -21,6 +21,7 @@ export class StreamWSClient {
   private clientID: string | null = null;
   private reconnectDelay = 1000;
   private timer: number | null = null;
+  private lastMessageAt = 0;
   private disposed = false;
   private statusListeners = new Set<StatusListener>();
   private messageListeners = new Set<MessageListener>();
@@ -29,10 +30,42 @@ export class StreamWSClient {
     return this.clientID;
   }
 
+  public getLastMessageAt(): number {
+    return this.lastMessageAt;
+  }
+
+  public isOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  /** 主动关闭当前可能已僵死的底层连接并立即重连（用于心跳超时或切回前台唤醒） */
+  public forceReconnect(): void {
+    if (this.disposed) return;
+    if (this.timer !== null) {
+      window.clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.reconnectDelay = 1000;
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // 忽略关闭异常
+      }
+      this.ws = null;
+    }
+    this.clientID = null;
+    this.connect();
+  }
+
   public connect(): void {
     if (this.disposed) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
+    }
+    if (this.timer !== null) {
+      window.clearTimeout(this.timer);
+      this.timer = null;
     }
     this.setStatus('connecting');
     const url = buildWebSocketURL('/ws/v1');
@@ -41,11 +74,13 @@ export class StreamWSClient {
 
     ws.onopen = () => {
       this.reconnectDelay = 1000;
+      this.lastMessageAt = Date.now();
       this.setStatus('open');
       this.send('system.hello', { protocol_version: 1, client: 'web' }, 'hello-1');
     };
 
     ws.onmessage = (ev) => {
+      this.lastMessageAt = Date.now();
       try {
         const parsed = JSON.parse(String(ev.data)) as WSEnvelope;
         if (parsed.type === 'system.hello.ok') {
@@ -61,6 +96,7 @@ export class StreamWSClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.ws = null;
       this.clientID = null;
       this.setStatus('closed');

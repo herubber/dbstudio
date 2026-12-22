@@ -16,11 +16,13 @@ import (
 	"github.com/herubber/dbstudio/internal/compare"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dba"
+	"github.com/herubber/dbstudio/internal/debugger"
 	"github.com/herubber/dbstudio/internal/dialect"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/job"
 	"github.com/herubber/dbstudio/internal/pipeline"
 	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/routine"
 	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
@@ -44,6 +46,8 @@ type ServerConfig struct {
 	Compare   *compare.Service   // 可选：双向结构与数据比对引擎
 	DBA       *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
 	AI        *ai.Service        // 可选：多供应商 AI 网关与智能体服务
+	Routines  *routine.Service   // 可选：存储过程/函数编写、编译诊断与参数试跑引擎
+	Debugger  *debugger.Service  // 可选：双连接存储过程断点调试器服务
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -62,6 +66,8 @@ type Server struct {
 	compare   *compare.Service
 	dba       *dba.Service
 	ai        *ai.Service
+	routines  *routine.Service
+	debugger  *debugger.Service
 	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
@@ -104,6 +110,8 @@ func NewServer(cfg ServerConfig) *Server {
 	cmpSvc := cfg.Compare
 	dbaSvc := cfg.DBA
 	aiSvc := cfg.AI
+	routineSvc := cfg.Routines
+	dbgSvc := cfg.Debugger
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
@@ -149,12 +157,28 @@ func NewServer(cfg ServerConfig) *Server {
 		if aiSvc == nil {
 			aiSvc = ai.NewService(cfg.Store, cfg.Sessions, catSvc, dbaSvc)
 		}
+		if routineSvc == nil {
+			routineSvc = routine.NewService(cfg.Sessions, catSvc, compSvc)
+		}
+		if dbgSvc == nil {
+			dbgSvc = debugger.NewService(cfg.Sessions)
+		}
 	}
 
 	wsHub := newWSBroadcastHub()
 	if jobMgr != nil {
 		jobMgr.Subscribe(func(rec job.Record) {
 			wsHub.broadcast("job.update", rec)
+		})
+	}
+	if dbgSvc != nil {
+		dbgSvc.Subscribe(debugger.EventSink{
+			OnState: func(st debugger.DebugState) {
+				wsHub.broadcast("debug.state", st)
+			},
+			OnOutput: func(ev debugger.DebugOutputEvent) {
+				wsHub.broadcast("debug.output", ev)
+			},
 		})
 	}
 
@@ -173,6 +197,8 @@ func NewServer(cfg ServerConfig) *Server {
 		compare:   cmpSvc,
 		dba:       dbaSvc,
 		ai:        aiSvc,
+		routines:  routineSvc,
+		debugger:  dbgSvc,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
@@ -184,6 +210,8 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerSessionRoutes()
 	s.registerCatalogRoutes()
 	s.registerQueryRoutes()
+	s.registerRoutineRoutes()
+	s.registerDebugRoutes()
 	s.registerSchemaOpsRoutes()
 	s.registerHistoryRoutes()
 	s.registerPipelineRoutes()
@@ -205,6 +233,11 @@ func (s *Server) Handler() http.Handler {
 // DBAService 返回内部 DBA 运维与定期任务调度服务（供 serve 启动后台 Cron 调度协程）
 func (s *Server) DBAService() *dba.Service {
 	return s.dba
+}
+
+// DebuggerService 返回内部存储过程调试器服务（供 serve 启动空闲回收与优雅关闭）
+func (s *Server) DebuggerService() *debugger.Service {
+	return s.debugger
 }
 
 // OpenAPIJSON 导出格式化后的 OpenAPI 3.1 JSON 契约字节流

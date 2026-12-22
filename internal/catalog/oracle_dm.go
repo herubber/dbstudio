@@ -263,23 +263,95 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 func (p oracleDMProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema string) ([]RoutineInfo, error) {
 	owner := escSQL(p.defaultOwner(ctx, conn, schema))
 	rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT OBJECT_NAME, OBJECT_TYPE
+		SELECT OBJECT_NAME, OBJECT_TYPE, STATUS, OBJECT_ID
 		FROM ALL_OBJECTS
 		WHERE OWNER = '%s' AND OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE', 'TRIGGER')
 		ORDER BY OBJECT_TYPE, OBJECT_NAME`, owner))
 	if err != nil {
-		return []RoutineInfo{}, nil
+		// 兜底兼容精简权限或老版本
+		rows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT OBJECT_NAME, OBJECT_TYPE
+			FROM ALL_OBJECTS
+			WHERE OWNER = '%s' AND OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE', 'TRIGGER')
+			ORDER BY OBJECT_TYPE, OBJECT_NAME`, owner))
+		if err != nil {
+			return []RoutineInfo{}, nil
+		}
 	}
+
+	// 批量拉取 ALL_ARGUMENTS 参数签名（Oracle 11g~23c / 达梦 DM8 均支持，低权限失败时静默降级）
+	paramMap := make(map[string][]RoutineParam)
+	retMap := make(map[string]string)
+	if aRows, aErr := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT OBJECT_NAME, POSITION, ARGUMENT_NAME, DATA_TYPE, IN_OUT
+		FROM ALL_ARGUMENTS
+		WHERE OWNER = '%s' AND PACKAGE_NAME IS NULL AND DATA_LEVEL = 0
+		ORDER BY OBJECT_NAME, POSITION`, owner)); aErr == nil {
+		for _, ar := range aRows {
+			objName := strings.ToUpper(strings.TrimSpace(valStr(ar, 0)))
+			pos := strings.TrimSpace(valStr(ar, 1))
+			argName := strings.TrimSpace(valStr(ar, 2))
+			dataType := strings.TrimSpace(valStr(ar, 3))
+			inOut := strings.ToUpper(strings.TrimSpace(valStr(ar, 4)))
+			if objName == "" {
+				continue
+			}
+			if pos == "0" || argName == "" {
+				if dataType != "" {
+					retMap[objName] = dataType
+				}
+				continue
+			}
+			mode := "IN"
+			switch inOut {
+			case "OUT":
+				mode = "OUT"
+			case "IN/OUT", "INOUT":
+				mode = "INOUT"
+			}
+			paramMap[objName] = append(paramMap[objName], RoutineParam{
+				Name: argName,
+				Type: dataType,
+				Mode: mode,
+			})
+		}
+	}
+
 	out := make([]RoutineInfo, 0, len(rows))
 	for _, r := range rows {
+		name := valStr(r, 0)
 		kind := KindFunction
+		subKind := "scalar"
 		switch strings.ToUpper(valStr(r, 1)) {
 		case "PROCEDURE":
 			kind = KindProcedure
+			subKind = "procedure"
 		case "TRIGGER":
 			kind = KindTrigger
+			subKind = "trigger"
 		}
-		out = append(out, RoutineInfo{Schema: owner, Name: valStr(r, 0), Kind: kind})
+		status := strings.ToUpper(strings.TrimSpace(valStr(r, 2)))
+		if status == "" {
+			status = "VALID"
+		}
+		oid := strings.TrimSpace(valStr(r, 3))
+		params := paramMap[strings.ToUpper(name)]
+		var sig string
+		if kind != KindTrigger {
+			sig = formatRoutineSignature(name, params)
+		}
+		out = append(out, RoutineInfo{
+			Schema:     owner,
+			Name:       name,
+			Kind:       kind,
+			OID:        oid,
+			Language:   "plsql",
+			Status:     status,
+			SubKind:    subKind,
+			Params:     params,
+			Signature:  sig,
+			ReturnType: retMap[strings.ToUpper(name)],
+		})
 	}
 	return out, nil
 }
@@ -301,12 +373,27 @@ func (p oracleDMProvider) GetObjectSource(ctx context.Context, conn driver.Conn,
 			return fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s", owner, name, valStr(rows[0], 0)), nil
 		}
 	}
+	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`SELECT TEXT FROM ALL_SOURCE WHERE OWNER = '%s' AND NAME = '%s' AND TYPE = '%s' ORDER BY LINE`, owner, obj, metaType)); err == nil && len(rows) > 0 {
+		var sb strings.Builder
+		for _, r := range rows {
+			sb.WriteString(valStr(r, 0))
+		}
+		if s := strings.TrimSpace(sb.String()); s != "" {
+			if !strings.HasPrefix(strings.ToUpper(s), "CREATE") {
+				s = "CREATE OR REPLACE " + s
+			}
+			return s, nil
+		}
+	}
 	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`SELECT TEXT FROM ALL_SOURCE WHERE OWNER = '%s' AND NAME = '%s' ORDER BY LINE`, owner, obj)); err == nil && len(rows) > 0 {
 		var sb strings.Builder
 		for _, r := range rows {
 			sb.WriteString(valStr(r, 0))
 		}
 		if s := strings.TrimSpace(sb.String()); s != "" {
+			if !strings.HasPrefix(strings.ToUpper(s), "CREATE") {
+				s = "CREATE OR REPLACE " + s
+			}
 			return s, nil
 		}
 	}

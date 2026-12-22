@@ -47,8 +47,10 @@ func parsePGRoutineArgs(argsRaw string) []RoutineParam {
 		if seg == "" {
 			continue
 		}
-		// 剥离 DEFAULT 表达式，保留模式/名称/类型
+		// 提取并剥离 DEFAULT 表达式，保留模式/名称/类型与默认值
+		var defExpr string
 		if di := strings.Index(strings.ToUpper(seg), " DEFAULT "); di > 0 {
+			defExpr = strings.TrimSpace(seg[di+len(" DEFAULT "):])
 			seg = strings.TrimSpace(seg[:di])
 		}
 		fields := strings.Fields(seg)
@@ -72,7 +74,7 @@ func parsePGRoutineArgs(argsRaw string) []RoutineParam {
 			name = strings.Trim(fields[0], `"`)
 			typ = strings.Join(fields[1:], " ")
 		}
-		out = append(out, RoutineParam{Name: name, Type: typ, Mode: mode})
+		out = append(out, RoutineParam{Name: name, Type: typ, Mode: mode, DefaultExpr: defExpr})
 	}
 	return out
 }

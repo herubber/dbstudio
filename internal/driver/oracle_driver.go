@@ -140,7 +140,10 @@ func openOracle(ctx context.Context, profile core.ConnectionProfile) (Conn, erro
 func (c *oracleConn) Dialect() core.DialectId { return c.dialect }
 
 func (c *oracleConn) Capabilities() core.Capabilities {
-	return core.DefaultCapabilities()
+	caps := core.DefaultCapabilities()
+	caps.RoutineDebugMode = "native"
+	caps.RoutineOutput = true
+	return caps
 }
 
 func (c *oracleConn) Ping(ctx context.Context) error {
@@ -208,6 +211,37 @@ func (c *oracleConn) Exec(ctx context.Context, sqlText string, args ...any) (Exe
 
 func (c *oracleConn) ExecPlain(ctx context.Context, sqlText string) (ExecResult, error) {
 	return c.Exec(ctx, sqlText)
+}
+
+// EnableDBMSOutput 启用当前 Oracle 会话的 DBMS_OUTPUT 缓冲区
+func (c *oracleConn) EnableDBMSOutput(ctx context.Context) error {
+	_, err := c.conn.ExecContext(ctx, "BEGIN DBMS_OUTPUT.ENABLE(1000000); END;")
+	return err
+}
+
+// DrainDBMSOutput 排干并返回当前会话缓冲区内的所有 DBMS_OUTPUT 日志行
+func (c *oracleConn) DrainDBMSOutput(ctx context.Context, maxLines int) ([]string, error) {
+	if maxLines <= 0 {
+		maxLines = 1000
+	}
+	out := make([]string, 0)
+	for len(out) < maxLines {
+		var line string
+		var status int64
+		_, err := c.conn.ExecContext(ctx,
+			"BEGIN DBMS_OUTPUT.GET_LINE(:1, :2); END;",
+			go_ora.Out{Dest: &line, Size: 32767},
+			go_ora.Out{Dest: &status},
+		)
+		if err != nil {
+			return out, err
+		}
+		if status != 0 {
+			break
+		}
+		out = append(out, line)
+	}
+	return out, nil
 }
 
 func (c *oracleConn) Close() error {
@@ -300,9 +334,14 @@ func mapOracleError(err error, fallback string) error {
 	if errors.As(err, &dbErr) {
 		return dbErr
 	}
+	rawMsg := strings.TrimSpace(err.Error())
+	line, col := parseLineColFromMessage(rawMsg)
 	return &core.DbError{
-		Code:    core.CodeDBServer,
-		Message: fmt.Sprintf("%s: %s", fallback, strings.TrimSpace(err.Error())),
-		Cause:   err,
+		Code:       core.CodeDBServer,
+		VendorCode: parseOracleVendorCode(rawMsg),
+		Message:    fmt.Sprintf("%s: %s", fallback, rawMsg),
+		Line:       line,
+		ColNum:     col,
+		Cause:      err,
 	}
 }

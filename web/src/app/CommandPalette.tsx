@@ -43,6 +43,7 @@ export function CommandPalette() {
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
+  const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
   const setAIProviderModalOpen = useWorkbenchStore((s) => s.setAIProviderModalOpen);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const tabs = useWorkbenchStore((s) => s.tabs);
@@ -77,6 +78,30 @@ export function CommandPalette() {
         subtitle: '打开 47 方言分类连接配置向导',
         icon: 'plus',
         run: () => openConnectionDialog(null),
+      },
+      {
+        id: 'open-quick-help',
+        group: '快捷帮助',
+        label: '打开快捷帮助中心 (F1)',
+        subtitle: '时间时区对比 / 固定偏移 vs 列变换 / 存储过程调试 / 反代保活配置',
+        icon: 'tab',
+        run: () => openQuickHelp(),
+      },
+      {
+        id: 'help-temporal-tz',
+        group: '快捷帮助',
+        label: '帮助：时间时区比对与固定偏移 vs time_shift 对比',
+        subtitle: '一眼看懂 wall_clock / assume_tz(+08:00) / -480 是否改写写入值',
+        icon: 'compare',
+        run: () => openQuickHelp('compare-temporal-tz'),
+      },
+      {
+        id: 'help-proxy-reconnect',
+        group: '快捷帮助',
+        label: '帮助：反向代理部署与自动重连保活配置',
+        subtitle: 'Nginx/Caddy WebSocket 配置片段与断连宽限期说明',
+        icon: 'dba',
+        run: () => openQuickHelp('proxy-reconnect'),
       },
       {
         id: 'open-ai-assistant',

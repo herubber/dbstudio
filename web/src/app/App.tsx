@@ -2,17 +2,21 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeftRight,
   Clock,
+  Code2,
   Command,
   Database,
   FileCode2,
   FilePlus2,
   GitCompareArrows,
+  HelpCircle,
   Moon,
   Network,
   PanelLeft,
   Plus,
+  RefreshCw,
   Server,
   Sparkles,
   Sun,
@@ -21,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
+import { streamWS } from '@/shared/api/wsClient';
 import { extractApiError } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { FeedbackHost } from '@/shared/ui/Toast';
@@ -35,7 +40,7 @@ import {
   openNewQueryTab,
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
-import { initWSQueryBridge } from '@/features/query-workspace/wsQueryBridge';
+import { initWSQueryBridge, useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';
 import { TextOutputWorkspace } from '@/features/result-grid/TextOutputWorkspace';
 import { TableDesignerWorkspace } from '@/features/table-designer/TableDesignerWorkspace';
 import { ERDiagramWorkspace } from '@/features/er-diagram/ERDiagramWorkspace';
@@ -45,8 +50,10 @@ import { useJobStore } from '@/features/jobs/jobStore';
 import { DataTransferModal } from '@/features/pipeline/DataTransferModal';
 import { CompareWorkspace } from '@/features/compare/CompareWorkspace';
 import { ServerMonitorWorkspace } from '@/features/dba/ServerMonitorWorkspace';
+import { RoutineStudioWorkspace } from '@/features/routine-studio/RoutineStudioWorkspace';
 import { AIAssistantDrawer } from '@/features/ai/AIAssistantDrawer';
 import { AIProviderModal } from '@/features/ai/AIProviderModal';
+import { QuickHelpDrawer } from '@/features/help/QuickHelpDrawer';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -69,6 +76,7 @@ export function App() {
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
+  const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const activeJobCount = useJobStore(
     (s) => s.jobs.filter((j) => j.status === 'pending' || j.status === 'running').length,
@@ -77,6 +85,8 @@ export function App() {
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const wsStatus = useWSConnectionStore((s) => s.status);
+  const wsHasEverConnected = useWSConnectionStore((s) => s.hasEverConnected);
 
   const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
 
@@ -99,12 +109,22 @@ export function App() {
     return initWSQueryBridge();
   }, []);
 
-  // 注册全局快捷键 Ctrl+K / Cmd+K
+  // 注册全局快捷键 Ctrl+K / Cmd+K（命令面板）与 F1（快捷帮助中心）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
+        return;
+      }
+      if (e.key === 'F1') {
+        e.preventDefault();
+        const st = useWorkbenchStore.getState();
+        if (st.helpDrawerOpen) {
+          st.closeQuickHelp();
+        } else {
+          st.openQuickHelp();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -305,6 +325,16 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => openQuickHelp()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="打开 DBStudio 快捷帮助中心（对比说明 / 避坑指南 / 快捷键，按 F1 开关）"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden sm:inline">快捷帮助</span>
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTheme}
             className="p-1.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             title={theme === 'dark' ? '切换为浅色主题' : '切换为暗色主题'}
@@ -333,6 +363,37 @@ export function App() {
         )}
 
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
+          {/* 全局 WS 断线提示条（仅在首次建连成功后再发生断连时显示，恢复后自动消失） */}
+          {wsHasEverConnected && wsStatus !== 'open' && (
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1 bg-amber-500/15 border-b border-amber-500/35 text-xs text-amber-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                <span className="truncate">
+                  {wsStatus === 'connecting'
+                    ? '正在重新连接服务端实时通道，连上后将自动恢复全部页签与 5 分钟宽限期内的未提交事务...'
+                    : '与服务端实时通道已断开，正在自动重连（SQL 草稿已保留，连上后自动认领全部页签）'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openQuickHelp('proxy-reconnect')}
+                  className="text-[11px] text-sky-400 hover:underline cursor-pointer"
+                >
+                  反代保活说明
+                </button>
+                <button
+                  type="button"
+                  onClick={() => streamWS.forceReconnect()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 font-medium cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${wsStatus === 'connecting' ? 'animate-spin' : ''}`} />
+                  立即重连
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 多页签栏 */}
           {tabs.length > 0 && (
             <div className="h-9 shrink-0 flex items-center gap-0.5 px-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto select-none">
@@ -364,6 +425,8 @@ export function App() {
                       <GitCompareArrows className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                     ) : t.kind === 'dba-monitor' ? (
                       <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : t.kind === 'routine-editor' ? (
+                      <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     ) : (
                       <DialectBadge driver={t.driver} size="xs" />
                     )}
@@ -377,11 +440,28 @@ export function App() {
                         title="此页签有未提交事务"
                       />
                     )}
-                    {t.kind !== 'text' && t.kind !== 'compare' && t.kind !== 'dba-monitor' && t.sessionStatus === 'disconnected' && (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
-                        title="已断开"
-                      />
+                    {t.kind !== 'text' && t.kind !== 'compare' && t.kind !== 'dba-monitor' && (
+                      t.sessionStatus === 'disconnected' ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)] shrink-0"
+                          title="此页签已断开连接"
+                        />
+                      ) : t.sessionStatus === 'failed' ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--accent-danger)] shrink-0"
+                          title={t.sessionError || '此页签连接失败，点击进入后可重试'}
+                        />
+                      ) : t.sessionStatus === 'connecting' ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warning)] animate-pulse shrink-0"
+                          title="此页签正在建立或恢复会话..."
+                        />
+                      ) : wsHasEverConnected && wsStatus !== 'open' ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
+                          title="实时通道已断开，等待 WS 自动重连并恢复此页签"
+                        />
+                      ) : null
                     )}
                     <button
                       type="button"
@@ -408,7 +488,8 @@ export function App() {
                   t.kind === 'compare' ||
                   t.kind === 'table-designer' ||
                   t.kind === 'er-diagram' ||
-                  t.kind === 'dba-monitor',
+                  t.kind === 'dba-monitor' ||
+                  t.kind === 'routine-editor',
               )
               .map((t) => {
                 const isActive = t.id === activeTabId;
@@ -420,6 +501,8 @@ export function App() {
                       <TableDesignerWorkspace tab={t} />
                     ) : t.kind === 'er-diagram' ? (
                       <ERDiagramWorkspace tab={t} />
+                    ) : t.kind === 'routine-editor' ? (
+                      <RoutineStudioWorkspace tab={t} />
                     ) : (
                       <ServerMonitorWorkspace tab={t} />
                     )}
@@ -431,7 +514,8 @@ export function App() {
               activeTab.kind === 'compare' ||
               activeTab.kind === 'table-designer' ||
               activeTab.kind === 'er-diagram' ||
-              activeTab.kind === 'dba-monitor' ? null : activeTab.kind === 'text' ? (
+              activeTab.kind === 'dba-monitor' ||
+              activeTab.kind === 'routine-editor' ? null : activeTab.kind === 'text' ? (
                 <TextOutputWorkspace key={activeTab.id} tab={activeTab} />
               ) : (
                 <QueryWorkspace key={activeTab.id} tab={activeTab} />
@@ -590,6 +674,7 @@ export function App() {
       <JobCenterDrawer />
       <AIAssistantDrawer />
       <AIProviderModal />
+      <QuickHelpDrawer />
       <DataTransferModal />
       <CommandPalette />
       <FeedbackHost />

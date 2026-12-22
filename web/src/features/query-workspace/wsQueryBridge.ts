@@ -9,13 +9,19 @@ import {
   type TxSnapshot,
 } from '@/shared/api/types';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { tabRuntime, type QuerySummaryRow } from '@/entities/query/tabRuntimeStore';
+import {
+  createResultSet,
+  tabRuntime,
+  type QueryMessageEntry,
+  type QuerySummaryRow,
+} from '@/entities/query/tabRuntimeStore';
 import { ensureTabSession, restoreTabsAfterReconnect } from '@/features/connections/sessionActions';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { toast } from '@/shared/ui/Toast';
 
 interface WSConnectionStore {
   status: WSStatus;
+  hasEverConnected: boolean;
   clientId: string | null;
   rttMs: number | null;
   serverVersion: string;
@@ -26,11 +32,13 @@ interface WSConnectionStore {
 
 export const useWSConnectionStore = create<WSConnectionStore>((set) => ({
   status: 'closed',
+  hasEverConnected: false,
   clientId: null,
   rttMs: null,
   serverVersion: '',
   setStatus: (status) => set({ status }),
-  setHello: (clientId, serverVersion) => set({ clientId, serverVersion }),
+  setHello: (clientId, serverVersion) =>
+    set({ clientId, serverVersion, hasEverConnected: true }),
   setRtt: (rttMs) => set({ rttMs }),
 }));
 
@@ -45,6 +53,8 @@ interface StreamJobOutcome {
 interface PendingStreamJob {
   tabId: string;
   sql: string;
+  /** 若存在，表示原地刷新指定结果集，保留同页签其他结果集 */
+  replaceResultId?: string;
   resolve: (res: StreamJobOutcome) => void;
 }
 
@@ -55,17 +65,50 @@ const cancelledQueues = new Set<string>();
 
 let bridgeInitialized = false;
 let pingTimer: number | null = null;
+let msgSeq = 0;
 
-function formatTimeStamp(): string {
-  const d = new Date();
-  return d.toTimeString().slice(0, 8);
+function nextMsgId(): string {
+  msgSeq += 1;
+  return `m-${Date.now().toString(36)}-${msgSeq}`;
 }
 
-function appendLog(tabId: string, line: string): void {
+/** 格式化毫秒耗时为 Navicat 风格易读秒数 */
+export function formatElapsedSec(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s';
+  if (ms < 1000) return `${(ms / 1000).toFixed(3)}s`;
+  return `${(ms / 1000).toFixed(3)}s`;
+}
+
+function appendMessage(tabId: string, entry: Omit<QueryMessageEntry, 'id' | 'timestamp'>): void {
   tabRuntime.update(tabId, (prev) => ({
     ...prev,
-    messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] ${line}`],
+    messages: [
+      ...prev.messages.slice(-299),
+      {
+        ...entry,
+        id: nextMsgId(),
+        timestamp: Date.now(),
+      },
+    ],
   }));
+}
+
+/** 将消息条目格式化为 Navicat 风格纯文本（供一键复制与日志排查） */
+export function formatMessagesAsText(entries: QueryMessageEntry[]): string {
+  return entries
+    .map((m) => {
+      if (m.kind === 'statement') {
+        const lines: string[] = [];
+        if (m.sql) lines.push(m.sql);
+        lines.push(`> ${m.statusText}`);
+        if (m.detailText) lines.push(`> ${m.detailText}`);
+        if (m.elapsedText) lines.push(`> ${m.elapsedText}`);
+        return lines.join('\n');
+      }
+      const ts = new Date(m.timestamp).toTimeString().slice(0, 8);
+      return `[${ts}] ${m.statusText}${m.detailText ? ` — ${m.detailText}` : ''}`;
+    })
+    .join('\n\n');
 }
 
 /** 初始化全局 WS 事件桥接（幂等，在 App 根挂载一次） */
@@ -90,7 +133,11 @@ export function initWSQueryBridge(): () => void {
             s.queryId === qid ? { ...s, status: 'error', errorMessage: 'WebSocket 连接中断' } : s,
           ),
         }));
-        appendLog(job.tabId, '连接中断：WebSocket 意外断开，正在自动重连...');
+        appendMessage(job.tabId, {
+          kind: 'error',
+          statusText: '连接中断：WebSocket 意外断开，正在自动重连...',
+          isError: true,
+        });
         job.resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
       }
     }
@@ -101,9 +148,9 @@ export function initWSQueryBridge(): () => void {
       case 'system.hello.ok': {
         const ack = env.payload as { client_id?: string; server?: { version?: string } } | undefined;
         useWSConnectionStore.getState().setHello(ack?.client_id ?? '', ack?.server?.version ?? '');
-        // 握手成功后立刻做一次心跳探测、尝试宽限期收养页签并拉取任务中心最新快照
+        // 握手成功后立刻做一次心跳探测、全量认领所有非主动断开页签（含宽限期无感收养与超期自动重建）并刷新任务快照
         streamWS.send('system.ping', undefined, 'ping-init');
-        void restoreTabsAfterReconnect();
+        void restoreTabsAfterReconnect(true);
         void useJobStore.getState().refreshJobs();
         break;
       }
@@ -121,23 +168,59 @@ export function initWSQueryBridge(): () => void {
         if (!p) return;
         const job = activeJobsByQueryId.get(p.query_id);
         if (!job) return;
-        tabRuntime.update(job.tabId, (prev) => ({
-          ...prev,
-          lastExecutedSQL: job.sql,
-          columns: p.columns ?? [],
-          rows: [],
-          rowsVersion: prev.rowsVersion + 1,
-          hasMorePage: false,
-          activeBottomTab: 'result',
-          editMode: false,
-          editPlan: null,
-          dirtyCells: {},
-          insertedRows: [],
-          deletedRowIndices: [],
-          summaries: prev.summaries.map((s) =>
-            s.queryId === p.query_id ? { ...s, queryMs: p.query_ms } : s,
-          ),
-        }));
+
+        tabRuntime.update(job.tabId, (prev) => {
+          const cols = p.columns ?? [];
+          if (job.replaceResultId) {
+            const existIdx = prev.resultSets.findIndex((r) => r.id === job.replaceResultId);
+            if (existIdx >= 0) {
+              const oldRS = prev.resultSets[existIdx]!;
+              const refreshed = createResultSet({
+                id: p.query_id,
+                index: oldRS.index,
+                sql: job.sql,
+                columns: cols,
+                queryMs: p.query_ms,
+              });
+              const nextSets = prev.resultSets.slice();
+              nextSets[existIdx] = refreshed;
+              return {
+                ...prev,
+                resultSets: nextSets,
+                activeResultId: prev.activeResultId === job.replaceResultId ? p.query_id : prev.activeResultId,
+                activeBottomTab: 'result',
+                summaries: prev.summaries.map((s) =>
+                  s.queryId === p.query_id
+                    ? { ...s, hasResult: true, resultSetId: p.query_id, resultIndex: oldRS.index, queryMs: p.query_ms }
+                    : s,
+                ),
+              };
+            }
+          }
+
+          // 正常批量/单条执行：追加新结果集（结果 1 / 结果 2 / 结果 3 ...），不覆盖前序结果
+          const nextIndex = prev.resultSets.length + 1;
+          const nextRS = createResultSet({
+            id: p.query_id,
+            index: nextIndex,
+            sql: job.sql,
+            columns: cols,
+            queryMs: p.query_ms,
+          });
+          const isFirstResult = prev.resultSets.length === 0;
+          return {
+            ...prev,
+            resultSets: [...prev.resultSets, nextRS],
+            // 首个结果集到达时立即聚焦展示；后续结果集静默追加页签，不强抢用户当前视角
+            activeResultId: isFirstResult ? p.query_id : prev.activeResultId ?? p.query_id,
+            activeBottomTab: isFirstResult ? 'result' : prev.activeBottomTab,
+            summaries: prev.summaries.map((s) =>
+              s.queryId === p.query_id
+                ? { ...s, hasResult: true, resultSetId: p.query_id, resultIndex: nextIndex, queryMs: p.query_ms }
+                : s,
+            ),
+          };
+        });
         break;
       }
 
@@ -146,7 +229,7 @@ export function initWSQueryBridge(): () => void {
         if (!p || !Array.isArray(p.rows) || p.rows.length === 0) return;
         const job = activeJobsByQueryId.get(p.query_id);
         if (!job) return;
-        // O(N) 原地追加 + 80ms 合并渲染，彻底消除百万行流式 O(N^2) 拷贝
+        // O(N) 原地追加 + 80ms 合并节流，彻底消除百万行流式 O(N^2) 拷贝
         tabRuntime.appendRowsThrottled(job.tabId, p.query_id, p.rows, p.total_fetched);
         break;
       }
@@ -176,6 +259,7 @@ export function initWSQueryBridge(): () => void {
               ? {
                   ...s,
                   status: p.status,
+                  hasResult: Boolean(p.has_result || s.hasResult),
                   rowsFetched: p.rows_fetched,
                   affectedRows: p.affected_rows,
                   queryMs: p.query_ms,
@@ -185,20 +269,57 @@ export function initWSQueryBridge(): () => void {
                 }
               : s,
           );
-          const statusLine =
-            p.status === 'cancelled'
-              ? `已中止执行（${p.total_ms}ms）`
-              : p.has_result
-                ? `查询成功：返回 ${p.rows_fetched} 行（查询 ${p.query_ms}ms / 拉取 ${p.fetch_ms}ms / 总计 ${p.total_ms}ms）`
-                : `执行成功：影响 ${p.affected_rows} 行（耗时 ${p.total_ms}ms）`;
+          const resultSets = prev.resultSets.map((rs) =>
+            rs.id === p.query_id
+              ? { ...rs, queryMs: p.query_ms, fetchMs: p.fetch_ms, totalMs: p.total_ms }
+              : rs,
+          );
+
+          // 若此前 query.error 已记录错误，不再重复追加消息
+          let nextMessages = prev.messages;
+          if (p.status !== 'error') {
+            const matchedRS = resultSets.find((r) => r.id === p.query_id);
+            const msgEntry: QueryMessageEntry =
+              p.status === 'cancelled'
+                ? {
+                    id: nextMsgId(),
+                    kind: 'statement',
+                    sql: job.sql,
+                    statusText: '已中止执行',
+                    elapsedText: `耗时: ${formatElapsedSec(p.total_ms)}`,
+                    timestamp: Date.now(),
+                  }
+                : p.has_result
+                  ? {
+                      id: nextMsgId(),
+                      kind: 'statement',
+                      sql: job.sql,
+                      statusText: matchedRS
+                        ? `OK (结果 ${matchedRS.index} · 返回 ${p.rows_fetched.toLocaleString()} 行)`
+                        : `OK (返回 ${p.rows_fetched.toLocaleString()} 行)`,
+                      elapsedText: `查询时间: ${formatElapsedSec(p.total_ms)}`,
+                      timestamp: Date.now(),
+                    }
+                  : {
+                      id: nextMsgId(),
+                      kind: 'statement',
+                      sql: job.sql,
+                      statusText:
+                        p.affected_rows > 0
+                          ? `OK · 受影响的行: ${p.affected_rows.toLocaleString()}`
+                          : 'OK',
+                      elapsedText: `查询时间: ${formatElapsedSec(p.total_ms)}`,
+                      timestamp: Date.now(),
+                    };
+            nextMessages = [...prev.messages.slice(-299), msgEntry];
+          }
+
           return {
             ...prev,
             activeQueryId: prev.activeQueryId === p.query_id ? null : prev.activeQueryId,
-            // 有结果集切回「结果」；纯 DML/DDL（UPDATE/INSERT/DELETE 等无结果集语句）立刻切到「摘要」，
-            // 避免停留在上一次 SELECT 的旧网格上让用户误以为未执行而重复点击！
-            activeBottomTab: p.has_result ? 'result' : p.status === 'error' ? 'messages' : 'summary',
+            resultSets,
             summaries,
-            messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] ${statusLine}`],
+            messages: nextMessages,
           };
         });
 
@@ -218,13 +339,18 @@ export function initWSQueryBridge(): () => void {
       case 'query.error': {
         const p = env.payload as {
           query_id: string;
-          error?: { code?: string; message?: string; detail?: string };
+          error?: { code?: string; message?: string; detail?: string; vendor_code?: number; sql_state?: string };
         } | undefined;
         if (!p) return;
         const job = activeJobsByQueryId.get(p.query_id);
         if (!job) return;
         activeJobsByQueryId.delete(p.query_id);
-        const msg = p.error?.message || p.error?.detail || 'SQL 执行失败';
+
+        const baseMsg = p.error?.message || p.error?.detail || 'SQL 执行失败';
+        const diagParts: string[] = [];
+        if (p.error?.sql_state) diagParts.push(`SQLState=${p.error.sql_state}`);
+        if (p.error?.vendor_code) diagParts.push(`Code=${p.error.vendor_code}`);
+        const msg = diagParts.length > 0 ? `${baseMsg} (${diagParts.join(', ')})` : baseMsg;
 
         tabRuntime.update(job.tabId, (prev) => ({
           ...prev,
@@ -233,7 +359,17 @@ export function initWSQueryBridge(): () => void {
           summaries: prev.summaries.map((s) =>
             s.queryId === p.query_id ? { ...s, status: 'error', errorMessage: msg } : s,
           ),
-          messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] 错误：${msg}`],
+          messages: [
+            ...prev.messages.slice(-299),
+            {
+              id: nextMsgId(),
+              kind: 'statement',
+              sql: job.sql,
+              statusText: `[Err] ${msg}`,
+              isError: true,
+              timestamp: Date.now(),
+            },
+          ],
         }));
         job.resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
         break;
@@ -279,13 +415,45 @@ export function initWSQueryBridge(): () => void {
   });
 
   streamWS.connect();
+  // 每 20s 心跳保活（低于 Nginx 常见 60s proxy_read_timeout）；若超过 50s 未收到任何服务端帧则判定半开死链并强制重连
   pingTimer = window.setInterval(() => {
-    streamWS.send('system.ping', undefined, `ping-${Date.now()}`);
-  }, 25000);
+    if (streamWS.isOpen()) {
+      const lastAt = streamWS.getLastMessageAt();
+      if (lastAt > 0 && Date.now() - lastAt > 50000) {
+        streamWS.forceReconnect();
+        return;
+      }
+      streamWS.send('system.ping', undefined, `ping-${Date.now()}`);
+    }
+  }, 20000);
+
+  // 浏览器切回前台或网络恢复时立即唤醒探测（防止后台标签页被节流后长时间处于断线态）
+  const onVisibilityChange = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!streamWS.isOpen()) {
+      streamWS.forceReconnect();
+      return;
+    }
+    const lastAt = streamWS.getLastMessageAt();
+    if (lastAt > 0 && Date.now() - lastAt > 50000) {
+      streamWS.forceReconnect();
+    } else {
+      streamWS.send('system.ping', undefined, `ping-vis-${Date.now()}`);
+    }
+  };
+  const onOnline = () => {
+    if (!streamWS.isOpen()) {
+      streamWS.forceReconnect();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('online', onOnline);
 
   return () => {
     unsubStatus();
     unsubMsg();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('online', onOnline);
     if (pingTimer !== null) {
       window.clearInterval(pingTimer);
       pingTimer = null;
@@ -328,36 +496,43 @@ export async function prepareStatementsForRun(
   return stmts;
 }
 
-/** 分页模式执行单条 SELECT/WITH（跳页与切换每页行数专用） */
+/** 分页模式执行单条 SELECT/WITH（支持新建结果集或原地刷新指定结果集） */
 export async function executePagedInTab(
   tabId: string,
   sqlText: string,
   page: number,
   pageSize: number,
   params?: Record<string, string>,
+  replaceResultId?: string,
 ): Promise<void> {
   const sid = await ensureTabSession(tabId);
   if (!sid) return;
 
   const qid = `pg-${Date.now().toString(36)}`;
+  const startedAtMs = Date.now();
   const startRow: QuerySummaryRow = {
     queryId: qid,
     sql: sqlText,
     status: 'running',
+    hasResult: true,
     rowsFetched: 0,
     affectedRows: 0,
     queryMs: 0,
     fetchMs: 0,
     totalMs: 0,
-    timestamp: Date.now(),
+    timestamp: startedAtMs,
   };
 
   tabRuntime.update(tabId, (prev) => ({
     ...prev,
     running: true,
     activeQueryId: qid,
-    lastExecutedSQL: sqlText,
-    summaries: [startRow, ...prev.summaries.slice(0, 49)],
+    // 独立发起单条分页查询时重置本轮摘要与消息；原地翻页/刷新时保留其他结果集
+    resultSets: replaceResultId ? prev.resultSets : [],
+    activeResultId: replaceResultId ?? null,
+    summaries: replaceResultId ? [startRow, ...prev.summaries.slice(0, 49)] : [startRow],
+    batchMeta: replaceResultId ? prev.batchMeta : { startedAtMs, totalQueries: 1 },
+    messages: replaceResultId ? prev.messages : [],
   }));
 
   const { data, error } = await apiClient.POST('/api/v1/query/page', {
@@ -372,55 +547,210 @@ export async function executePagedInTab(
 
   if (error || !data) {
     const msg = extractApiError(error, '分页查询失败');
+    const finishedAtMs = Date.now();
     tabRuntime.update(tabId, (prev) => ({
       ...prev,
       running: false,
       activeQueryId: null,
       activeBottomTab: 'messages',
+      batchMeta: prev.batchMeta ? { ...prev.batchMeta, finishedAtMs } : null,
       summaries: prev.summaries.map((s) =>
-        s.queryId === qid ? { ...s, status: 'error', errorMessage: msg } : s,
+        s.queryId === qid ? { ...s, status: 'error', hasResult: false, errorMessage: msg } : s,
       ),
-      messages: [...prev.messages.slice(-300), `[${formatTimeStamp()}] 分页查询错误：${msg}`],
+      messages: [
+        ...prev.messages.slice(-299),
+        {
+          id: nextMsgId(),
+          kind: 'statement',
+          sql: sqlText,
+          statusText: `[Err] ${msg}`,
+          isError: true,
+          timestamp: finishedAtMs,
+        },
+      ],
     }));
     return;
   }
 
   const totalMs = data.query_ms + data.fetch_ms;
+  const finishedAtMs = Date.now();
+  const rows = (data.rows ?? []).map((r) => r ?? []);
   useWorkbenchStore.getState().updateTab(tabId, { page: data.page, pageSize: data.page_size });
+
+  tabRuntime.update(tabId, (prev) => {
+    let nextSets = prev.resultSets;
+    let targetIndex = 1;
+    if (replaceResultId) {
+      const idx = prev.resultSets.findIndex((r) => r.id === replaceResultId);
+      if (idx >= 0) {
+        targetIndex = prev.resultSets[idx]!.index;
+        const refreshed = createResultSet({
+          id: qid,
+          index: targetIndex,
+          sql: sqlText,
+          columns: data.columns,
+          rows,
+          hasMorePage: data.has_more,
+          queryMs: data.query_ms,
+          fetchMs: data.fetch_ms,
+          totalMs,
+        });
+        nextSets = prev.resultSets.slice();
+        nextSets[idx] = refreshed;
+      } else {
+        targetIndex = prev.resultSets.length + 1;
+        nextSets = [
+          ...prev.resultSets,
+          createResultSet({
+            id: qid,
+            index: targetIndex,
+            sql: sqlText,
+            columns: data.columns,
+            rows,
+            hasMorePage: data.has_more,
+            queryMs: data.query_ms,
+            fetchMs: data.fetch_ms,
+            totalMs,
+          }),
+        ];
+      }
+    } else {
+      nextSets = [
+        createResultSet({
+          id: qid,
+          index: 1,
+          sql: sqlText,
+          columns: data.columns,
+          rows,
+          hasMorePage: data.has_more,
+          queryMs: data.query_ms,
+          fetchMs: data.fetch_ms,
+          totalMs,
+        }),
+      ];
+    }
+
+    return {
+      ...prev,
+      running: false,
+      activeQueryId: null,
+      resultSets: nextSets,
+      activeResultId: qid,
+      activeBottomTab: 'result',
+      batchMeta: prev.batchMeta ? { ...prev.batchMeta, finishedAtMs } : null,
+      summaries: prev.summaries.map((s) =>
+        s.queryId === qid
+          ? {
+              ...s,
+              status: 'ok',
+              hasResult: true,
+              resultSetId: qid,
+              resultIndex: targetIndex,
+              rowsFetched: rows.length,
+              queryMs: data.query_ms,
+              fetchMs: data.fetch_ms,
+              totalMs,
+            }
+          : s,
+      ),
+      messages: [
+        ...prev.messages.slice(-299),
+        {
+          id: nextMsgId(),
+          kind: 'statement',
+          sql: sqlText,
+          statusText: `OK (结果 ${targetIndex} · 第 ${data.page} 页返回 ${rows.length} 行${data.has_more ? '，有下一页' : '，已到末页'})`,
+          elapsedText: `查询时间: ${formatElapsedSec(totalMs)}`,
+          timestamp: finishedAtMs,
+        },
+      ],
+    };
+  });
+}
+
+/** 原地刷新当前结果集（不清空同页签其他结果集，适用于多结果集场景下点击刷新或编辑提交后刷新） */
+export async function refreshSingleResultSetInTab(
+  tabId: string,
+  resultSetId: string,
+  sqlText: string,
+  params?: Record<string, string>,
+): Promise<void> {
+  const store = useWorkbenchStore.getState();
+  const tab = store.tabs.find((t) => t.id === tabId);
+  if (!tab || !sqlText.trim()) return;
+
+  if (tab.executionMode === 'page') {
+    await executePagedInTab(tabId, sqlText, tab.page, tab.pageSize, params, resultSetId);
+    return;
+  }
+
+  const sid = await ensureTabSession(tabId);
+  if (!sid) return;
+
+  const qid = `q-${Date.now().toString(36)}-r`;
+  const summaryRow: QuerySummaryRow = {
+    queryId: qid,
+    sql: sqlText,
+    status: 'running',
+    hasResult: true,
+    resultSetId,
+    rowsFetched: 0,
+    affectedRows: 0,
+    queryMs: 0,
+    fetchMs: 0,
+    totalMs: 0,
+    timestamp: Date.now(),
+  };
+
+  tabRuntime.update(tabId, (prev) => ({
+    ...prev,
+    running: true,
+    activeQueryId: qid,
+    summaries: [...prev.summaries, summaryRow],
+  }));
+
+  await new Promise<StreamJobOutcome>((resolve) => {
+    activeJobsByQueryId.set(qid, { tabId, sql: sqlText, replaceResultId: resultSetId, resolve });
+    const sent = streamWS.send(
+      'query.start',
+      {
+        query_id: qid,
+        session_id: sid,
+        sql: sqlText,
+        params,
+        chunk_size: 500,
+      },
+      `start-${qid}`,
+    );
+    if (!sent) {
+      activeJobsByQueryId.delete(qid);
+      tabRuntime.update(tabId, (prev) => ({
+        ...prev,
+        running: false,
+        activeQueryId: null,
+        activeBottomTab: 'messages',
+        summaries: prev.summaries.map((s) =>
+          s.queryId === qid ? { ...s, status: 'error', errorMessage: 'WebSocket 尚未就绪，请稍后重试' } : s,
+        ),
+      }));
+      appendMessage(tabId, {
+        kind: 'error',
+        sql: sqlText,
+        statusText: '发送失败：WebSocket 尚未连接',
+        isError: true,
+      });
+      resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
+    }
+  });
+
   tabRuntime.update(tabId, (prev) => ({
     ...prev,
     running: false,
     activeQueryId: null,
-    columns: data.columns,
-    rows: (data.rows ?? []).map((r) => r ?? []),
-    rowsVersion: prev.rowsVersion + 1,
-    hasMorePage: data.has_more,
-    activeBottomTab: 'result',
-    editMode: false,
-    editPlan: null,
-    dirtyCells: {},
-    insertedRows: [],
-    deletedRowIndices: [],
-    summaries: prev.summaries.map((s) =>
-      s.queryId === qid
-        ? {
-            ...s,
-            status: 'ok',
-            rowsFetched: data.rows.length,
-            queryMs: data.query_ms,
-            fetchMs: data.fetch_ms,
-            totalMs,
-          }
-        : s,
-    ),
-    messages: [
-      ...prev.messages.slice(-300),
-      `[${formatTimeStamp()}] 第 ${data.page} 页返回 ${data.rows.length} 行（${data.has_more ? '有下一页' : '已到末页'}，耗时 ${totalMs}ms）`,
-    ],
   }));
 }
 
-/** 按顺序在指定页签内执行切分好的语句列表（支持流式与分页双模式） */
+/** 按顺序在指定页签内执行切分好的多条语句（支持多结果集、查询与修改混合、Navicat 摘要与消息） */
 export async function runStatementsInTab(
   tabId: string,
   statements: SplitStatementItem[],
@@ -444,13 +774,22 @@ export async function runStatementsInTab(
   const sid = await ensureTabSession(tabId);
   if (!sid) return;
 
+  const batchStartedAt = Date.now();
   cancelledQueues.delete(tabId);
+  // 新一轮执行：清空上一轮结果集/摘要/消息，保留干净的本轮多结果与摘要视图
   tabRuntime.update(tabId, (prev) => ({
     ...prev,
     running: true,
+    activeQueryId: null,
+    resultSets: [],
+    activeResultId: null,
     summaries: [],
+    batchMeta: {
+      startedAtMs: batchStartedAt,
+      totalQueries: statements.length,
+    },
+    messages: [],
   }));
-  appendLog(tabId, `开始执行 ${statements.length} 条语句...`);
 
   let batchHasResult = false;
   let batchExecuted = 0;
@@ -462,7 +801,10 @@ export async function runStatementsInTab(
   for (let i = 0; i < statements.length; i++) {
     if (cancelledQueues.has(tabId)) {
       batchWasCancelled = true;
-      appendLog(tabId, `已取消后续 ${statements.length - i} 条语句`);
+      appendMessage(tabId, {
+        kind: 'info',
+        statusText: `已取消后续 ${statements.length - i} 条未执行语句`,
+      });
       break;
     }
     const stmt = statements[i]!;
@@ -472,6 +814,7 @@ export async function runStatementsInTab(
       queryId: qid,
       sql: stmt.span.sql,
       status: 'running',
+      hasResult: false,
       rowsFetched: 0,
       affectedRows: 0,
       queryMs: 0,
@@ -510,7 +853,12 @@ export async function runStatementsInTab(
             s.queryId === qid ? { ...s, status: 'error', errorMessage: 'WebSocket 尚未就绪，请稍后重试' } : s,
           ),
         }));
-        appendLog(tabId, '发送失败：WebSocket 尚未连接');
+        appendMessage(tabId, {
+          kind: 'error',
+          sql: stmt.span.sql,
+          statusText: '发送失败：WebSocket 尚未连接',
+          isError: true,
+        });
         resolve({ ok: false, hasResult: false, affectedRows: 0, rowsFetched: 0, totalMs: 0 });
       }
     });
@@ -518,7 +866,10 @@ export async function runStatementsInTab(
     if (!outcome.ok) {
       batchHadError = true;
       if (i + 1 < statements.length && !cancelledQueues.has(tabId)) {
-        appendLog(tabId, `第 ${i + 1} 条语句执行中止，已停止执行剩余 ${statements.length - i - 1} 条语句`);
+        appendMessage(tabId, {
+          kind: 'info',
+          statusText: `第 ${i + 1} 条语句执行中止，已安全停止后续 ${statements.length - i - 1} 条语句`,
+        });
       }
       break;
     }
@@ -532,15 +883,30 @@ export async function runStatementsInTab(
     batchWasCancelled = true;
   }
   cancelledQueues.delete(tabId);
-  tabRuntime.update(tabId, (prev) => ({
-    ...prev,
-    running: false,
-    activeQueryId: null,
-    // 若整批纯 DML/DDL 无结果集，确保停在「摘要」让用户立刻看到执行结果
-    activeBottomTab: !batchHasResult && !batchHadError && batchExecuted > 0 ? 'summary' : prev.activeBottomTab,
-  }));
+  const batchFinishedAt = Date.now();
 
-  // 对纯 DML/DDL（如 UPDATE/INSERT/DELETE/DDL）弹即时成功反馈，彻底消除“以为没执行而连点两次”的风险
+  tabRuntime.update(tabId, (prev) => {
+    let nextBottomTab = prev.activeBottomTab;
+    if (batchHadError) {
+      nextBottomTab = 'messages';
+    } else if (!batchHasResult && batchExecuted > 0) {
+      // 若整批纯 DML/DDL 无结果集，停在「摘要」让用户立刻看到全部影响行数
+      nextBottomTab = 'summary';
+    } else if (batchHasResult && prev.resultSets.length > 0 && prev.activeBottomTab !== 'summary' && prev.activeBottomTab !== 'messages') {
+      nextBottomTab = 'result';
+    }
+    return {
+      ...prev,
+      running: false,
+      activeQueryId: null,
+      batchMeta: prev.batchMeta
+        ? { ...prev.batchMeta, finishedAtMs: batchFinishedAt }
+        : { startedAtMs: batchStartedAt, finishedAtMs: batchFinishedAt, totalQueries: statements.length },
+      activeBottomTab: nextBottomTab,
+    };
+  });
+
+  // 对纯 DML/DDL 或混合执行中的写操作给予清晰反馈
   if (!batchHasResult && !batchHadError && !batchWasCancelled && batchExecuted > 0) {
     if (batchExecuted === 1) {
       toast.success(`执行成功：影响 ${batchAffected.toLocaleString()} 行（${batchTotalMs}ms）`);
@@ -556,5 +922,8 @@ export function cancelActiveQueryInTab(tabId: string): void {
   const rt = tabRuntime.get(tabId);
   if (!rt.activeQueryId) return;
   streamWS.send('query.cancel', { query_id: rt.activeQueryId }, `cancel-${rt.activeQueryId}`);
-  appendLog(tabId, `已发送中止信号 (${rt.activeQueryId})...`);
+  appendMessage(tabId, {
+    kind: 'info',
+    statusText: `已发送驱动级中止信号 (${rt.activeQueryId})...`,
+  });
 }

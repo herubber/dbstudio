@@ -12,8 +12,11 @@ function newId(prefix: string): string {
 /** 飞行中会话建连 Promise 去重表：彻底消灭 React StrictMode 或并发 ensureTabSession 引发的 409 Conflict */
 const inFlightSessionOpens = new Map<string, Promise<string | null>>();
 
-/** 打开或收养一个页签对应的持久会话（刷新后自动凭原 session_id 收养未提交事务） */
-export async function ensureTabSession(tabId: string): Promise<string | null> {
+/** 打开或收养一个页签对应的持久会话（刷新或 WS 重连后自动凭原 session_id 收养未提交事务或无缝重建） */
+export async function ensureTabSession(
+  tabId: string,
+  opts?: { forceReclaim?: boolean; silent?: boolean },
+): Promise<string | null> {
   const existingPromise = inFlightSessionOpens.get(tabId);
   if (existingPromise) {
     return existingPromise;
@@ -22,12 +25,14 @@ export async function ensureTabSession(tabId: string): Promise<string | null> {
   const store = useWorkbenchStore.getState();
   const tab = store.tabs.find((t) => t.id === tabId);
   if (!tab) return null;
-  if (tab.sessionStatus === 'open' && tab.sessionId) {
+  if (!opts?.forceReclaim && tab.sessionStatus === 'open' && tab.sessionId) {
     return tab.sessionId;
   }
 
   const task = (async (): Promise<string | null> => {
-    store.updateTab(tabId, { sessionStatus: 'connecting', sessionError: undefined });
+    if (!opts?.silent) {
+      store.updateTab(tabId, { sessionStatus: 'connecting', sessionError: undefined });
+    }
     const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
       body: {
         session_id: tab.sessionId,
@@ -41,7 +46,9 @@ export async function ensureTabSession(tabId: string): Promise<string | null> {
     if (error || !data) {
       const msg = extractApiError(error, '建立数据库会话失败');
       store.updateTab(tabId, { sessionStatus: 'failed', sessionError: msg });
-      toast.error('会话连接失败', msg);
+      if (!opts?.silent) {
+        toast.error('会话连接失败', msg);
+      }
       return null;
     }
 
@@ -346,13 +353,92 @@ export function openDBAMonitorTab(opts?: {
   return tabId;
 }
 
-/** 刷新或 WS 重连后，自动重新连接所有非主动断开的页签（宽限期内同 ID 零感收养） */
-export async function restoreTabsAfterReconnect(): Promise<void> {
+/** 打开存储过程/函数/触发器专属 IDE 编辑器与断点调试页签 */
+export function openRoutineEditorTab(
+  conn: ConnectionProfile,
+  database: string,
+  schema: string,
+  opts: {
+    mode: 'create' | 'edit';
+    kind: 'function' | 'procedure' | 'trigger';
+    name?: string;
+    oid?: string;
+    initialPanel?: 'params' | 'debug';
+  },
+): string {
+  const store = useWorkbenchStore.getState();
+  const dbName = database || conn.database || '';
+  const connId = conn.conn_id ?? '';
+  // 编辑已有程序体时优先复用已打开的同对象页签
+  if (opts.mode === 'edit' && opts.name) {
+    const existing = store.tabs.find(
+      (t) =>
+        t.kind === 'routine-editor' &&
+        t.connId === connId &&
+        t.database === dbName &&
+        t.schema === schema &&
+        t.routineKind === opts.kind &&
+        t.routineName === opts.name &&
+        (!opts.oid || t.routineOID === opts.oid),
+    );
+    if (existing) {
+      if (opts.initialPanel) {
+        store.updateTab(existing.id, { routineInitialPanel: opts.initialPanel });
+      }
+      store.setActiveTab(existing.id);
+      return existing.id;
+    }
+  }
+
+  const tabId = newId('rt');
+  const sessionId = newId('sess');
+  const kindLabel =
+    opts.kind === 'procedure' ? '过程' : opts.kind === 'trigger' ? '触发器' : '函数';
+  const title =
+    opts.mode === 'create'
+      ? `新建${kindLabel}`
+      : schema
+        ? `${schema}.${opts.name}`
+        : (opts.name ?? kindLabel);
+
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'routine-editor',
+    title,
+    connId,
+    connName: conn.name,
+    driver: conn.driver,
+    database: dbName,
+    schema,
+    routineKind: opts.kind,
+    routineName: opts.name ?? '',
+    routineOID: opts.oid ?? '',
+    routineMode: opts.mode,
+    routineInitialPanel: opts.initialPanel ?? 'params',
+    sql: '',
+    sessionId,
+    sessionStatus: 'connecting',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  store.addTab(tab);
+  void ensureTabSession(tabId);
+  return tabId;
+}
+
+/** 刷新或 WS 重连后，自动重新认领/重连所有非主动断开的页签（宽限期内同 ID 零感收养，超期或重启后无缝重建） */
+export async function restoreTabsAfterReconnect(reclaimAll = true): Promise<void> {
   const tabs = useWorkbenchStore.getState().tabs;
   for (const t of tabs) {
     if (t.kind === 'text' || t.kind === 'compare' || t.kind === 'dba-monitor') continue;
-    if (t.sessionStatus !== 'disconnected' && t.sessionStatus !== 'open') {
-      await ensureTabSession(t.id);
+    if (t.sessionStatus === 'disconnected') continue;
+    if (reclaimAll || t.sessionStatus !== 'open') {
+      await ensureTabSession(t.id, {
+        forceReclaim: reclaimAll,
+        silent: t.sessionStatus === 'open',
+      });
     }
   }
 }

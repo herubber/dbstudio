@@ -332,18 +332,24 @@ func (mysqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 				continue
 			}
 			kind := KindFunction
+			subKind := "scalar"
 			if strings.EqualFold(valStr(r, 2), "PROCEDURE") {
 				kind = KindProcedure
+				subKind = "procedure"
 			}
 			params := paramMap[strings.ToLower(name)]
 			out = append(out, RoutineInfo{
-				Schema:     valStr(r, 0),
-				Name:       name,
-				Kind:       kind,
-				Params:     params,
-				Signature:  formatRoutineSignature(name, params),
-				ReturnType: strings.TrimSpace(valStr(r, 3)),
-				Comment:    strings.TrimSpace(valStr(r, 4)),
+				Schema:       valStr(r, 0),
+				Name:         name,
+				Kind:         kind,
+				SpecificName: name,
+				Language:     "sql",
+				Status:       "VALID",
+				SubKind:      subKind,
+				Params:       params,
+				Signature:    formatRoutineSignature(name, params),
+				ReturnType:   strings.TrimSpace(valStr(r, 3)),
+				Comment:      strings.TrimSpace(valStr(r, 4)),
 			})
 		}
 	}

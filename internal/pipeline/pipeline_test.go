@@ -237,3 +237,107 @@ func TestPipeline7In1FullFlow(t *testing.T) {
 		t.Fatalf("在线传输失败: %+v", trRec)
 	}
 }
+
+func TestReservedKeywordTableBackupRestoreAndMSSQLQuoting(t *testing.T) {
+	// 1. 验证 MSSQL 机器执行表引用与批量写入 SQL 均强制加方括号，免疫 User/Order/Group 等保留字
+	if ref := quoteExecTableRef("dbo", "User", core.DialectSQLServer); ref != "[dbo].[User]" {
+		t.Fatalf("MSSQL 表引用应强制加方括号，实际 %q", ref)
+	}
+	msInsert := BuildBatchWriteSQL(
+		core.DialectSQLServer, "dbo", "User",
+		[]string{"Id", "User", "Order", "Group"},
+		[][]core.Value{{core.Int64Value(1), core.TextValue("admin"), core.Int64Value(10), core.TextValue("ops")}},
+		"insert", nil,
+	)
+	if !strings.Contains(msInsert, "INSERT INTO [dbo].[User] ([Id], [User], [Order], [Group])") {
+		t.Fatalf("MSSQL INSERT 未对保留字表/列强制加引号: %s", msInsert)
+	}
+	msUpsert := BuildBatchWriteSQL(
+		core.DialectSQLServer, "dbo", "User",
+		[]string{"Id", "User", "Order"},
+		[][]core.Value{{core.Int64Value(1), core.TextValue("admin"), core.Int64Value(10)}},
+		"upsert", []string{"Id"},
+	)
+	if !strings.Contains(msUpsert, "MERGE INTO [dbo].[User] AS T") || !strings.Contains(msUpsert, "T.[User] = S.[User]") {
+		t.Fatalf("MSSQL MERGE 未对保留字表/列强制加引号: %s", msUpsert)
+	}
+
+	// 2. 端到端验证：包含保留字表名与列名（User / Order / Group / Select）的完整备份与恢复
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := storage.Open(filepath.Join(tmp, "cfg"), nil)
+	if err != nil {
+		t.Fatalf("打开配置库失败: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	reg := driver.NewDefaultRegistry()
+	sessions := session.NewManager(reg, store, 0)
+	cat := catalog.NewService(sessions)
+	jm := job.NewManager(tmp)
+	svc := NewService(sessions, cat, jm, tmp)
+
+	srcConn, err := store.SaveConnection(ctx, core.ConnectionProfile{Name: "SrcKw", Driver: core.DialectSQLite, FilePath: filepath.Join(tmp, "src.db")})
+	if err != nil {
+		t.Fatalf("保存源连接失败: %v", err)
+	}
+	dstConn, err := store.SaveConnection(ctx, core.ConnectionProfile{Name: "DstKw", Driver: core.DialectSQLite, FilePath: filepath.Join(tmp, "dst.db")})
+	if err != nil {
+		t.Fatalf("保存目标连接失败: %v", err)
+	}
+
+	openSrc, err := sessions.Open(ctx, session.OpenOptions{ConnID: srcConn.ConnID, Mode: session.ModeEphemeral})
+	if err != nil {
+		t.Fatalf("连接源库失败: %v", err)
+	}
+	_ = sessions.WithConn(ctx, openSrc.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		for _, st := range []string{
+			`CREATE TABLE "User" ("Id" INTEGER PRIMARY KEY, "User" TEXT, "Order" INTEGER, "Group" TEXT, "Select" TEXT)`,
+			`CREATE TABLE "Order" ("Id" INTEGER PRIMARY KEY, "User" TEXT)`,
+			`INSERT INTO "User" VALUES (1, 'alice', 99, 'dev', 'ok')`,
+			`INSERT INTO "Order" VALUES (100, 'alice')`,
+		} {
+			if _, e := conn.ExecPlain(ctx, st); e != nil {
+				t.Fatalf("初始化保留字表失败 (%s): %v", st, e)
+			}
+		}
+		return nil
+	})
+	sessions.Close(ctx, openSrc.SessionID)
+
+	bkJob, err := svc.StartBackup(BackupRequest{ConnID: srcConn.ConnID})
+	if err != nil {
+		t.Fatalf("提交备份失败: %v", err)
+	}
+	bkRec := waitJobDone(t, jm, bkJob.ID)
+	if bkRec.Status != job.StatusCompleted || bkRec.RowsDone != 2 {
+		t.Fatalf("保留字表备份失败: %+v", bkRec)
+	}
+
+	bakPath, _, ok := jm.ArtifactInfo(bkJob.ID)
+	if !ok {
+		t.Fatalf("未生成备份文件")
+	}
+	f, err := os.Open(bakPath)
+	if err != nil {
+		t.Fatalf("打开备份文件失败: %v", err)
+	}
+	upID, _, _, err := svc.SaveUpload("kw.dbbak", f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("暂存备份失败: %v", err)
+	}
+
+	rsJob, err := svc.StartRestore(RestoreRequest{
+		UploadID:     upID,
+		TargetConnID: dstConn.ConnID,
+		DropIfExists: true,
+	})
+	if err != nil {
+		t.Fatalf("提交恢复失败: %v", err)
+	}
+	rsRec := waitJobDone(t, jm, rsJob.ID)
+	if rsRec.Status != job.StatusCompleted || rsRec.RowsDone != 2 {
+		t.Fatalf("保留字表恢复失败: %+v", rsRec)
+	}
+}

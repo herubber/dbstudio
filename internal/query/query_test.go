@@ -143,6 +143,21 @@ func TestRunnerCompleterAndOptimisticEditorOnSQLite(t *testing.T) {
 		t.Fatalf("第2页分页结果异常: p2=%+v err=%v", p2, err)
 	}
 
+	// 3b. 无 FROM 标量查询 `select 1, 2;` 与自带 LIMIT 查询在分页模式与流式模式下均应正常返回
+	pScalar, err := runner.ExecutePage(ctx, PageRequest{SessionID: sid, SQL: "select 1, 2;", Page: 1, PageSize: 50})
+	if err != nil || len(pScalar.Columns) != 2 || len(pScalar.Rows) != 1 || pScalar.HasMore {
+		t.Fatalf("select 1, 2 分页模式执行异常: resp=%+v err=%v", pScalar, err)
+	}
+	pLimited, err := runner.ExecutePage(ctx, PageRequest{SessionID: sid, SQL: "SELECT * FROM products ORDER BY id LIMIT 2", Page: 1, PageSize: 1})
+	if err != nil || len(pLimited.Rows) != 1 || !pLimited.HasMore {
+		t.Fatalf("自带 LIMIT 查询游标切片分页异常: resp=%+v err=%v", pLimited, err)
+	}
+	scalarSink := &memSink{}
+	scalarSum := runner.ExecuteStream(ctx, StreamRequest{SessionID: sid, SQL: "select 1, 2;"}, scalarSink)
+	if scalarSum.Status != "ok" || !scalarSum.HasResult || len(scalarSink.cols) != 2 || len(scalarSink.rows) != 1 {
+		t.Fatalf("select 1, 2 流式模式执行异常: sum=%+v cols=%d rows=%d", scalarSum, len(scalarSink.cols), len(scalarSink.rows))
+	}
+
 	// 4. 方言智能补全（验证 alias. 上下文命中真实列 + FROM 尾随空格上下文命中真实表）
 	cAlias, err := comp.Complete(ctx, CompletionRequest{
 		SessionID: sid,

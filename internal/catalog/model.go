@@ -130,20 +130,26 @@ type TableSchema struct {
 
 // RoutineParam 存储过程或自定义函数的单个参数定义
 type RoutineParam struct {
-	Name string `json:"name"`
-	Type string `json:"type,omitempty"`
-	Mode string `json:"mode,omitempty"` // IN | OUT | INOUT
+	Name        string `json:"name"`
+	Type        string `json:"type,omitempty"`
+	Mode        string `json:"mode,omitempty"`         // IN | OUT | INOUT | VARIADIC
+	DefaultExpr string `json:"default_expr,omitempty"` // 参数默认值表达式（若声明）
 }
 
-// RoutineInfo 函数/存储过程/触发器目录条目（含可选参数签名与注释，兼容对象树与智能补全）
+// RoutineInfo 函数/存储过程/触发器目录条目（含可选参数签名、语言、状态与 OID，兼容对象树、智能补全与调试器）
 type RoutineInfo struct {
-	Schema     string         `json:"schema,omitempty"`
-	Name       string         `json:"name"`
-	Kind       RoutineKind    `json:"kind" enum:"function,procedure,trigger"`
-	Params     []RoutineParam `json:"params,omitempty"`
-	Signature  string         `json:"signature,omitempty"`
-	ReturnType string         `json:"return_type,omitempty"`
-	Comment    string         `json:"comment,omitempty"`
+	Schema       string         `json:"schema,omitempty"`
+	Name         string         `json:"name"`
+	Kind         RoutineKind    `json:"kind" enum:"function,procedure,trigger"`
+	OID          string         `json:"oid,omitempty"`           // PG pg_proc.oid / MSSQL object_id / Oracle OBJECT_ID
+	SpecificName string         `json:"specific_name,omitempty"` // 区分同名重载的唯一标识或身份参数串
+	Language     string         `json:"language,omitempty"`      // plpgsql / sql / plsql / tsql / mysql
+	Status       string         `json:"status,omitempty"`        // VALID / INVALID（Oracle / DM 等支持对象有效性）
+	SubKind      string         `json:"sub_kind,omitempty"`      // scalar / table / procedure / trigger
+	Params       []RoutineParam `json:"params,omitempty"`
+	Signature    string         `json:"signature,omitempty"`
+	ReturnType   string         `json:"return_type,omitempty"`
+	Comment      string         `json:"comment,omitempty"`
 }
 
 // LiveFunctionInfo 运行时活体自省采集的当前实例内置/扩展函数或系统过程

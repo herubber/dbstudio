@@ -157,13 +157,13 @@ func newBatchTableWriterWithOpts(
 	dialectID core.DialectId,
 	opts BatchWriterOptions,
 ) *batchTableWriter {
-	tblRef := dialect.QuoteQualified(opts.Schema, opts.Table, "", dialectID, core.QuoteAuto)
+	tblRef := dialect.QuoteQualified(opts.Schema, opts.Table, "", dialectID, core.QuoteAlways)
 	if dialectID.Family() == core.FamilySQLite {
-		tblRef = dialect.QuoteIdent(opts.Table, dialectID, core.QuoteAuto)
+		tblRef = dialect.QuoteIdent(opts.Table, dialectID, core.QuoteAlways)
 	}
 	qCols := make([]string, len(opts.Columns))
 	for i, c := range opts.Columns {
-		qCols[i] = dialect.QuoteIdent(c, dialectID, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, dialectID, core.QuoteAlways)
 	}
 	mode := strings.ToLower(strings.TrimSpace(opts.ConflictMode))
 	if mode == "" {
@@ -290,13 +290,13 @@ func BuildBatchWriteSQL(
 	conflictMode string,
 	conflictKeys []string,
 ) string {
-	tblRef := dialect.QuoteQualified(schema, table, "", d, core.QuoteAuto)
+	tblRef := dialect.QuoteQualified(schema, table, "", d, core.QuoteAlways)
 	if d.Family() == core.FamilySQLite {
-		tblRef = dialect.QuoteIdent(table, d, core.QuoteAuto)
+		tblRef = dialect.QuoteIdent(table, d, core.QuoteAlways)
 	}
 	qCols := make([]string, len(columns))
 	for i, c := range columns {
-		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAlways)
 	}
 	colListSQL := strings.Join(qCols, ", ")
 	mode := strings.ToLower(strings.TrimSpace(conflictMode))
@@ -362,7 +362,7 @@ func BuildBatchWriteSQL(
 			if len(validKeys) > 0 {
 				qKeys := make([]string, len(validKeys))
 				for i, k := range validKeys {
-					qKeys[i] = dialect.QuoteIdent(k, d, core.QuoteAuto)
+					qKeys[i] = dialect.QuoteIdent(k, d, core.QuoteAlways)
 				}
 				fmt.Fprintf(&b, " ON CONFLICT (%s) DO NOTHING", strings.Join(qKeys, ", "))
 			} else {
@@ -375,14 +375,14 @@ func BuildBatchWriteSQL(
 			if len(validKeys) > 0 {
 				qKeys := make([]string, len(validKeys))
 				for i, k := range validKeys {
-					qKeys[i] = dialect.QuoteIdent(k, d, core.QuoteAuto)
+					qKeys[i] = dialect.QuoteIdent(k, d, core.QuoteAlways)
 				}
 				if len(nonKeyCols) == 0 {
 					fmt.Fprintf(&b, " ON CONFLICT (%s) DO NOTHING", strings.Join(qKeys, ", "))
 				} else {
 					sets := make([]string, len(nonKeyCols))
 					for i, c := range nonKeyCols {
-						qc := dialect.QuoteIdent(c, d, core.QuoteAuto)
+						qc := dialect.QuoteIdent(c, d, core.QuoteAlways)
 						sets[i] = fmt.Sprintf("%s = EXCLUDED.%s", qc, qc)
 					}
 					fmt.Fprintf(&b, " ON CONFLICT (%s) DO UPDATE SET %s", strings.Join(qKeys, ", "), strings.Join(sets, ", "))
@@ -395,7 +395,7 @@ func BuildBatchWriteSQL(
 			}
 			sets := make([]string, len(updCols))
 			for i, c := range updCols {
-				qc := dialect.QuoteIdent(c, d, core.QuoteAuto)
+				qc := dialect.QuoteIdent(c, d, core.QuoteAlways)
 				sets[i] = fmt.Sprintf("%s = VALUES(%s)", qc, qc)
 			}
 			fmt.Fprintf(&b, " ON DUPLICATE KEY UPDATE %s", strings.Join(sets, ", "))
@@ -419,7 +419,7 @@ func buildMergeWriteSQL(
 
 	onConds := make([]string, len(validKeys))
 	for i, k := range validKeys {
-		qk := dialect.QuoteIdent(k, d, core.QuoteAuto)
+		qk := dialect.QuoteIdent(k, d, core.QuoteAlways)
 		onConds[i] = fmt.Sprintf("T.%s = S.%s", qk, qk)
 	}
 	srcInsertVals := make([]string, len(qCols))
@@ -473,7 +473,7 @@ func buildMergeWriteSQL(
 	if doUpdate && len(nonKeyCols) > 0 {
 		sets := make([]string, len(nonKeyCols))
 		for i, c := range nonKeyCols {
-			qc := dialect.QuoteIdent(c, d, core.QuoteAuto)
+			qc := dialect.QuoteIdent(c, d, core.QuoteAlways)
 			sets[i] = fmt.Sprintf("T.%s = S.%s", qc, qc)
 		}
 		fmt.Fprintf(&b, " WHEN MATCHED THEN UPDATE SET %s", strings.Join(sets, ", "))

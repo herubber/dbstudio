@@ -107,44 +107,50 @@ func (p ConnectionProfile) Sanitized() ConnectionProfile {
 
 // Capabilities 驱动/会话能力清单，直接驱动 Web 与 TUI 降级开关
 type Capabilities struct {
-	Editable        bool `json:"editable" doc:"是否支持结果网格直接编辑"`
-	Transactions    bool `json:"transactions" doc:"是否支持显式事务控制"`
-	Explain         bool `json:"explain" doc:"是否支持 EXPLAIN"`
-	ExplainAnalyze  bool `json:"explain_analyze" doc:"是否支持 EXPLAIN ANALYZE"`
-	Routines        bool `json:"routines" doc:"是否支持存储过程/函数"`
-	Views           bool `json:"views" doc:"是否支持视图"`
-	Sequences       bool `json:"sequences" doc:"是否支持序列"`
-	StreamingCancel bool `json:"streaming_cancel" doc:"是否支持驱动级真取消长查询"`
-	ServerCursors   bool `json:"server_cursors" doc:"是否支持流式游标"`
+	Editable         bool   `json:"editable" doc:"是否支持结果网格直接编辑"`
+	Transactions     bool   `json:"transactions" doc:"是否支持显式事务控制"`
+	Explain          bool   `json:"explain" doc:"是否支持 EXPLAIN"`
+	ExplainAnalyze   bool   `json:"explain_analyze" doc:"是否支持 EXPLAIN ANALYZE"`
+	Routines         bool   `json:"routines" doc:"是否支持存储过程/函数"`
+	RoutineDebugMode string `json:"routine_debug_mode,omitempty" enum:"native,instrumented,none" doc:"存储过程调试模式：native 原生断点 / instrumented 沙箱插桩 / none 不支持"`
+	RoutineOutput    bool   `json:"routine_output,omitempty" doc:"是否支持过程日志实时输出（RAISE NOTICE / DBMS_OUTPUT / PRINT）"`
+	Views            bool   `json:"views" doc:"是否支持视图"`
+	Sequences        bool   `json:"sequences" doc:"是否支持序列"`
+	StreamingCancel  bool   `json:"streaming_cancel" doc:"是否支持驱动级真取消长查询"`
+	ServerCursors    bool   `json:"server_cursors" doc:"是否支持流式游标"`
 }
 
 // DefaultCapabilities 标准 OLTP 关系库默认全能力
 func DefaultCapabilities() Capabilities {
 	return Capabilities{
-		Editable:        true,
-		Transactions:    true,
-		Explain:         true,
-		ExplainAnalyze:  true,
-		Routines:        true,
-		Views:           true,
-		Sequences:       true,
-		StreamingCancel: true,
-		ServerCursors:   true,
+		Editable:         true,
+		Transactions:     true,
+		Explain:          true,
+		ExplainAnalyze:   true,
+		Routines:         true,
+		RoutineDebugMode: "none",
+		RoutineOutput:    false,
+		Views:            true,
+		Sequences:        true,
+		StreamingCancel:  true,
+		ServerCursors:    true,
 	}
 }
 
 // AnalyticReadonlyCapabilities 分析型只读库默认降级能力（ClickHouse/Doris/StarRocks 等）
 func AnalyticReadonlyCapabilities() Capabilities {
 	return Capabilities{
-		Editable:        false,
-		Transactions:    false,
-		Explain:         true,
-		ExplainAnalyze:  false,
-		Routines:        false,
-		Views:           true,
-		Sequences:       false,
-		StreamingCancel: false,
-		ServerCursors:   false,
+		Editable:         false,
+		Transactions:     false,
+		Explain:          true,
+		ExplainAnalyze:   false,
+		Routines:         false,
+		RoutineDebugMode: "none",
+		RoutineOutput:    false,
+		Views:            true,
+		Sequences:        false,
+		StreamingCancel:  false,
+		ServerCursors:    false,
 	}
 }
 

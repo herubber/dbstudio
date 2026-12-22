@@ -24,6 +24,8 @@ const (
 	ConnectTimeout = 15 * time.Second
 	// DefaultOrphanTTL WS 断连后持久业务会话的默认宽限期（5 分钟，环境变量 DBSTUDIO_SESSION_TTL_SECS 可覆写）
 	DefaultOrphanTTL = 300 * time.Second
+	// DefaultIdlePingThreshold 非事务空闲会话触发底层物理连接探活与无感重连的默认阈值
+	DefaultIdlePingThreshold = 90 * time.Second
 )
 
 // SessionMode 显式区分三类会话生命周期（从 Day 1 解耦维护连接、瞬态弹窗与持久业务页签）
@@ -92,8 +94,9 @@ type sessionEntry struct {
 	closed          bool
 
 	// execMu 序列化单条物理连接上的数据库 IO（查询/事务/切库）；取消查询不获取此锁
-	execMu sync.Mutex
-	conn   driver.Conn
+	execMu     sync.Mutex
+	conn       driver.Conn
+	lastUsedAt time.Time
 }
 
 func (e *sessionEntry) isDisposable() bool {
@@ -114,9 +117,10 @@ func (e *sessionEntry) summary() SessionSummary {
 
 // Manager 应用侧数据库会话管理器（全局短锁 + 每会话独立锁 + 锁外建连 + 断连宽限期收养）
 type Manager struct {
-	drivers *driver.Registry
-	store   *storage.Store
-	ttl     time.Duration
+	drivers           *driver.Registry
+	store             *storage.Store
+	ttl               time.Duration
+	idlePingThreshold time.Duration
 
 	mu          sync.Mutex
 	sessions    map[string]*sessionEntry
@@ -130,12 +134,13 @@ func NewManager(drivers *driver.Registry, store *storage.Store, ttl time.Duratio
 		ttl = resolveTTLFromEnv()
 	}
 	return &Manager{
-		drivers:     drivers,
-		store:       store,
-		ttl:         ttl,
-		sessions:    make(map[string]*sessionEntry),
-		opening:     make(map[string]struct{}),
-		deadClients: make(map[string]time.Time),
+		drivers:           drivers,
+		store:             store,
+		ttl:               ttl,
+		idlePingThreshold: DefaultIdlePingThreshold,
+		sessions:          make(map[string]*sessionEntry),
+		opening:           make(map[string]struct{}),
+		deadClients:       make(map[string]time.Time),
 	}
 }
 
@@ -190,7 +195,23 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 	if existing, ok := m.sessions[sid]; ok {
 		existing.metaMu.Lock()
 		if existing.orphanUntil == nil {
-			// 会话仍被活跃客户端持有，拒绝抢占
+			// 同一个客户端重复确认（如心跳重检或幂等收养）直接返回当前会话，不同客户端则拒绝抢占
+			if opts.OwnerClientID != "" && existing.ownerClientID == opts.OwnerClientID {
+				res := OpenResult{
+					SessionID:     existing.id,
+					ConnID:        existing.connID,
+					Mode:          existing.mode,
+					Dialect:       existing.dialect,
+					Database:      existing.currentDatabase,
+					ServerVersion: existing.serverVersion,
+					Capabilities:  existing.capabilities,
+					Adopted:       true,
+					Tx:            existing.tx.clone(),
+				}
+				existing.metaMu.Unlock()
+				m.mu.Unlock()
+				return res, nil
+			}
 			existing.metaMu.Unlock()
 			m.mu.Unlock()
 			return OpenResult{}, core.NewError(core.CodeConflict, "会话正在使用中，禁止重复打开: "+sid, nil)
@@ -256,6 +277,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 		ownerClientID:   opts.OwnerClientID,
 		tx:              defaultTxSnapshot(),
 		conn:            conn,
+		lastUsedAt:      time.Now(),
 	}
 
 	// 4. 线性化登记：校验 WS 客户端是否在建连飞行期间已经断开（彻底消灭飞行中僵尸连接竞态）
@@ -569,6 +591,7 @@ func (m *Manager) ListSessions() []SessionSummary {
 }
 
 // WithConn 在会话独立执行锁内安全借出物理连接执行任意操作（供 catalog/query/pipeline 复用）
+// 当会话处于非事务空闲态且长时间未活动时，自动探活并在底层 TCP 已断时无感重连（活跃事务态绝不静默重连以保护事务语义）。
 func (m *Manager) WithConn(ctx context.Context, sessionID string, fn func(conn driver.Conn, meta SessionSummary) error) error {
 	entry, err := m.getEntry(sessionID)
 	if err != nil {
@@ -583,9 +606,56 @@ func (m *Manager) WithConn(ctx context.Context, sessionID string, fn func(conn d
 		return core.NewError(core.CodeNotFound, "会话已关闭: "+sessionID, nil)
 	}
 	snap := entry.summaryLocked()
+	prof := entry.profile.Clone()
+	if entry.currentDatabase != "" {
+		prof.Database = entry.currentDatabase
+	}
 	entry.metaMu.Unlock()
 
-	return fn(entry.conn, snap)
+	threshold := m.idlePingThreshold
+	if threshold <= 0 {
+		threshold = DefaultIdlePingThreshold
+	}
+	if snap.Tx.State == TxIdle && !entry.lastUsedAt.IsZero() && time.Since(entry.lastUsedAt) >= threshold {
+		pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+		pingErr := entry.conn.Ping(pingCtx)
+		pingCancel()
+		if pingErr != nil {
+			slog.Warn("检测到空闲数据库物理连接已断开，正在尝试无感重连",
+				"session_id", sessionID, "dialect", snap.Dialect, "error", pingErr)
+			dialCtx, dialCancel := context.WithTimeout(ctx, ConnectTimeout)
+			newConn, actualDB, dialErr := m.connectWithMode(dialCtx, prof, entry.mode, entry.currentDatabase)
+			if dialErr == nil {
+				ver, _ := newConn.ServerVersion(dialCtx)
+				// 若原本处于关闭 autocommit 的非事务态，重连后同步恢复 autocommit=false
+				if !snap.Tx.Autocommit && newConn.Capabilities().Transactions {
+					if offSQL, ok := TxControlSQL(newConn.Dialect(), "AUTOCOMMIT_OFF", ""); ok {
+						_, _ = newConn.ExecPlain(dialCtx, offSQL)
+					}
+				}
+				dialCancel()
+				_ = entry.conn.Close()
+				entry.conn = newConn
+				entry.metaMu.Lock()
+				if actualDB != "" {
+					entry.currentDatabase = actualDB
+				}
+				if ver != "" {
+					entry.serverVersion = ver
+				}
+				snap = entry.summaryLocked()
+				entry.metaMu.Unlock()
+				slog.Info("空闲数据库物理连接无感重连成功", "session_id", sessionID, "database", snap.Database)
+			} else {
+				dialCancel()
+				slog.Warn("空闲数据库物理连接重连失败", "session_id", sessionID, "error", dialErr)
+			}
+		}
+	}
+
+	callErr := fn(entry.conn, snap)
+	entry.lastUsedAt = time.Now()
+	return callErr
 }
 
 func (e *sessionEntry) summaryLocked() SessionSummary {
@@ -616,6 +686,33 @@ func (m *Manager) GetSummary(sessionID string) (SessionSummary, bool) {
 		return SessionSummary{}, false
 	}
 	return ent.summary(), true
+}
+
+// DialAuxiliary 基于已有会话的凭据与当前数据库，在锁外派生一条独立的独占物理连接（供双连接调试器使用）
+func (m *Manager) DialAuxiliary(ctx context.Context, sessionID string) (driver.Conn, SessionSummary, error) {
+	entry, err := m.getEntry(sessionID)
+	if err != nil {
+		return nil, SessionSummary{}, err
+	}
+	entry.metaMu.Lock()
+	if entry.closed {
+		entry.metaMu.Unlock()
+		return nil, SessionSummary{}, core.NewError(core.CodeNotFound, "会话已关闭: "+sessionID, nil)
+	}
+	prof := entry.profile.Clone()
+	if entry.currentDatabase != "" {
+		prof.Database = entry.currentDatabase
+	}
+	summary := entry.summaryLocked()
+	entry.metaMu.Unlock()
+
+	dialCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
+	defer cancel()
+	conn, err := m.drivers.Open(dialCtx, prof)
+	if err != nil {
+		return nil, summary, err
+	}
+	return conn, summary, nil
 }
 
 // CancelActiveQuery 无锁触发会话当前查询的驱动级真取消

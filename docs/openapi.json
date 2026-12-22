@@ -791,6 +791,19 @@
             "description": "是否支持 EXPLAIN ANALYZE",
             "type": "boolean"
           },
+          "routine_debug_mode": {
+            "description": "存储过程调试模式：native 原生断点 / instrumented 沙箱插桩 / none 不支持",
+            "enum": [
+              "native",
+              "instrumented",
+              "none"
+            ],
+            "type": "string"
+          },
+          "routine_output": {
+            "description": "是否支持过程日志实时输出（RAISE NOTICE / DBMS_OUTPUT / PRINT）",
+            "type": "boolean"
+          },
           "routines": {
             "description": "是否支持存储过程/函数",
             "type": "boolean"
@@ -1478,6 +1491,87 @@
           "fk_level",
           "fk_parents",
           "has_self_fk"
+        ],
+        "type": "object"
+      },
+      "CompileDiagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "数据库错误码或 SQLState",
+            "type": "string"
+          },
+          "column": {
+            "description": "1-based 源码列号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "line": {
+            "description": "1-based 源码行号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "description": "诊断消息正文",
+            "type": "string"
+          },
+          "severity": {
+            "description": "严重级别",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "CompileResult": {
+        "additionalProperties": false,
+        "properties": {
+          "affected_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/CompileDiagnostic"
+            },
+            "type": "array"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "$ref": "#/components/schemas/DbError"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/ServerNotice"
+            },
+            "type": "array"
+          },
+          "refreshed_info": {
+            "$ref": "#/components/schemas/RoutineInfo"
+          },
+          "status": {
+            "description": "VALID / INVALID / ERROR",
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "duration_ms",
+          "diagnostics",
+          "notices"
         ],
         "type": "object"
       },
@@ -2595,6 +2689,269 @@
         ],
         "type": "object"
       },
+      "DbError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "col_num": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "column": {
+            "type": "string"
+          },
+          "compile_errors": {
+            "items": {
+              "$ref": "#/components/schemas/CompileDiagnostic"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "constraint": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "encoding_suspect": {
+            "type": "boolean"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sql_state": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "vendor_code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "DebugBreakpointsHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "breakpoints": {
+            "description": "完整编辑器 1-based 行号断点列表",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "breakpoints"
+        ],
+        "type": "object"
+      },
+      "DebugBreakpointsHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "breakpoints": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "breakpoints"
+        ],
+        "type": "object"
+      },
+      "DebugSetVarHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "变量名",
+            "type": "string"
+          },
+          "value": {
+            "description": "新值文本",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "DebugSetVarHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/Variable"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "variables"
+        ],
+        "type": "object"
+      },
+      "DebugState": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "body_line_offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "breakpoints": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "can_set_variable": {
+            "type": "boolean"
+          },
+          "current_line": {
+            "description": "映射到完整源码编辑器的 1-based 当前行",
+            "format": "int64",
+            "type": "integer"
+          },
+          "current_target": {
+            "type": "string"
+          },
+          "debug_id": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/DbError"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/StackFrame"
+            },
+            "type": "array"
+          },
+          "generated_sql": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "native",
+              "instrumented",
+              "none"
+            ],
+            "type": "string"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/ServerNotice"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/ParamOutput"
+            },
+            "type": "array"
+          },
+          "result_sets": {
+            "items": {
+              "$ref": "#/components/schemas/ResultSetPayload"
+            },
+            "type": "array"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "starting",
+              "running",
+              "paused",
+              "finished",
+              "aborted",
+              "error"
+            ],
+            "type": "string"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/Variable"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "debug_id",
+          "session_id",
+          "status",
+          "mode",
+          "breakpoints",
+          "frames",
+          "variables",
+          "outputs",
+          "result_sets",
+          "notices"
+        ],
+        "type": "object"
+      },
+      "DebugStepHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "步进动作",
+            "enum": [
+              "continue",
+              "step_over",
+              "step_into",
+              "step_out"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
       "DeleteConnectionResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -3477,6 +3834,68 @@
           "category",
           "summary",
           "overloads"
+        ],
+        "type": "object"
+      },
+      "ExecuteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "affected_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/CompileDiagnostic"
+            },
+            "type": "array"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "$ref": "#/components/schemas/DbError"
+          },
+          "generated_sql": {
+            "type": "string"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/ServerNotice"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/ParamOutput"
+            },
+            "type": "array"
+          },
+          "result_sets": {
+            "items": {
+              "$ref": "#/components/schemas/ResultSetPayload"
+            },
+            "type": "array"
+          },
+          "rollback_note": {
+            "type": "string"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "duration_ms",
+          "generated_sql",
+          "outputs",
+          "result_sets",
+          "notices",
+          "diagnostics"
         ],
         "type": "object"
       },
@@ -4824,6 +5243,55 @@
         ],
         "type": "object"
       },
+      "ParamInput": {
+        "additionalProperties": false,
+        "properties": {
+          "is_null": {
+            "type": "boolean"
+          },
+          "is_raw": {
+            "description": "为 true 时按原始 SQL 表达式拼接（如 ARRAY[1,2]、NOW()）",
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ParamOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "name",
+          "mode",
+          "value"
+        ],
+        "type": "object"
+      },
       "PatchApplyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5176,6 +5644,59 @@
         ],
         "type": "object"
       },
+      "ProbeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "description": "pldbgapi / dbe_pldebugger / dbms_debug / mysql_instrumented / none",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "native",
+              "instrumented",
+              "none"
+            ],
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "setup_hints": {
+            "description": "未就绪时的安装/授权/编译配置指引",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "description": "调试模式注意事项与风险提示",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "supported",
+          "mode",
+          "ready",
+          "message"
+        ],
+        "type": "object"
+      },
       "ProviderTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -5420,6 +5941,169 @@
         ],
         "type": "object"
       },
+      "ResultSetPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMeta"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "items": {},
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "RoutineCompileHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "compile_debug": {
+            "description": "Oracle/达梦编译后是否启用 DEBUG 符号",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "对象类型",
+            "enum": [
+              "function",
+              "procedure",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "可选对象名称",
+            "type": "string"
+          },
+          "oid": {
+            "description": "可选对象 OID",
+            "type": "string"
+          },
+          "schema": {
+            "description": "可选模式名",
+            "type": "string"
+          },
+          "source": {
+            "description": "待编译部署的完整 DDL 源码",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source"
+        ],
+        "type": "object"
+      },
+      "RoutineDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "info": {
+            "$ref": "#/components/schemas/RoutineInfo"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "version_notes": {
+            "description": "当前方言及版本的语法/调试注意事项",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "info",
+          "source",
+          "dialect",
+          "capabilities"
+        ],
+        "type": "object"
+      },
+      "RoutineExecuteHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "对象类型",
+            "enum": [
+              "function",
+              "procedure",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "max_rows": {
+            "description": "单结果集最大行数（默认 500）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "对象名称",
+            "type": "string"
+          },
+          "oid": {
+            "description": "可选对象 OID",
+            "type": "string"
+          },
+          "params": {
+            "description": "入参/出参输入列表",
+            "items": {
+              "$ref": "#/components/schemas/ParamInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "return_type": {
+            "description": "返回值类型",
+            "type": "string"
+          },
+          "rollback_after": {
+            "description": "在独立事务中试跑并自动回滚",
+            "type": "boolean"
+          },
+          "schema": {
+            "description": "可选模式名",
+            "type": "string"
+          },
+          "sub_kind": {
+            "description": "scalar / table / procedure",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
       "RoutineInfo": {
         "additionalProperties": false,
         "properties": {
@@ -5434,7 +6118,13 @@
             ],
             "type": "string"
           },
+          "language": {
+            "type": "string"
+          },
           "name": {
+            "type": "string"
+          },
+          "oid": {
             "type": "string"
           },
           "params": {
@@ -5454,6 +6144,15 @@
           },
           "signature": {
             "type": "string"
+          },
+          "specific_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "sub_kind": {
+            "type": "string"
           }
         },
         "required": [
@@ -5465,6 +6164,9 @@
       "RoutineParam": {
         "additionalProperties": false,
         "properties": {
+          "default_expr": {
+            "type": "string"
+          },
           "mode": {
             "type": "string"
           },
@@ -5477,6 +6179,32 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "RoutineTemplateHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "对象类型",
+            "enum": [
+              "function",
+              "procedure",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "可选名称",
+            "type": "string"
+          },
+          "schema": {
+            "description": "可选模式名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },
@@ -6064,6 +6792,34 @@
         ],
         "type": "object"
       },
+      "ServerNotice": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
       "ServerVariable": {
         "additionalProperties": false,
         "properties": {
@@ -6310,6 +7066,105 @@
           "span",
           "meta",
           "params"
+        ],
+        "type": "object"
+      },
+      "StackFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "type": "string"
+          },
+          "func_oid": {
+            "type": "string"
+          },
+          "level": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "target_name",
+          "line"
+        ],
+        "type": "object"
+      },
+      "StartRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_instrumented": {
+            "description": "显式授权 MySQL 沙箱插桩单步模式",
+            "type": "boolean"
+          },
+          "breakpoints": {
+            "description": "编辑器 1-based 行号断点列表",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "function",
+              "procedure",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "oid": {
+            "type": "string"
+          },
+          "owner_client_id": {
+            "type": "string"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/ParamInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "return_type": {
+            "type": "string"
+          },
+          "rollback_after": {
+            "description": "在独立事务中调试并在结束/中止后自动 ROLLBACK",
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sub_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "kind",
+          "name"
         ],
         "type": "object"
       },
@@ -6966,6 +7821,31 @@
         ],
         "type": "object"
       },
+      "TemplateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "version_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "dialect"
+        ],
+        "type": "object"
+      },
       "TemporalColumnRule": {
         "additionalProperties": false,
         "properties": {
@@ -7431,6 +8311,39 @@
           "checked",
           "valid",
           "duration_ms"
+        ],
+        "type": "object"
+      },
+      "Variable": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "description": "A=参数 / L=局部变量 / G=包变量",
+            "type": "string"
+          },
+          "is_const": {
+            "type": "boolean"
+          },
+          "is_null": {
+            "type": "boolean"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
         ],
         "type": "object"
       },
@@ -9143,6 +10056,290 @@
         ]
       }
     },
+    "/api/v1/debug/sessions": {
+      "post": {
+        "operationId": "startDebugSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "启动双连接存储过程/函数断点调试会话",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
+    "/api/v1/debug/sessions/{debug_id}": {
+      "delete": {
+        "operationId": "stopDebugSession",
+        "parameters": [
+          {
+            "description": "调试会话 ID",
+            "in": "path",
+            "name": "debug_id",
+            "required": true,
+            "schema": {
+              "description": "调试会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "中止调试会话并立即释放双物理连接与临时资源",
+        "tags": [
+          "Debugger"
+        ]
+      },
+      "get": {
+        "operationId": "getDebugState",
+        "parameters": [
+          {
+            "description": "调试会话 ID",
+            "in": "path",
+            "name": "debug_id",
+            "required": true,
+            "schema": {
+              "description": "调试会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询调试会话当前状态、栈帧与局部变量快照",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
+    "/api/v1/debug/sessions/{debug_id}/breakpoints": {
+      "put": {
+        "operationId": "setDebugBreakpoints",
+        "parameters": [
+          {
+            "description": "调试会话 ID",
+            "in": "path",
+            "name": "debug_id",
+            "required": true,
+            "schema": {
+              "description": "调试会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugBreakpointsHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugBreakpointsHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "动态更新活跃调试会话的行号断点列表",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
+    "/api/v1/debug/sessions/{debug_id}/step": {
+      "post": {
+        "operationId": "stepDebugSession",
+        "parameters": [
+          {
+            "description": "调试会话 ID",
+            "in": "path",
+            "name": "debug_id",
+            "required": true,
+            "schema": {
+              "description": "调试会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugStepHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "推进暂停中的调试会话（继续/步过/步入/步出）",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
+    "/api/v1/debug/sessions/{debug_id}/variables": {
+      "post": {
+        "operationId": "setDebugVariable",
+        "parameters": [
+          {
+            "description": "调试会话 ID",
+            "in": "path",
+            "name": "debug_id",
+            "required": true,
+            "schema": {
+              "description": "调试会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugSetVarHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugSetVarHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "在暂停态修改指定局部变量的值（仅原生内核调试支持）",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
     "/api/v1/dialects": {
       "get": {
         "operationId": "listDialects",
@@ -10784,6 +11981,79 @@
         ]
       }
     },
+    "/api/v1/sessions/{session_id}/debug/probe": {
+      "get": {
+        "operationId": "probeDebugger",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选模式名",
+            "explode": false,
+            "in": "query",
+            "name": "schema",
+            "schema": {
+              "description": "可选模式名",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选对象名称",
+            "explode": false,
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "description": "可选对象名称",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选对象类型 function / procedure",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "可选对象类型 function / procedure",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "探测当前数据库连接的过程调试器支持级别、服务端扩展/权限状态与配置指引",
+        "tags": [
+          "Debugger"
+        ]
+      }
+    },
     "/api/v1/sessions/{session_id}/editor-context": {
       "get": {
         "operationId": "getEditorContext",
@@ -10948,6 +12218,255 @@
         "summary": "列出函数、存储过程与触发器目录",
         "tags": [
           "Catalog"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/routines/compile": {
+      "post": {
+        "operationId": "compileRoutine",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineCompileHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "编译保存存储过程/函数/触发器并返回精准行列错误诊断与对象有效性",
+        "tags": [
+          "Routine"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/routines/detail": {
+      "get": {
+        "operationId": "getRoutineDetail",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "对象类型",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "对象类型",
+              "enum": [
+                "function",
+                "procedure",
+                "trigger"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "对象名称",
+            "explode": false,
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "对象名称",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选模式名",
+            "explode": false,
+            "in": "query",
+            "name": "schema",
+            "schema": {
+              "description": "可选模式名",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选对象 OID（区分 PG 重载函数）",
+            "explode": false,
+            "in": "query",
+            "name": "oid",
+            "schema": {
+              "description": "可选对象 OID（区分 PG 重载函数）",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutineDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取存储过程/函数/触发器的完整元数据、可编辑源码与版本差异提示",
+        "tags": [
+          "Routine"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/routines/execute": {
+      "post": {
+        "operationId": "executeRoutine",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineExecuteHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecuteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "参数化试跑存储过程/函数（支持 IN/OUT/INOUT、多结果集、实时日志与事务回滚沙箱）",
+        "tags": [
+          "Routine"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/routines/template": {
+      "post": {
+        "operationId": "generateRoutineTemplate",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineTemplateHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "按当前方言及数据库版本生成新建存储过程/函数/触发器模板",
+        "tags": [
+          "Routine"
         ]
       }
     },

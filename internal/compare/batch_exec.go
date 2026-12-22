@@ -55,7 +55,7 @@ func buildMultiRowInsertSQL(d core.DialectId, schema, table string, cols []strin
 	tblRef := quoteTableForDialect(schema, table, d)
 	qCols := make([]string, len(cols))
 	for i, c := range cols {
-		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAuto)
+		qCols[i] = dialect.QuoteIdent(c, d, core.QuoteAlways)
 	}
 	var b strings.Builder
 	b.Grow(len(rows)*80 + 128)
@@ -79,7 +79,7 @@ func buildMultiRowInsertSQL(d core.DialectId, schema, table string, cols []strin
 // buildBatchDeleteInSQL 将同表单列非 NULL 主键的连续删除合并为 DELETE FROM t WHERE pk IN (...)
 func buildBatchDeleteInSQL(d core.DialectId, schema, table, pkCol string, pkVals []core.Value) string {
 	tblRef := quoteTableForDialect(schema, table, d)
-	qPK := dialect.QuoteIdent(pkCol, d, core.QuoteAuto)
+	qPK := dialect.QuoteIdent(pkCol, d, core.QuoteAlways)
 	var b strings.Builder
 	b.Grow(len(pkVals)*24 + 64)
 	fmt.Fprintf(&b, "DELETE FROM %s WHERE %s IN (", tblRef, qPK)

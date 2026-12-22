@@ -53,6 +53,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker, type PickerTableItem } from '@/shared/ui/TableMultiPicker';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { safeCopyText } from '@/shared/lib/clipboard';
+import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import { useJobStore } from '@/features/jobs/jobStore';
@@ -2436,6 +2437,17 @@ export function CompareWorkspace({ tab }: Props) {
                       <option value="-08:00">-08:00</option>
                     </select>
                   )}
+                  <QuickHelpButton
+                    topicId="compare-temporal-tz"
+                    label="时区对比"
+                    title="对比 UTC 瞬间 / 无时区按指定时区 / 仅比本地墙钟 的本质差异"
+                    className="ml-0.5"
+                  />
+                  <QuickHelpButton
+                    topicId="compare-offset-vs-transform"
+                    label="偏移/变换?"
+                    title="对比「固定时间偏移」与「列级值变换 time_shift」是否改写写入值"
+                  />
                 </div>
               )}
 

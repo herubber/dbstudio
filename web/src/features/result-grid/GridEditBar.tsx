@@ -15,13 +15,15 @@ import { Modal } from '@/shared/ui/Modal';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import {
-  buildRowChangesFromRuntime,
+  buildRowChangesFromResultSet,
   tabRuntime,
   useTabRuntime,
+  type ResultSetState,
 } from '@/entities/query/tabRuntimeStore';
 
 interface GridEditBarProps {
   tab: WorkbenchTab;
+  resultSet: ResultSetState | null;
   selectedRowIndices: number[];
   onRefreshAfterApply: () => void;
 }
@@ -31,7 +33,7 @@ interface GridEditBarProps {
  * - 单表真实主键直编 + JOIN 多表目标表选择确认弹窗
  * - 新增行 / 删行标记 / 预览生成 DML / 乐观锁批量提交 / 一键放弃
  */
-export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: GridEditBarProps) {
+export function GridEditBar({ tab, resultSet, selectedRowIndices, onRefreshAfterApply }: GridEditBarProps) {
   const rt = useTabRuntime(tab.id);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
 
@@ -39,11 +41,11 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
   const [joinCandidates, setJoinCandidates] = useState<EditCandidate[]>([]);
   const [previewSQLs, setPreviewSQLs] = useState<string[] | null>(null);
 
-  const pendingChanges = useMemo(() => buildRowChangesFromRuntime(rt), [rt]);
+  const pendingChanges = useMemo(() => buildRowChangesFromResultSet(resultSet), [resultSet]);
   const changeCount = pendingChanges.length;
 
   const beginEdit = async (schemaHint = '', tableHint = '') => {
-    if (!rt.lastExecutedSQL.trim() || tab.sessionStatus !== 'open') {
+    if (!resultSet || !resultSet.sql.trim() || tab.sessionStatus !== 'open') {
       toast.warning('当前没有可编辑的结果集');
       return;
     }
@@ -52,7 +54,7 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
       const { data, error } = await apiClient.POST('/api/v1/query/edit/begin', {
         body: {
           session_id: tab.sessionId,
-          sql: rt.lastExecutedSQL,
+          sql: resultSet.sql,
           schema_hint: schemaHint || tab.schema || undefined,
           table_hint: tableHint || tab.tableName || undefined,
         },
@@ -73,7 +75,7 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
       }
 
       setJoinCandidates([]);
-      tabRuntime.update(tab.id, (prev) => ({
+      tabRuntime.updateResultSet(tab.id, resultSet.id, (prev) => ({
         ...prev,
         editMode: true,
         editPlan: data,
@@ -88,19 +90,21 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
   };
 
   const handleInsertRow = () => {
-    const emptyRow = rt.columns.map(() => null);
-    tabRuntime.update(tab.id, (prev) => ({
+    if (!resultSet) return;
+    const emptyRow = resultSet.columns.map(() => null);
+    tabRuntime.updateResultSet(tab.id, resultSet.id, (prev) => ({
       ...prev,
       insertedRows: [emptyRow, ...prev.insertedRows],
     }));
   };
 
   const handleToggleDeleteSelected = () => {
+    if (!resultSet) return;
     if (selectedRowIndices.length === 0) {
       toast.info('请先点击选择要删除的数据行');
       return;
     }
-    tabRuntime.update(tab.id, (prev) => {
+    tabRuntime.updateResultSet(tab.id, resultSet.id, (prev) => {
       const nextSet = new Set(prev.deletedRowIndices);
       for (const idx of selectedRowIndices) {
         if (idx >= 0 && idx < prev.rows.length) {
@@ -113,7 +117,8 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
   };
 
   const handleDiscard = () => {
-    tabRuntime.update(tab.id, (prev) => ({
+    if (!resultSet) return;
+    tabRuntime.updateResultSet(tab.id, resultSet.id, (prev) => ({
       ...prev,
       editMode: false,
       dirtyCells: {},
@@ -124,14 +129,14 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
   };
 
   const handlePreviewSQL = async () => {
-    if (!rt.editPlan?.table || changeCount === 0) return;
+    if (!resultSet?.editPlan?.table || changeCount === 0) return;
     setBusy(true);
     try {
       const { data, error } = await apiClient.POST('/api/v1/query/edit/preview', {
         body: {
           session_id: tab.sessionId,
-          schema: rt.editPlan.schema || undefined,
-          table: rt.editPlan.table,
+          schema: resultSet.editPlan.schema || undefined,
+          table: resultSet.editPlan.table,
           optimistic: true,
           changes: pendingChanges,
         },
@@ -147,14 +152,14 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
   };
 
   const handleApply = async () => {
-    if (!rt.editPlan?.table || changeCount === 0) return;
+    if (!resultSet?.editPlan?.table || changeCount === 0) return;
     setBusy(true);
     try {
       const { data, error } = await apiClient.POST('/api/v1/query/edit/apply', {
         body: {
           session_id: tab.sessionId,
-          schema: rt.editPlan.schema || undefined,
-          table: rt.editPlan.table,
+          schema: resultSet.editPlan.schema || undefined,
+          table: resultSet.editPlan.table,
           optimistic: true,
           changes: pendingChanges,
         },
@@ -166,7 +171,7 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
       if (data.tx) {
         updateTab(tab.id, { tx: data.tx });
       }
-      tabRuntime.update(tab.id, (prev) => ({
+      tabRuntime.updateResultSet(tab.id, resultSet.id, (prev) => ({
         ...prev,
         dirtyCells: {},
         insertedRows: [],
@@ -182,12 +187,12 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
     }
   };
 
-  if (rt.columns.length === 0) return null;
+  if (!resultSet || resultSet.columns.length === 0) return null;
 
   return (
     <>
       <div className="inline-flex items-center gap-1 border-l border-[var(--border-subtle)] pl-2">
-        {!rt.editMode ? (
+        {!resultSet.editMode ? (
           <button
             type="button"
             disabled={busy || rt.running || tab.sessionStatus !== 'open'}
@@ -202,10 +207,10 @@ export function GridEditBar({ tab, selectedRowIndices, onRefreshAfterApply }: Gr
           <>
             <span
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] text-[11px] font-medium"
-              title={`目标表：${rt.editPlan?.schema ? `${rt.editPlan.schema}.` : ''}${rt.editPlan?.table}`}
+              title={`目标表：${resultSet.editPlan?.schema ? `${resultSet.editPlan.schema}.` : ''}${resultSet.editPlan?.table}`}
             >
               <KeyRound className="w-3 h-3" />
-              {rt.editPlan?.table}
+              {resultSet.editPlan?.table}
             </span>
 
             <button

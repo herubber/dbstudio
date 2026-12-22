@@ -81,16 +81,28 @@ func (s Spec) SwitchDatabaseSQL(db string) string {
 	}
 }
 
-// Paginate 为简单 SELECT 追加目标方言的分页子句；无法安全表达 offset 时返回 ("", false)
+// Paginate 为简单 SELECT 追加目标方言的分页子句；无法安全改写（如无 FROM 标量查询、已自带 LIMIT/TOP/OFFSET 等）时返回 ("", false)
 func (s Spec) Paginate(sql string, offset, limit int) (string, bool) {
 	cleaned := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sql), ";"))
+	if cleaned == "" {
+		return "", false
+	}
+	info := analyzeTopLevelSelect(cleaned)
+	// 无 FROM 的标量查询（如 SELECT 1, 2;）或已自带分页子句的查询不做二次改写，由执行器安全游标切片处理
+	if !info.hasFrom || info.hasExistingLimit {
+		return "", false
+	}
 	switch s.Pagination {
 	case PageLimitOffset:
 		return fmt.Sprintf("%s LIMIT %d OFFSET %d", cleaned, limit, offset), true
 	case PageOffsetFetch:
+		// SQL Server 要求 OFFSET ... FETCH 必须紧跟 ORDER BY，缺少顶层 ORDER BY 时自动补无序占位
+		if !info.hasOrderBy {
+			return fmt.Sprintf("%s ORDER BY (SELECT NULL) OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", cleaned, offset, limit), true
+		}
 		return fmt.Sprintf("%s OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", cleaned, offset, limit), true
 	case PageTop:
-		if offset != 0 {
+		if offset != 0 || info.hasSetOp {
 			return "", false
 		}
 		rest, ok := stripLeadingSelect(cleaned)
@@ -99,6 +111,9 @@ func (s Spec) Paginate(sql string, offset, limit int) (string, bool) {
 		}
 		return fmt.Sprintf("SELECT TOP %d %s", limit, rest), true
 	case PageFirstSkip:
+		if info.hasSetOp {
+			return "", false
+		}
 		rest, ok := stripLeadingSelect(cleaned)
 		if !ok {
 			return "", false
@@ -117,6 +132,121 @@ func (s Spec) Paginate(sql string, offset, limit int) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+type topLevelSelectInfo struct {
+	hasFrom          bool
+	hasOrderBy       bool
+	hasExistingLimit bool
+	hasSetOp         bool
+}
+
+// analyzeTopLevelSelect 词法安全扫描顶层（括号深度 0）SELECT 结构，避免被字符串/注释/子查询误导
+func analyzeTopLevelSelect(sql string) topLevelSelectInfo {
+	var info topLevelSelectInfo
+	var words []string
+	n := len(sql)
+	depth := 0
+	for i := 0; i < n; {
+		ch := sql[i]
+		// 跳过空白
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+			i++
+			continue
+		}
+		// 跳过单行注释 --
+		if ch == '-' && i+1 < n && sql[i+1] == '-' {
+			i += 2
+			for i < n && sql[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// 跳过块注释 /* ... */
+		if ch == '/' && i+1 < n && sql[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(sql[i] == '*' && sql[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			}
+			continue
+		}
+		// 跳过字符串与引号标识符
+		if ch == '\'' || ch == '"' || ch == '`' {
+			quote := ch
+			i++
+			for i < n {
+				if sql[i] == quote {
+					if i+1 < n && sql[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == '[' {
+			i++
+			for i < n && sql[i] != ']' {
+				i++
+			}
+			if i < n {
+				i++
+			}
+			continue
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		// 收集顶层关键字词元
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			start := i
+			i++
+			for i < n && ((sql[i] >= 'a' && sql[i] <= 'z') || (sql[i] >= 'A' && sql[i] <= 'Z') || (sql[i] >= '0' && sql[i] <= '9') || sql[i] == '_') {
+				i++
+			}
+			if depth == 0 {
+				words = append(words, strings.ToUpper(sql[start:i]))
+			}
+			continue
+		}
+		i++
+	}
+
+	for idx, w := range words {
+		switch w {
+		case "FROM":
+			info.hasFrom = true
+		case "ORDER":
+			if idx+1 < len(words) && words[idx+1] == "BY" {
+				info.hasOrderBy = true
+			}
+		case "LIMIT", "OFFSET", "FETCH":
+			info.hasExistingLimit = true
+		case "TOP":
+			// 仅在 SELECT [DISTINCT|ALL] TOP 位置识别为 MSSQL/Sybase TOP 限制
+			if idx > 0 && (words[idx-1] == "SELECT" || words[idx-1] == "DISTINCT" || words[idx-1] == "ALL") {
+				info.hasExistingLimit = true
+			}
+		case "UNION", "INTERSECT", "EXCEPT":
+			info.hasSetOp = true
+		}
+	}
+	return info
 }
 
 func stripLeadingSelect(sql string) (string, bool) {

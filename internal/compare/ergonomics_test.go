@@ -689,10 +689,10 @@ func TestStartDataRowPatchJob_FKOrderSelfRefAndPersistentUndo(t *testing.T) {
 		t.Fatalf("读取持久化 Undo 脚本失败: %v", err)
 	}
 	undoText := string(undoBytes)
-	// Undo 顺序应先删子表 emp，再删父表 dept
+	// Undo 顺序应先删子表 emp，再删父表 dept（执行与回滚脚本统一采用强制引号保护）
 	lowUndo := strings.ToLower(undoText)
-	empIdx := strings.Index(lowUndo, "delete from emp")
-	deptIdx := strings.Index(lowUndo, "delete from dept")
+	empIdx := strings.Index(lowUndo, `delete from "emp"`)
+	deptIdx := strings.Index(lowUndo, `delete from "dept"`)
 	if empIdx < 0 || deptIdx < 0 || empIdx > deptIdx {
 		t.Fatalf("持久化 Undo SQL 应先删子表 emp 再删父表 dept，实际:\n%s", undoText)
 	}

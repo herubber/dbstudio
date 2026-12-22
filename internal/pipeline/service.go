@@ -265,7 +265,8 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 		err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
 			cur, qErr := conn.Query(ctx, querySQL)
 			if qErr != nil {
-				return qErr
+				rep.Log("导出查询执行失败（SQL: %s）：%v", truncateDiagnosticSQL(querySQL, 400), qErr)
+				return fmt.Errorf("导出 %s 查询失败: %w", label, qErr)
 			}
 			defer func() { _ = cur.Close() }()
 
@@ -358,13 +359,10 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 
 			case "sql":
 				bw := bufio.NewWriterSize(outFile, 64*1024)
-				tblRef := dialect.QuoteQualified(req.Schema, label, "", sess.Dialect, core.QuoteAuto)
-				if sess.Dialect.Family() == core.FamilySQLite {
-					tblRef = dialect.QuoteIdent(label, sess.Dialect, core.QuoteAuto)
-				}
+				tblRef := quoteExecTableRef(req.Schema, label, sess.Dialect)
 				qColNames := make([]string, len(colNames))
 				for i, n := range colNames {
-					qColNames[i] = dialect.QuoteIdent(n, sess.Dialect, core.QuoteAuto)
+					qColNames[i] = dialect.QuoteIdent(n, sess.Dialect, core.QuoteAlways)
 				}
 				colHeader := strings.Join(qColNames, ", ")
 				writeRow = func(row []core.Value) error {
@@ -618,9 +616,10 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 			}
 			if req.TruncateFirst {
 				rep.SetStage("清空目标表既有数据")
-				for _, st := range schemaops.EmitTruncateTable(req.Schema, req.Table, schemaops.EmitOptions{Dialect: sess.Dialect}) {
+				for _, st := range schemaops.EmitTruncateTable(req.Schema, req.Table, schemaops.EmitOptions{Dialect: sess.Dialect, QuoteMode: core.QuoteAlways}) {
 					if _, err := conn.ExecPlain(ctx, st); err != nil {
-						return err
+						rep.Log("清空表 %s 失败（SQL: %s）：%v", req.Table, truncateDiagnosticSQL(st, 300), err)
+						return fmt.Errorf("清空表 %s 失败: %w", req.Table, err)
 					}
 				}
 			}
@@ -629,7 +628,9 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 			var totalWritten int64
 			stats, impErr := executeSingleTableImport(ctx, conn, sess.Dialect, filePath, ts, req, rep, &totalWritten)
 			if impErr != nil {
-				return impErr
+				rep.Log("导入表 %s 失败（列数: %d，已写入: %d 行，冲突策略: %s）：%v",
+					req.Table, len(req.Mappings), stats.WrittenRows, req.ConflictMode, impErr)
+				return fmt.Errorf("导入表 %s 失败: %w", req.Table, impErr)
 			}
 			rep.SetRows(stats.WrittenRows, stats.WrittenRows)
 			if stats.FilteredRows > 0 || stats.FailedRows > 0 {
@@ -797,18 +798,16 @@ func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
 
 		// 目标库建表
 		err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect}
+			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect, QuoteMode: core.QuoteAlways}
 			if req.DropIfExists {
-				tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
-				if dstSess.Dialect.Family() == core.FamilySQLite {
-					tblRef = dialect.QuoteIdent(dstTS.Name, dstSess.Dialect, core.QuoteAuto)
-				}
+				tblRef := quoteExecTableRef(dstTS.Schema, dstTS.Name, dstSess.Dialect)
 				_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
 			}
 			plan := schemaops.EmitCreateTable(dstTS, opts)
 			for _, st := range plan.Statements {
 				if _, execErr := dstConn.ExecPlain(ctx, st); execErr != nil {
-					return execErr
+					rep.Log("复制建表 %s 失败（DDL: %s）：%v", dstTS.Name, truncateDiagnosticSQL(st, 400), execErr)
+					return fmt.Errorf("复制建表 %s 失败: %w", dstTS.Name, execErr)
 				}
 			}
 			return nil
@@ -962,13 +961,17 @@ func (s *Service) RunBackupToArtifact(
 				return ctx.Err()
 			}
 			rep.SetStage(fmt.Sprintf("正在备份表 (%d/%d): %s", idx+1, len(ordered), ts.Name))
-			tblRef := dialect.QuoteQualified(ts.Schema, ts.Name, "", sess.Dialect, core.QuoteAuto)
-			if sess.Dialect.Family() == core.FamilySQLite {
-				tblRef = dialect.QuoteIdent(ts.Name, sess.Dialect, core.QuoteAuto)
+			if len(ts.Columns) == 0 {
+				_ = bw.Close()
+				colErr := core.NewError(core.CodeInternal, fmt.Sprintf("表 %s 未自省到任何列定义，无法读取数据", ts.Name), nil)
+				rep.Log("备份表 %s 失败：%v", ts.Name, colErr)
+				return colErr
 			}
+			// 机器执行的底层 SELECT 强制加引号，彻底免疫保留字表名/列名（如 MSSQL dbo.User）
+			tblRef := quoteExecTableRef(ts.Schema, ts.Name, sess.Dialect)
 			colList := make([]string, len(ts.Columns))
 			for ci, c := range ts.Columns {
-				colList[ci] = dialect.QuoteIdent(c.Name, sess.Dialect, core.QuoteAuto)
+				colList[ci] = dialect.QuoteIdent(c.Name, sess.Dialect, core.QuoteAlways)
 			}
 			selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colList, ", "), tblRef)
 
@@ -1001,7 +1004,8 @@ func (s *Service) RunBackupToArtifact(
 			})
 			if tErr != nil {
 				_ = bw.Close()
-				return tErr
+				rep.Log("备份表 %s 失败（表引用: %s，SQL: %s）：%v", ts.Name, tblRef, truncateDiagnosticSQL(selSQL, 400), tErr)
+				return fmt.Errorf("备份表 %s 失败: %w", ts.Name, tErr)
 			}
 			rep.SetTables(idx+1, len(ordered))
 			rep.Log("已备份表 %s：%d 行", ts.Name, tblCount)
@@ -1130,17 +1134,14 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 				rep.SetStage("按外键逆序清理目标旧表")
 				for i := len(orderedSchemas) - 1; i >= 0; i-- {
 					ts := orderedSchemas[i]
-					tblRef := dialect.QuoteQualified(req.TargetSchema, ts.Name, "", dstSess.Dialect, core.QuoteAuto)
-					if dstSess.Dialect.Family() == core.FamilySQLite {
-						tblRef = dialect.QuoteIdent(ts.Name, dstSess.Dialect, core.QuoteAuto)
-					}
+					tblRef := quoteExecTableRef(req.TargetSchema, ts.Name, dstSess.Dialect)
 					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
 				}
 			}
 
 			// 第一阶段：逐表建表（若遇循环外键则先剔除外键稍后补加）+ 回灌强语义 9 态数据
 			var deferredFKSQL []string
-			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect}
+			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect, QuoteMode: core.QuoteAlways}
 
 			for idx, srcTS := range orderedSchemas {
 				if ctx.Err() != nil {
@@ -1158,23 +1159,23 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 				if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
 					fks := dstTS.ForeignKeys
 					dstTS.ForeignKeys = nil
-					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					tblRef := quoteExecTableRef(dstTS.Schema, dstTS.Name, dstSess.Dialect)
 					for _, fk := range fks {
 						if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
 							continue
 						}
-						refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
+						refTbl := quoteExecTableRef(fk.RefSchema, fk.RefTable, dstSess.Dialect)
 						qSrcCols := make([]string, len(fk.Columns))
 						for i, c := range fk.Columns {
-							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAlways)
 						}
 						qRefCols := make([]string, len(fk.RefColumns))
 						for i, c := range fk.RefColumns {
-							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAlways)
 						}
 						deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
 							"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
+							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAlways),
 							strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
 						))
 					}
@@ -1186,7 +1187,8 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 						if req.SkipErrors {
 							rep.Warn(fmt.Sprintf("建表 DDL 跳过错误 (%s): %v", dstTS.Name, execErr))
 						} else {
-							return execErr
+							rep.Log("恢复建表 %s 失败（DDL: %s）：%v", dstTS.Name, truncateDiagnosticSQL(st, 400), execErr)
+							return fmt.Errorf("恢复建表 %s 失败: %w", dstTS.Name, execErr)
 						}
 					}
 				}
@@ -1212,10 +1214,12 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 				})
 				if err != nil {
 					bw.rollbackQuiet(ctx)
-					return err
+					rep.Log("恢复表 %s 数据写入失败（列数: %d，本表已写入: %d 行）：%v", dstTS.Name, len(colNames), bw.written, err)
+					return fmt.Errorf("恢复表 %s 数据失败: %w", dstTS.Name, err)
 				}
 				if err := bw.Close(ctx); err != nil {
-					return err
+					rep.Log("恢复表 %s 提交尾部批次失败（列数: %d，本表已写入: %d 行）：%v", dstTS.Name, len(colNames), bw.written, err)
+					return fmt.Errorf("恢复表 %s 提交失败: %w", dstTS.Name, err)
 				}
 				rep.SetRows(doneRows, expectedRows)
 				rep.SetTables(idx+1, len(orderedSchemas))
@@ -1297,10 +1301,7 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 		if req.DropIfExists {
 			_ = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
 				for i := len(ordered) - 1; i >= 0; i-- {
-					tblRef := dialect.QuoteQualified(req.TargetSchema, ordered[i].Name, "", dstSess.Dialect, core.QuoteAuto)
-					if dstSess.Dialect.Family() == core.FamilySQLite {
-						tblRef = dialect.QuoteIdent(ordered[i].Name, dstSess.Dialect, core.QuoteAuto)
-					}
+					tblRef := quoteExecTableRef(req.TargetSchema, ordered[i].Name, dstSess.Dialect)
 					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
 				}
 				return nil
@@ -1337,23 +1338,23 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 				if dstSess.Dialect.Family() != core.FamilySQLite && len(dstTS.ForeignKeys) > 0 {
 					fks := dstTS.ForeignKeys
 					dstTS.ForeignKeys = nil
-					tblRef := dialect.QuoteQualified(dstTS.Schema, dstTS.Name, "", dstSess.Dialect, core.QuoteAuto)
+					tblRef := quoteExecTableRef(dstTS.Schema, dstTS.Name, dstSess.Dialect)
 					for _, fk := range fks {
 						if len(fk.Columns) == 0 || fk.RefTable == "" || len(fk.RefColumns) == 0 {
 							continue
 						}
-						refTbl := dialect.QuoteQualified(fk.RefSchema, fk.RefTable, "", dstSess.Dialect, core.QuoteAuto)
+						refTbl := quoteExecTableRef(fk.RefSchema, fk.RefTable, dstSess.Dialect)
 						qSrcCols := make([]string, len(fk.Columns))
 						for i, c := range fk.Columns {
-							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+							qSrcCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAlways)
 						}
 						qRefCols := make([]string, len(fk.RefColumns))
 						for i, c := range fk.RefColumns {
-							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAuto)
+							qRefCols[i] = dialect.QuoteIdent(c, dstSess.Dialect, core.QuoteAlways)
 						}
 						deferredFKSQL = append(deferredFKSQL, fmt.Sprintf(
 							"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAuto),
+							tblRef, dialect.QuoteIdent(fk.Name, dstSess.Dialect, core.QuoteAlways),
 							strings.Join(qSrcCols, ", "), refTbl, strings.Join(qRefCols, ", "),
 						))
 					}
@@ -1361,13 +1362,14 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 
 				// 目标库建表
 				err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-					plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect})
+					plan := schemaops.EmitCreateTable(dstTS, schemaops.EmitOptions{Dialect: dstSess.Dialect, QuoteMode: core.QuoteAlways})
 					for _, st := range plan.Statements {
 						if _, eErr := dstConn.ExecPlain(ctx, st); eErr != nil {
 							if req.SkipErrors {
 								rep.Warn(fmt.Sprintf("目标建表 %s 跳过错误：%v", dstTS.Name, eErr))
 							} else {
-								return eErr
+								rep.Log("传输建表 %s 失败（DDL: %s）：%v", dstTS.Name, truncateDiagnosticSQL(st, 400), eErr)
+								return fmt.Errorf("传输建表 %s 失败: %w", dstTS.Name, eErr)
 							}
 						}
 					}
@@ -1430,14 +1432,16 @@ func (s *Service) streamCopySingleTable(
 	rep *job.Reporter,
 	totalRows *int64,
 ) error {
-	srcTblRef := dialect.QuoteQualified(srcTS.Schema, srcTS.Name, "", srcSess.Dialect, core.QuoteAuto)
-	if srcSess.Dialect.Family() == core.FamilySQLite {
-		srcTblRef = dialect.QuoteIdent(srcTS.Name, srcSess.Dialect, core.QuoteAuto)
+	if len(srcTS.Columns) == 0 {
+		colErr := core.NewError(core.CodeInternal, fmt.Sprintf("源表 %s 未自省到任何列定义，无法读取数据", srcTS.Name), nil)
+		rep.Log("传输表 %s 失败：%v", srcTS.Name, colErr)
+		return colErr
 	}
+	srcTblRef := quoteExecTableRef(srcTS.Schema, srcTS.Name, srcSess.Dialect)
 	srcCols := make([]string, len(srcTS.Columns))
 	dstColNames := make([]string, len(dstTS.Columns))
 	for i, c := range srcTS.Columns {
-		srcCols[i] = dialect.QuoteIdent(c.Name, srcSess.Dialect, core.QuoteAuto)
+		srcCols[i] = dialect.QuoteIdent(c.Name, srcSess.Dialect, core.QuoteAlways)
 		dstColNames[i] = dstTS.Columns[i].Name
 	}
 	selSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(srcCols, ", "), srcTblRef)
@@ -1450,7 +1454,8 @@ func (s *Service) streamCopySingleTable(
 	return s.sessions.WithConn(ctx, srcSess.SessionID, func(srcConn driver.Conn, _ session.SessionSummary) error {
 		cur, err := srcConn.Query(ctx, selSQL)
 		if err != nil {
-			return err
+			rep.Log("读取源表 %s 失败（表引用: %s，SQL: %s）：%v", srcTS.Name, srcTblRef, truncateDiagnosticSQL(selSQL, 400), err)
+			return fmt.Errorf("读取源表 %s 失败: %w", srcTS.Name, err)
 		}
 		defer func() { _ = cur.Close() }()
 
@@ -1472,7 +1477,8 @@ func (s *Service) streamCopySingleTable(
 				rows, hasMore, cErr := cur.NextChunk(ctx, 500)
 				if cErr != nil {
 					bw.rollbackQuiet(ctx)
-					return cErr
+					rep.Log("流式读取源表 %s 中断（已写入: %d 行）：%v", srcTS.Name, bw.written, cErr)
+					return fmt.Errorf("读取源表 %s 失败: %w", srcTS.Name, cErr)
 				}
 				for _, r := range rows {
 					if compiledTx.RuleCount() > 0 {
@@ -1480,7 +1486,9 @@ func (s *Service) streamCopySingleTable(
 					}
 					if err := bw.AddRow(ctx, r); err != nil {
 						bw.rollbackQuiet(ctx)
-						return err
+						rep.Log("写入目标表 %s 失败（列数: %d，已写入: %d 行，冲突策略: %s）：%v",
+							dstTS.Name, len(dstColNames), bw.written, conflictMode, err)
+						return fmt.Errorf("写入目标表 %s 失败: %w", dstTS.Name, err)
 					}
 					*totalRows++
 				}
@@ -1490,7 +1498,8 @@ func (s *Service) streamCopySingleTable(
 				}
 			}
 			if err := bw.Close(ctx); err != nil {
-				return err
+				rep.Log("提交目标表 %s 尾部批次失败（列数: %d，已写入: %d 行）：%v", dstTS.Name, len(dstColNames), bw.written, err)
+				return fmt.Errorf("提交目标表 %s 失败: %w", dstTS.Name, err)
 			}
 			rep.Log("表 %s → %s 数据传输完成：%d 行", srcTS.Name, dstTS.Name, bw.written)
 			return nil
@@ -1939,4 +1948,25 @@ func coerceTextToValue(raw string, def catalog.ColumnDef, nullIfEmpty bool) core
 		}
 	}
 	return core.TextValue(raw)
+}
+
+// quoteExecTableRef 生成机器执行专用、强制加引号的表引用，避免保留字或特殊字符引发语法错误
+func quoteExecTableRef(schema, table string, d core.DialectId) string {
+	if d.Family() == core.FamilySQLite {
+		return dialect.QuoteIdent(table, d, core.QuoteAlways)
+	}
+	return dialect.QuoteQualified(schema, table, "", d, core.QuoteAlways)
+}
+
+// truncateDiagnosticSQL 折叠换行并安全截断只读/DDL 诊断 SQL，便于在任务日志中定位语法或对象问题
+func truncateDiagnosticSQL(sqlText string, maxRunes int) string {
+	compact := strings.Join(strings.Fields(strings.TrimSpace(sqlText)), " ")
+	if maxRunes <= 0 {
+		return compact
+	}
+	runes := []rune(compact)
+	if len(runes) <= maxRunes {
+		return compact
+	}
+	return string(runes[:maxRunes]) + "...(已截断)"
 }

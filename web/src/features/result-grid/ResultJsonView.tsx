@@ -5,7 +5,7 @@ import type { ColumnMeta } from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { openTextOutputTab } from '@/features/connections/sessionActions';
-import { downloadTextFile, exportRowsAsJSON, exportRowsAsNDJSON } from './cellFormat';
+import { buildUniqueColumnKeys, downloadTextFile, exportRowsAsJSON, exportRowsAsNDJSON } from './cellFormat';
 
 interface ResultJsonViewProps {
   title: string;
@@ -16,10 +16,10 @@ interface ResultJsonViewProps {
 
 type JsonStyle = 'pretty' | 'compact' | 'ndjson';
 
-function rowToObject(columns: ColumnMeta[], vals: unknown[]): Record<string, unknown> {
+function rowToObject(colKeys: string[], vals: unknown[]): Record<string, unknown> {
   const obj: Record<string, unknown> = {};
-  for (let i = 0; i < columns.length; i++) {
-    obj[columns[i]!.name] = vals[i] ?? null;
+  for (let i = 0; i < colKeys.length; i++) {
+    obj[colKeys[i]!] = vals[i] ?? null;
   }
   return obj;
 }
@@ -33,6 +33,7 @@ export function ResultJsonView({ title, columns, totalRows, getRowValues }: Resu
   const [style, setStyle] = useState<JsonStyle>('pretty');
   const [jumpInput, setJumpInput] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const uniqueColKeys = useMemo(() => buildUniqueColumnKeys(columns), [columns]);
 
   const estimatedRowHeight = useMemo(() => {
     if (style !== 'pretty') return 36;
@@ -195,7 +196,7 @@ export function ResultJsonView({ title, columns, totalRows, getRowValues }: Resu
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto p-3 select-text">
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
           {virtualizer.getVirtualItems().map((vItem) => {
-            const rowObj = rowToObject(columns, getRowValues(vItem.index));
+            const rowObj = rowToObject(uniqueColKeys, getRowValues(vItem.index));
             const text =
               style === 'pretty' ? JSON.stringify(rowObj, null, 2) : JSON.stringify(rowObj);
 

@@ -58,5 +58,35 @@ type Conn interface {
 	Close() error
 }
 
+// ServerNotice 服务端运行期推送的非致命诊断消息（如 PG RAISE NOTICE、Oracle DBMS_OUTPUT、MSSQL PRINT）
+type ServerNotice struct {
+	Severity string `json:"severity,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message"`
+	Detail   string `json:"detail,omitempty"`
+	Where    string `json:"where,omitempty"`
+	Line     int    `json:"line,omitempty"`
+}
+
+// NoticeHandler 服务端诊断消息实时回调
+type NoticeHandler func(notice ServerNotice)
+
+// NoticeConn 支持实时捕获服务端消息的物理连接扩展接口
+type NoticeConn interface {
+	SetNoticeHandler(fn NoticeHandler)
+}
+
+// ResultSetData 多结果集语句中的单个完整结果集快照（供存储过程 CALL / EXEC 试跑使用）
+type ResultSetData struct {
+	Columns   []ColumnMeta   `json:"columns"`
+	Rows      [][]core.Value `json:"rows"`
+	Truncated bool           `json:"truncated,omitempty"`
+}
+
+// MultiQueryConn 支持单次执行拉取全部多结果集及过程消息的物理连接扩展接口
+type MultiQueryConn interface {
+	QueryMulti(ctx context.Context, sql string, maxRowsPerSet int) (sets []ResultSetData, affected int64, notices []ServerNotice, err error)
+}
+
 // Factory 按连接配置构造独占物理连接的驱动工厂函数
 type Factory func(ctx context.Context, profile core.ConnectionProfile) (Conn, error)

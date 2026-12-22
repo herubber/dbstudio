@@ -95,6 +95,21 @@ export type AIProviderProfile = components['schemas']['AIProviderProfile'];
 export type ProviderTestResult = components['schemas']['ProviderTestResult'];
 export type ChatAgentResponse = components['schemas']['ChatAgentResponse'];
 export type ToolTrace = components['schemas']['ToolTrace'];
+export type CompileDiagnostic = components['schemas']['CompileDiagnostic'];
+export type RoutineParam = components['schemas']['RoutineParam'];
+export type RoutineDetail = components['schemas']['RoutineDetail'];
+export type TemplateResult = components['schemas']['TemplateResult'];
+export type CompileResult = components['schemas']['CompileResult'];
+export type ParamInput = components['schemas']['ParamInput'];
+export type ParamOutput = components['schemas']['ParamOutput'];
+export type ResultSetPayload = components['schemas']['ResultSetPayload'];
+export type ExecuteResult = components['schemas']['ExecuteResult'];
+export type ServerNotice = components['schemas']['ServerNotice'];
+export type ProbeResult = components['schemas']['ProbeResult'];
+export type StackFrame = components['schemas']['StackFrame'];
+export type DebugVariable = components['schemas']['Variable'];
+export type DebugState = components['schemas']['DebugState'];
+export type DebugStartRequest = components['schemas']['StartRequest'];
 
 export interface WireBytes {
   $bytes: string;

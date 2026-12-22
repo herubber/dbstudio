@@ -653,6 +653,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/debug/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 启动双连接存储过程/函数断点调试会话 */
+        post: operations["startDebugSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/sessions/{debug_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询调试会话当前状态、栈帧与局部变量快照 */
+        get: operations["getDebugState"];
+        put?: never;
+        post?: never;
+        /** 中止调试会话并立即释放双物理连接与临时资源 */
+        delete: operations["stopDebugSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/sessions/{debug_id}/breakpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 动态更新活跃调试会话的行号断点列表 */
+        put: operations["setDebugBreakpoints"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/sessions/{debug_id}/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 推进暂停中的调试会话（继续/步过/步入/步出） */
+        post: operations["stepDebugSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/sessions/{debug_id}/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 在暂停态修改指定局部变量的值（仅原生内核调试支持） */
+        post: operations["setDebugVariable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dialects": {
         parameters: {
             query?: never;
@@ -1301,6 +1387,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/debug/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 探测当前数据库连接的过程调试器支持级别、服务端扩展/权限状态与配置指引 */
+        get: operations["probeDebugger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/editor-context": {
         parameters: {
             query?: never;
@@ -1346,6 +1449,74 @@ export interface paths {
         get: operations["listRoutines"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/routines/compile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 编译保存存储过程/函数/触发器并返回精准行列错误诊断与对象有效性 */
+        post: operations["compileRoutine"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/routines/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取存储过程/函数/触发器的完整元数据、可编辑源码与版本差异提示 */
+        get: operations["getRoutineDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/routines/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 参数化试跑存储过程/函数（支持 IN/OUT/INOUT、多结果集、实时日志与事务回滚沙箱） */
+        post: operations["executeRoutine"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/routines/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按当前方言及数据库版本生成新建存储过程/函数/触发器模板 */
+        post: operations["generateRoutineTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1883,6 +2054,13 @@ export interface components {
             explain: boolean;
             /** @description 是否支持 EXPLAIN ANALYZE */
             explain_analyze: boolean;
+            /**
+             * @description 存储过程调试模式：native 原生断点 / instrumented 沙箱插桩 / none 不支持
+             * @enum {string}
+             */
+            routine_debug_mode?: "native" | "instrumented" | "none";
+            /** @description 是否支持过程日志实时输出（RAISE NOTICE / DBMS_OUTPUT / PRINT） */
+            routine_output?: boolean;
             /** @description 是否支持存储过程/函数 */
             routines: boolean;
             /** @description 是否支持序列 */
@@ -2086,6 +2264,40 @@ export interface components {
             target_only_count: number;
             target_table?: string;
             temporal_columns: string[];
+        };
+        CompileDiagnostic: {
+            /** @description 数据库错误码或 SQLState */
+            code?: string;
+            /**
+             * Format: int64
+             * @description 1-based 源码列号
+             */
+            column?: number;
+            /**
+             * Format: int64
+             * @description 1-based 源码行号
+             */
+            line?: number;
+            /** @description 诊断消息正文 */
+            message: string;
+            /**
+             * @description 严重级别
+             * @enum {string}
+             */
+            severity?: "error" | "warning" | "info";
+        };
+        CompileResult: {
+            /** Format: int64 */
+            affected_rows?: number;
+            diagnostics: components["schemas"]["CompileDiagnostic"][];
+            /** Format: int64 */
+            duration_ms: number;
+            error?: components["schemas"]["DbError"];
+            notices: components["schemas"]["ServerNotice"][];
+            refreshed_info?: components["schemas"]["RoutineInfo"];
+            /** @description VALID / INVALID / ERROR */
+            status?: string;
+            success: boolean;
         };
         CompletionItem: {
             category?: string;
@@ -2400,6 +2612,79 @@ export interface components {
         DatabasesResponseBody: {
             databases: components["schemas"]["DatabaseInfo"][];
         };
+        DbError: {
+            code: string;
+            /** Format: int64 */
+            col_num?: number;
+            column?: string;
+            compile_errors?: components["schemas"]["CompileDiagnostic"][] | null;
+            constraint?: string;
+            detail?: string;
+            encoding_suspect?: boolean;
+            hint?: string;
+            /** Format: int64 */
+            line?: number;
+            message: string;
+            /** Format: int64 */
+            position?: number;
+            retryable?: boolean;
+            schema?: string;
+            sql_state?: string;
+            table?: string;
+            /** Format: int64 */
+            vendor_code?: number;
+            where?: string;
+        };
+        DebugBreakpointsHTTPRequestBody: {
+            /** @description 完整编辑器 1-based 行号断点列表 */
+            breakpoints: number[];
+        };
+        DebugBreakpointsHTTPResponseBody: {
+            breakpoints: number[];
+        };
+        DebugSetVarHTTPRequestBody: {
+            /** @description 变量名 */
+            name: string;
+            /** @description 新值文本 */
+            value: string;
+        };
+        DebugSetVarHTTPResponseBody: {
+            variables: components["schemas"]["Variable"][];
+        };
+        DebugState: {
+            backend?: string;
+            /** Format: int64 */
+            body_line_offset?: number;
+            breakpoints: number[];
+            can_set_variable?: boolean;
+            /**
+             * Format: int64
+             * @description 映射到完整源码编辑器的 1-based 当前行
+             */
+            current_line?: number;
+            current_target?: string;
+            debug_id: string;
+            error?: components["schemas"]["DbError"];
+            frames: components["schemas"]["StackFrame"][];
+            generated_sql?: string;
+            /** @enum {string} */
+            mode: "native" | "instrumented" | "none";
+            notices: components["schemas"]["ServerNotice"][];
+            outputs: components["schemas"]["ParamOutput"][];
+            result_sets: components["schemas"]["ResultSetPayload"][];
+            rolled_back?: boolean;
+            session_id: string;
+            /** @enum {string} */
+            status: "starting" | "running" | "paused" | "finished" | "aborted" | "error";
+            variables: components["schemas"]["Variable"][];
+        };
+        DebugStepHTTPRequestBody: {
+            /**
+             * @description 步进动作
+             * @enum {string}
+             */
+            action: "continue" | "step_over" | "step_into" | "step_out";
+        };
         DeleteConnectionResponseBody: {
             /** @description 同步关闭的关联会话 ID */
             closed_session_ids: string[];
@@ -2638,6 +2923,21 @@ export interface components {
             since?: string;
             summary: string;
             version_note?: string;
+        };
+        ExecuteResult: {
+            /** Format: int64 */
+            affected_rows?: number;
+            diagnostics: components["schemas"]["CompileDiagnostic"][];
+            /** Format: int64 */
+            duration_ms: number;
+            error?: components["schemas"]["DbError"];
+            generated_sql: string;
+            notices: components["schemas"]["ServerNotice"][];
+            outputs: components["schemas"]["ParamOutput"][];
+            result_sets: components["schemas"]["ResultSetPayload"][];
+            rollback_note?: string;
+            rolled_back?: boolean;
+            success: boolean;
         };
         ExpandStarRequest: {
             /** Format: int64 */
@@ -2987,6 +3287,21 @@ export interface components {
             query_ms: number;
             rows: (unknown[] | null)[];
         };
+        ParamInput: {
+            is_null?: boolean;
+            /** @description 为 true 时按原始 SQL 表达式拼接（如 ARRAY[1,2]、NOW()） */
+            is_raw?: boolean;
+            mode?: string;
+            name: string;
+            type?: string;
+            value?: string;
+        };
+        ParamOutput: {
+            mode: string;
+            name: string;
+            type?: string;
+            value: unknown;
+        };
         PatchApplyRequest: {
             artifact_name?: string;
             backup_before_sync?: boolean;
@@ -3088,6 +3403,19 @@ export interface components {
             sql: string;
             status: string;
         };
+        ProbeResult: {
+            /** @description pldbgapi / dbe_pldebugger / dbms_debug / mysql_instrumented / none */
+            backend?: string;
+            message: string;
+            /** @enum {string} */
+            mode: "native" | "instrumented" | "none";
+            ready: boolean;
+            /** @description 未就绪时的安装/授权/编译配置指引 */
+            setup_hints?: string[] | null;
+            supported: boolean;
+            /** @description 调试模式注意事项与风险提示 */
+            warnings?: string[] | null;
+        };
         ProviderTestResult: {
             error?: string;
             /** Format: int64 */
@@ -3154,20 +3482,94 @@ export interface components {
             target_schema?: string;
             upload_id: string;
         };
+        ResultSetPayload: {
+            columns: components["schemas"]["ColumnMeta"][];
+            rows: (unknown[] | null)[];
+            truncated?: boolean;
+        };
+        RoutineCompileHTTPRequestBody: {
+            /** @description Oracle/达梦编译后是否启用 DEBUG 符号 */
+            compile_debug?: boolean;
+            /**
+             * @description 对象类型
+             * @enum {string}
+             */
+            kind: "function" | "procedure" | "trigger";
+            /** @description 可选对象名称 */
+            name?: string;
+            /** @description 可选对象 OID */
+            oid?: string;
+            /** @description 可选模式名 */
+            schema?: string;
+            /** @description 待编译部署的完整 DDL 源码 */
+            source: string;
+        };
+        RoutineDetail: {
+            capabilities: components["schemas"]["Capabilities"];
+            dialect: string;
+            info: components["schemas"]["RoutineInfo"];
+            server_version?: string;
+            source: string;
+            /** @description 当前方言及版本的语法/调试注意事项 */
+            version_notes?: string[] | null;
+        };
+        RoutineExecuteHTTPRequestBody: {
+            /**
+             * @description 对象类型
+             * @enum {string}
+             */
+            kind: "function" | "procedure" | "trigger";
+            /**
+             * Format: int64
+             * @description 单结果集最大行数（默认 500）
+             */
+            max_rows?: number;
+            /** @description 对象名称 */
+            name: string;
+            /** @description 可选对象 OID */
+            oid?: string;
+            /** @description 入参/出参输入列表 */
+            params?: components["schemas"]["ParamInput"][] | null;
+            /** @description 返回值类型 */
+            return_type?: string;
+            /** @description 在独立事务中试跑并自动回滚 */
+            rollback_after?: boolean;
+            /** @description 可选模式名 */
+            schema?: string;
+            /** @description scalar / table / procedure */
+            sub_kind?: string;
+        };
         RoutineInfo: {
             comment?: string;
             /** @enum {string} */
             kind: "function" | "procedure" | "trigger";
+            language?: string;
             name: string;
+            oid?: string;
             params?: components["schemas"]["RoutineParam"][] | null;
             return_type?: string;
             schema?: string;
             signature?: string;
+            specific_name?: string;
+            status?: string;
+            sub_kind?: string;
         };
         RoutineParam: {
+            default_expr?: string;
             mode?: string;
             name: string;
             type?: string;
+        };
+        RoutineTemplateHTTPRequestBody: {
+            /**
+             * @description 对象类型
+             * @enum {string}
+             */
+            kind: "function" | "procedure" | "trigger";
+            /** @description 可选名称 */
+            name?: string;
+            /** @description 可选模式名 */
+            schema?: string;
         };
         RoutinesResponseBody: {
             routines: components["schemas"]["RoutineInfo"][];
@@ -3350,6 +3752,15 @@ export interface components {
         SchemasResponseBody: {
             schemas: components["schemas"]["SchemaInfo"][];
         };
+        ServerNotice: {
+            code?: string;
+            detail?: string;
+            /** Format: int64 */
+            line?: number;
+            message: string;
+            severity?: string;
+            where?: string;
+        };
         ServerVariable: {
             category?: string;
             description?: string;
@@ -3419,6 +3830,34 @@ export interface components {
             meta: components["schemas"]["StatementMeta"];
             params: string[];
             span: components["schemas"]["StatementSpan"];
+        };
+        StackFrame: {
+            args?: string;
+            func_oid?: string;
+            /** Format: int64 */
+            level: number;
+            /** Format: int64 */
+            line: number;
+            target_name: string;
+        };
+        StartRequest: {
+            /** @description 显式授权 MySQL 沙箱插桩单步模式 */
+            allow_instrumented?: boolean;
+            /** @description 编辑器 1-based 行号断点列表 */
+            breakpoints?: number[] | null;
+            /** @enum {string} */
+            kind: "function" | "procedure" | "trigger";
+            name: string;
+            oid?: string;
+            owner_client_id?: string;
+            params?: components["schemas"]["ParamInput"][] | null;
+            return_type?: string;
+            /** @description 在独立事务中调试并在结束/中止后自动 ROLLBACK */
+            rollback_after?: boolean;
+            schema?: string;
+            session_id: string;
+            source?: string;
+            sub_kind?: string;
         };
         StatementMeta: {
             first_keyword: string;
@@ -3601,6 +4040,11 @@ export interface components {
         TasksListResponseBody: {
             tasks: components["schemas"]["ScheduledTask"][];
         };
+        TemplateResult: {
+            dialect: string;
+            source: string;
+            version_notes?: string[] | null;
+        };
         TemporalColumnRule: {
             allow_zero_offset?: boolean;
             column: string;
@@ -3729,6 +4173,17 @@ export interface components {
             matched_rows?: number;
             sql?: string;
             valid: boolean;
+        };
+        Variable: {
+            /** @description A=参数 / L=局部变量 / G=包变量 */
+            class?: string;
+            is_const?: boolean;
+            is_null?: boolean;
+            /** Format: int64 */
+            line?: number;
+            name: string;
+            type?: string;
+            value: string;
         };
         VariablesHTTPRequestBody: {
             conn_id: string;
@@ -5088,6 +5543,211 @@ export interface operations {
             };
         };
     };
+    startDebugSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugState"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getDebugState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 调试会话 ID */
+                debug_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugState"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    stopDebugSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 调试会话 ID */
+                debug_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugState"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    setDebugBreakpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 调试会话 ID */
+                debug_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugBreakpointsHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugBreakpointsHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    stepDebugSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 调试会话 ID */
+                debug_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugStepHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugState"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    setDebugVariable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 调试会话 ID */
+                debug_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugSetVarHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugSetVarHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listDialects: {
         parameters: {
             query?: never;
@@ -6385,6 +7045,45 @@ export interface operations {
             };
         };
     };
+    probeDebugger: {
+        parameters: {
+            query?: {
+                /** @description 可选模式名 */
+                schema?: string;
+                /** @description 可选对象名称 */
+                name?: string;
+                /** @description 可选对象类型 function / procedure */
+                kind?: string;
+            };
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getEditorContext: {
         parameters: {
             query?: {
@@ -6479,6 +7178,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RoutinesResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    compileRoutine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutineCompileHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompileResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getRoutineDetail: {
+        parameters: {
+            query: {
+                /** @description 对象类型 */
+                kind: "function" | "procedure" | "trigger";
+                /** @description 对象名称 */
+                name: string;
+                /** @description 可选模式名 */
+                schema?: string;
+                /** @description 可选对象 OID（区分 PG 重载函数） */
+                oid?: string;
+            };
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutineDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    executeRoutine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutineExecuteHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecuteResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    generateRoutineTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutineTemplateHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateResult"];
                 };
             };
             /** @description Error */

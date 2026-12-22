@@ -402,29 +402,37 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 	verNum := pgServerVersionNum(ctx, conn)
 	out := make([]RoutineInfo, 0)
 
-	// PG 11+ 有 prokind 区分函数/过程；PG 9.6 无 prokind，平滑降级仅查函数
+	// PG 11+ 有 prokind 区分函数/过程；PG 9.6/10 与部分老版国产库无 prokind，平滑降级仅查函数
 	var procSQL string
 	if verNum >= 110000 {
 		procSQL = fmt.Sprintf(`
 			SELECT n.nspname, p.proname, p.prokind::text,
 			       pg_catalog.pg_get_function_arguments(p.oid),
 			       COALESCE(pg_catalog.pg_get_function_result(p.oid), ''),
-			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '')
+			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), ''),
+			       p.oid::text,
+			       COALESCE(l.lanname, ''),
+			       pg_catalog.pg_get_function_identity_arguments(p.oid)
 			FROM pg_catalog.pg_proc p
 			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			LEFT JOIN pg_catalog.pg_language l ON l.oid = p.prolang
 			WHERE n.nspname = %s AND p.prokind IN ('f', 'p')
-			ORDER BY p.proname
+			ORDER BY p.proname, p.oid
 		`, schExpr)
 	} else {
 		procSQL = fmt.Sprintf(`
 			SELECT n.nspname, p.proname, 'f',
 			       pg_catalog.pg_get_function_arguments(p.oid),
 			       COALESCE(pg_catalog.pg_get_function_result(p.oid), ''),
-			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '')
+			       COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), ''),
+			       p.oid::text,
+			       COALESCE(l.lanname, ''),
+			       pg_catalog.pg_get_function_identity_arguments(p.oid)
 			FROM pg_catalog.pg_proc p
 			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			LEFT JOIN pg_catalog.pg_language l ON l.oid = p.prolang
 			WHERE n.nspname = %s AND NOT p.proisagg
-			ORDER BY p.proname
+			ORDER BY p.proname, p.oid
 		`, schExpr)
 	}
 	if rows, err := queryAllRows(ctx, conn, procSQL); err == nil {
@@ -436,11 +444,23 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 				continue
 			}
 			kind := KindFunction
+			subKind := "scalar"
 			if strings.TrimSpace(valStr(r, 2)) == "p" {
 				kind = KindProcedure
+				subKind = "procedure"
 			}
 			argsRaw := strings.TrimSpace(valStr(r, 3))
-			key := string(kind) + "|" + sch + "|" + name + "|" + argsRaw
+			retType := strings.TrimSpace(valStr(r, 4))
+			oidStr := strings.TrimSpace(valStr(r, 6))
+			lang := strings.TrimSpace(valStr(r, 7))
+			identArgs := strings.TrimSpace(valStr(r, 8))
+			if kind == KindFunction {
+				upperRet := strings.ToUpper(retType)
+				if strings.HasPrefix(upperRet, "TABLE(") || strings.HasPrefix(upperRet, "SETOF ") {
+					subKind = "table"
+				}
+			}
+			key := string(kind) + "|" + sch + "|" + name + "|" + argsRaw + "|" + oidStr
 			if seen[key] {
 				continue
 			}
@@ -448,13 +468,18 @@ func (postgresProvider) ListRoutines(ctx context.Context, conn driver.Conn, sche
 			params := parsePGRoutineArgs(argsRaw)
 			sig := name + "(" + argsRaw + ")"
 			out = append(out, RoutineInfo{
-				Schema:     sch,
-				Name:       name,
-				Kind:       kind,
-				Params:     params,
-				Signature:  sig,
-				ReturnType: strings.TrimSpace(valStr(r, 4)),
-				Comment:    strings.TrimSpace(valStr(r, 5)),
+				Schema:       sch,
+				Name:         name,
+				Kind:         kind,
+				OID:          oidStr,
+				SpecificName: identArgs,
+				Language:     lang,
+				Status:       "VALID",
+				SubKind:      subKind,
+				Params:       params,
+				Signature:    sig,
+				ReturnType:   retType,
+				Comment:      strings.TrimSpace(valStr(r, 5)),
 			})
 		}
 	}
@@ -494,13 +519,20 @@ func (postgresProvider) GetObjectSource(ctx context.Context, conn driver.Conn, k
 			LIMIT 1
 		`, schExpr, escName)
 	case ObjectFunction, ObjectProcedure:
-		sql = fmt.Sprintf(`
-			SELECT pg_catalog.pg_get_functiondef(p.oid)
-			FROM pg_catalog.pg_proc p
-			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-			WHERE n.nspname = %s AND p.proname = '%s'
-			LIMIT 1
-		`, schExpr, escName)
+		// 支持以 "oid:<num>" 精准定位重载函数/过程源码
+		if strings.HasPrefix(name, "oid:") {
+			oidNum := strings.TrimPrefix(name, "oid:")
+			sql = fmt.Sprintf(`SELECT pg_catalog.pg_get_functiondef(%s::oid)`, escSQL(oidNum))
+		} else {
+			sql = fmt.Sprintf(`
+				SELECT pg_catalog.pg_get_functiondef(p.oid)
+				FROM pg_catalog.pg_proc p
+				JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+				WHERE n.nspname = %s AND p.proname = '%s'
+				ORDER BY p.oid
+				LIMIT 1
+			`, schExpr, escName)
+		}
 	case ObjectTrigger:
 		sql = fmt.Sprintf(`
 			SELECT pg_catalog.pg_get_triggerdef(t.oid)

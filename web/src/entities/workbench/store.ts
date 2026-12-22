@@ -3,7 +3,15 @@ import type { Capabilities, TxSnapshot } from '@/shared/api/types';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
-export type TabKind = 'query' | 'table-data' | 'text' | 'table-designer' | 'er-diagram' | 'compare' | 'dba-monitor';
+export type TabKind =
+  | 'query'
+  | 'table-data'
+  | 'text'
+  | 'table-designer'
+  | 'er-diagram'
+  | 'compare'
+  | 'dba-monitor'
+  | 'routine-editor';
 
 export interface WorkbenchTab {
   id: string;
@@ -23,6 +31,12 @@ export interface WorkbenchTab {
   dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
+  /** 存储过程/函数专属编辑器元信息 */
+  routineKind?: 'function' | 'procedure' | 'trigger';
+  routineName?: string;
+  routineOID?: string;
+  routineMode?: 'create' | 'edit';
+  routineInitialPanel?: 'params' | 'debug';
   sql: string;
   /** 服务端会话句柄（与 tab.id 解耦，支持刷新宽限期收养与断连保留草稿） */
   sessionId: string;
@@ -63,6 +77,11 @@ interface PersistedTabSnapshot {
   dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
   textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
+  routineKind?: 'function' | 'procedure' | 'trigger';
+  routineName?: string;
+  routineOID?: string;
+  routineMode?: 'create' | 'edit';
+  routineInitialPanel?: 'params' | 'debug';
   sql: string;
   sessionId: string;
   wasDisconnected?: boolean;
@@ -120,6 +139,11 @@ function saveTabSnapshot(tabs: WorkbenchTab[], activeTabId: string | null): void
       compareMode: t.compareMode,
       dbaInitialTab: t.dbaInitialTab,
       textFormat: t.textFormat,
+      routineKind: t.routineKind,
+      routineName: t.routineName,
+      routineOID: t.routineOID,
+      routineMode: t.routineMode,
+      routineInitialPanel: t.routineInitialPanel,
       sql: t.sql,
       sessionId: t.sessionId,
       wasDisconnected: t.sessionStatus === 'disconnected',
@@ -150,6 +174,8 @@ interface WorkbenchState {
   historyDrawerOpen: boolean;
   jobDrawerOpen: boolean;
   aiDrawerOpen: boolean;
+  helpDrawerOpen: boolean;
+  helpTopicId: string | null;
   aiProviderModalOpen: boolean;
   aiPrefill: {
     nonce: number;
@@ -179,6 +205,8 @@ interface WorkbenchState {
   setHistoryDrawerOpen: (open: boolean) => void;
   setJobDrawerOpen: (open: boolean) => void;
   setAIDrawerOpen: (open: boolean) => void;
+  openQuickHelp: (topicId?: string) => void;
+  closeQuickHelp: () => void;
   setAIProviderModalOpen: (open: boolean) => void;
   openAIAssistantWith: (opts: {
     mode: 'chat' | 'assist' | 'convert';
@@ -237,6 +265,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   historyDrawerOpen: false,
   jobDrawerOpen: false,
   aiDrawerOpen: false,
+  helpDrawerOpen: false,
+  helpTopicId: null,
   aiProviderModalOpen: false,
   aiPrefill: null,
   transferModal: { open: false, initialTab: 'export' },
@@ -264,25 +294,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       historyDrawerOpen: open,
       jobDrawerOpen: open ? false : s.jobDrawerOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
+      helpDrawerOpen: open ? false : s.helpDrawerOpen,
     })),
   setJobDrawerOpen: (open) =>
     set((s) => ({
       jobDrawerOpen: open,
       historyDrawerOpen: open ? false : s.historyDrawerOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
+      helpDrawerOpen: open ? false : s.helpDrawerOpen,
     })),
   setAIDrawerOpen: (open) =>
     set((s) => ({
       aiDrawerOpen: open,
       historyDrawerOpen: open ? false : s.historyDrawerOpen,
       jobDrawerOpen: open ? false : s.jobDrawerOpen,
+      helpDrawerOpen: open ? false : s.helpDrawerOpen,
     })),
+  openQuickHelp: (topicId) =>
+    set((s) => ({
+      helpDrawerOpen: true,
+      helpTopicId: topicId ?? s.helpTopicId ?? 'compare-temporal-tz',
+      historyDrawerOpen: false,
+      jobDrawerOpen: false,
+      aiDrawerOpen: false,
+    })),
+  closeQuickHelp: () => set({ helpDrawerOpen: false }),
   setAIProviderModalOpen: (open) => set({ aiProviderModalOpen: open }),
   openAIAssistantWith: (opts) =>
     set({
       aiDrawerOpen: true,
       historyDrawerOpen: false,
       jobDrawerOpen: false,
+      helpDrawerOpen: false,
       aiPrefill: { nonce: Date.now(), ...opts },
     }),
   openTransferModal: (opts = {}) =>

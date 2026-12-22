@@ -50,6 +50,7 @@ import {
   openDBAMonitorTab,
   openERDiagramTab,
   openNewQueryTab,
+  openRoutineEditorTab,
   openTableDataTab,
   openTableDesignerTab,
 } from './sessionActions';
@@ -939,7 +940,28 @@ export function NavigationTree() {
           <div
             data-testid={`tree-folder-routines-${dbName}`}
             onClick={() => toggleCategory(funcsCatKey, funcsOpen)}
-            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            onContextMenu={(e) => {
+              showTreeMenu(e, [
+                {
+                  label: '新建函数 (FUNCTION)',
+                  onClick: () =>
+                    openRoutineEditorTab(conn, dbName, schemaName, {
+                      mode: 'create',
+                      kind: 'function',
+                    }),
+                },
+                {
+                  label: '新建存储过程 (PROCEDURE)',
+                  onClick: () =>
+                    openRoutineEditorTab(conn, dbName, schemaName, {
+                      mode: 'create',
+                      kind: 'procedure',
+                    }),
+                },
+              ]);
+            }}
+            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            title="点击展开；右键可新建存储过程或函数"
           >
             {funcsOpen ? (
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
@@ -951,8 +973,22 @@ export function NavigationTree() {
             ) : (
               <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             )}
-            <span className="text-xs font-medium text-[var(--text-primary)]">函数 / 过程</span>
+            <span className="text-xs font-medium text-[var(--text-primary)] flex-1">函数 / 过程</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({funcs.length})</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openRoutineEditorTab(conn, dbName, schemaName, {
+                  mode: 'create',
+                  kind: 'function',
+                });
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-amber-400 cursor-pointer"
+              title="新建函数/存储过程"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
           </div>
 
           {funcsOpen && (
@@ -962,13 +998,42 @@ export function NavigationTree() {
               ) : (
                 funcs.map((rt) => (
                   <div
-                    key={`r-${rt.kind}-${rt.name}`}
-                    onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+                    key={`r-${rt.kind}-${rt.name}-${rt.oid ?? rt.signature ?? ''}`}
+                    onDoubleClick={() =>
+                      openRoutineEditorTab(conn, dbName, schemaName, {
+                        mode: 'edit',
+                        kind: rt.kind,
+                        name: rt.name,
+                        oid: rt.oid,
+                      })
+                    }
                     onContextMenu={(e) => {
                       const opened = openedDatabases[dbKey];
                       if (!opened) return;
                       showTreeMenu(e, [
-                        { label: '查看精确源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                        {
+                          label: '编辑 / 调试 (Routine Studio)',
+                          onClick: () =>
+                            openRoutineEditorTab(conn, dbName, schemaName, {
+                              mode: 'edit',
+                              kind: rt.kind,
+                              name: rt.name,
+                              oid: rt.oid,
+                              initialPanel: 'params',
+                            }),
+                        },
+                        {
+                          label: '断点调试 (Debug)',
+                          onClick: () =>
+                            openRoutineEditorTab(conn, dbName, schemaName, {
+                              mode: 'edit',
+                              kind: rt.kind,
+                              name: rt.name,
+                              oid: rt.oid,
+                              initialPanel: 'debug',
+                            }),
+                        },
+                        { label: '查看只读源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
                         {
                           label: `删除 ${rt.kind.toUpperCase()}`,
                           danger: true,
@@ -989,10 +1054,15 @@ export function NavigationTree() {
                       ]);
                     }}
                     className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                    title="双击查看数据库精确原文源码，右键可删除"
+                    title={rt.signature ? `${rt.signature} — 双击打开程序体编辑与调试工作台` : '双击打开程序体编辑与调试工作台'}
                   >
                     <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span className="truncate flex-1 text-xs">{rt.name}</span>
+                    {rt.status === 'INVALID' && (
+                      <span className="px-1 rounded text-[9px] bg-red-500/20 text-red-400 font-semibold">
+                        ERR
+                      </span>
+                    )}
                     <span className="text-[10px] text-[var(--text-muted)] uppercase">{rt.kind.slice(0, 4)}</span>
                   </div>
                 ))
@@ -1006,7 +1076,20 @@ export function NavigationTree() {
           <div
             data-testid={`tree-folder-triggers-${dbName}`}
             onClick={() => toggleCategory(triggersCatKey, triggersOpen)}
+            onContextMenu={(e) => {
+              showTreeMenu(e, [
+                {
+                  label: '新建触发器 (TRIGGER)',
+                  onClick: () =>
+                    openRoutineEditorTab(conn, dbName, schemaName, {
+                      mode: 'create',
+                      kind: 'trigger',
+                    }),
+                },
+              ]);
+            }}
             className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            title="点击展开；右键可新建触发器"
           >
             {triggersOpen ? (
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
@@ -1030,11 +1113,28 @@ export function NavigationTree() {
                 triggers.map((rt) => (
                   <div
                     key={`tr-${rt.name}`}
-                    onDoubleClick={() => void handleViewSource(dbKey, rt.kind, schemaName, rt.name)}
+                    onDoubleClick={() =>
+                      openRoutineEditorTab(conn, dbName, schemaName, {
+                        mode: 'edit',
+                        kind: rt.kind,
+                        name: rt.name,
+                        oid: rt.oid,
+                      })
+                    }
                     onContextMenu={(e) => {
                       const opened = openedDatabases[dbKey];
                       if (!opened) return;
                       showTreeMenu(e, [
+                        {
+                          label: '编辑触发器 (Routine Studio)',
+                          onClick: () =>
+                            openRoutineEditorTab(conn, dbName, schemaName, {
+                              mode: 'edit',
+                              kind: rt.kind,
+                              name: rt.name,
+                              oid: rt.oid,
+                            }),
+                        },
                         { label: '查看触发器源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
                         {
                           label: '删除触发器 (DROP TRIGGER)',

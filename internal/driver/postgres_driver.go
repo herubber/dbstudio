@@ -28,6 +28,8 @@ type postgresConn struct {
 	oidNames  map[uint32]string // 国产 PG 系（Kingbase/openGauss 等）扩展类型 OID → typname 映射
 	mu        sync.Mutex
 	cancelF   context.CancelFunc
+	noticeMu  sync.RWMutex
+	noticeFn  NoticeHandler
 }
 
 func openPostgres(ctx context.Context, profile core.ConnectionProfile) (Conn, error) {
@@ -106,18 +108,42 @@ func openPostgres(ctx context.Context, profile core.ConnectionProfile) (Conn, er
 		cfg.RuntimeParams[k] = v
 	}
 
+	pgc := &postgresConn{
+		dialectId: profile.Driver,
+		tunnel:    tunnel,
+		oidNames:  make(map[uint32]string),
+	}
+	// 注册服务端 NOTICE/INFO/DEBUG/WARNING 实时回调，用于过程运行日志与调试输出
+	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		if n == nil {
+			return
+		}
+		pgc.noticeMu.RLock()
+		fn := pgc.noticeFn
+		pgc.noticeMu.RUnlock()
+		if fn == nil {
+			return
+		}
+		msg, _ := decodePGText(n.Message)
+		detail, _ := decodePGText(n.Detail)
+		where, _ := decodePGText(n.Where)
+		line, _ := parseLineColFromMessage(where, msg)
+		fn(ServerNotice{
+			Severity: n.Severity,
+			Code:     n.Code,
+			Message:  msg,
+			Detail:   detail,
+			Where:    where,
+			Line:     line,
+		})
+	}
+
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		_ = tunnel.Close()
 		return nil, mapPGErr(err, true)
 	}
-
-	pgc := &postgresConn{
-		dialectId: profile.Driver,
-		conn:      conn,
-		tunnel:    tunnel,
-		oidNames:  make(map[uint32]string),
-	}
+	pgc.conn = conn
 	// 国产 PG 系（KingbaseES/openGauss/Vastbase 等）常为 Oracle 兼容类型分配自定义 OID，
 	// 建连时轻量预热系统扩展类型表，使列元信息与 9 态解码 100% 精准。
 	if profile.Driver != core.DialectPostgres {
@@ -154,8 +180,17 @@ func (c *postgresConn) loadCustomOIDs(ctx context.Context) {
 
 func (c *postgresConn) Dialect() core.DialectId { return c.dialectId }
 
+func (c *postgresConn) SetNoticeHandler(fn NoticeHandler) {
+	c.noticeMu.Lock()
+	c.noticeFn = fn
+	c.noticeMu.Unlock()
+}
+
 func (c *postgresConn) Capabilities() core.Capabilities {
-	return core.DefaultCapabilities()
+	caps := core.DefaultCapabilities()
+	caps.RoutineDebugMode = "native"
+	caps.RoutineOutput = true
+	return caps
 }
 
 func (c *postgresConn) ServerVersion(ctx context.Context) (string, error) {
@@ -534,6 +569,8 @@ func mapPGErr(err error, connecting bool) error {
 		msg, wasNonUTF8 := decodePGText(pgErr.Message)
 		detail, _ := decodePGText(pgErr.Detail)
 		hint, _ := decodePGText(pgErr.Hint)
+		where, _ := decodePGText(pgErr.Where)
+		line, col := parseLineColFromMessage(where, detail, msg)
 		stillSuspect := !utf8.ValidString(msg) || strings.ContainsRune(msg, '\uFFFD')
 		if stillSuspect && hint == "" {
 			hint = "检测到非 UTF-8 错误字符（国产 PG 系服务端认证阶段可能返回 GBK 编码）"
@@ -548,6 +585,10 @@ func mapPGErr(err error, connecting bool) error {
 			Table:           pgErr.TableName,
 			Column:          pgErr.ColumnName,
 			Constraint:      pgErr.ConstraintName,
+			Line:            line,
+			ColNum:          col,
+			Position:        int(pgErr.Position),
+			Where:           where,
 			EncodingSuspect: wasNonUTF8 && stillSuspect,
 			Retryable:       retryable,
 			Cause:           err,

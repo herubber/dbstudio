@@ -135,6 +135,15 @@ func (c *mysqlConn) Capabilities() core.Capabilities {
 	caps := core.DefaultCapabilities()
 	caps.Sequences = false
 	caps.StreamingCancel = c.connID > 0
+	// TiDB 不支持 MySQL 存储过程/函数；其余 MySQL/MariaDB/OceanBase/PolarDB 支持沙箱插桩单步模式
+	if c.dialectId == core.DialectTiDB {
+		caps.Routines = false
+		caps.RoutineDebugMode = "none"
+		caps.RoutineOutput = false
+	} else {
+		caps.RoutineDebugMode = "instrumented"
+		caps.RoutineOutput = true
+	}
 	return caps
 }
 
@@ -191,6 +200,47 @@ func (c *mysqlConn) Exec(ctx context.Context, query string, args ...any) (ExecRe
 func (c *mysqlConn) ExecPlain(ctx context.Context, query string) (ExecResult, error) {
 	// 无参数调用在 go-sql-driver/mysql 中直接走文本 COM_QUERY 协议，支持 BEGIN/COMMIT/USE/DDL
 	return c.Exec(ctx, query)
+}
+
+// QueryMulti 专为存储过程 CALL 多结果集设计：遍历全部 NextResultSet 并解码为强语义 ResultSetData
+func (c *mysqlConn) QueryMulti(ctx context.Context, query string, maxRowsPerSet int) ([]ResultSetData, int64, []ServerNotice, error) {
+	if maxRowsPerSet <= 0 {
+		maxRowsPerSet = 500
+	}
+	qctx, cancel := context.WithCancel(ctx)
+	c.setActiveCancel(cancel)
+	defer func() {
+		c.clearActiveCancel()
+		cancel()
+	}()
+
+	rows, err := c.conn.QueryContext(qctx, query)
+	if err != nil {
+		return nil, 0, nil, mapMySQLErr(err, false)
+	}
+	defer func() { _ = rows.Close() }()
+
+	sets := make([]ResultSetData, 0)
+	for {
+		colTypes, ctErr := rows.ColumnTypes()
+		if ctErr != nil {
+			return sets, 0, nil, mapMySQLErr(ctErr, false)
+		}
+		if len(colTypes) > 0 {
+			rs, readErr := drainSQLResultSet(rows, colTypes, decodeMySQLCell, maxRowsPerSet)
+			if readErr != nil {
+				return sets, 0, nil, mapMySQLErr(readErr, false)
+			}
+			sets = append(sets, rs)
+		}
+		if !rows.NextResultSet() {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sets, 0, nil, mapMySQLErr(err, false)
+	}
+	return sets, 0, nil, nil
 }
 
 func (c *mysqlConn) SwitchDatabase(ctx context.Context, database string) error {
@@ -288,11 +338,14 @@ func mapMySQLErr(err error, connecting bool) error {
 		if me.Number == 1317 { // ER_QUERY_INTERRUPTED
 			code = core.CodeCancelled
 		}
+		line, col := parseLineColFromMessage(me.Message)
 		return &core.DbError{
 			Code:       code,
 			VendorCode: int(me.Number),
 			SQLState:   string(me.SQLState[:]),
 			Message:    me.Message,
+			Line:       line,
+			ColNum:     col,
 			Cause:      err,
 		}
 	}

@@ -1005,15 +1005,15 @@ func buildUpdateDMLWithPKVals(
 	tblRef := quoteTableForDialect(schema, table, d)
 	sets := make([]string, len(changedIdx))
 	for i, ci := range changedIdx {
-		sets[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(cols[ci], d, core.QuoteAuto), pipeline.FormatValueSQLLiteral(newRow[ci], d))
+		sets[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(cols[ci], d, core.QuoteAlways), pipeline.FormatValueSQLLiteral(newRow[ci], d))
 	}
 	conds := make([]string, len(pkCols))
 	for i, pk := range pkCols {
 		v := pkVals[i]
 		if v.Kind == core.KindNull {
-			conds[i] = fmt.Sprintf("%s IS NULL", dialect.QuoteIdent(pk, d, core.QuoteAuto))
+			conds[i] = fmt.Sprintf("%s IS NULL", dialect.QuoteIdent(pk, d, core.QuoteAlways))
 		} else {
-			conds[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(pk, d, core.QuoteAuto), pipeline.FormatValueSQLLiteral(v, d))
+			conds[i] = fmt.Sprintf("%s = %s", dialect.QuoteIdent(pk, d, core.QuoteAlways), pipeline.FormatValueSQLLiteral(v, d))
 		}
 	}
 	return fmt.Sprintf("UPDATE %s SET %s WHERE %s", tblRef, strings.Join(sets, ", "), strings.Join(conds, " AND "))

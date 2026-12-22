@@ -16,21 +16,21 @@ import (
 
 // ExecSummary 单条语句执行完成后的精确统计摘要（Navicat 风格摘要 + 消息双页签数据源）
 type ExecSummary struct {
-	QueryID        string              `json:"query_id"`
-	SQL            string              `json:"sql"`
-	Status         string              `json:"status" enum:"ok,error,cancelled"`
-	HasResult      bool                `json:"has_result"`
-	RowsFetched    int64               `json:"rows_fetched"`
-	AffectedRows   int64               `json:"affected_rows"`
-	QueryMs        int64               `json:"query_ms"`
-	FetchMs        int64               `json:"fetch_ms"`
-	TotalMs        int64               `json:"total_ms"`
-	Truncated      bool                `json:"truncated,omitempty"`
-	Tx             *session.TxSnapshot `json:"tx,omitempty"`
-	TxChanged      bool                `json:"tx_changed,omitempty"`
-	CacheInvalid   bool                `json:"cache_invalidated,omitempty"`
-	ErrorMessage   string              `json:"error_message,omitempty"`
-	WarningsCount  int                 `json:"warnings_count,omitempty"`
+	QueryID       string              `json:"query_id"`
+	SQL           string              `json:"sql"`
+	Status        string              `json:"status" enum:"ok,error,cancelled"`
+	HasResult     bool                `json:"has_result"`
+	RowsFetched   int64               `json:"rows_fetched"`
+	AffectedRows  int64               `json:"affected_rows"`
+	QueryMs       int64               `json:"query_ms"`
+	FetchMs       int64               `json:"fetch_ms"`
+	TotalMs       int64               `json:"total_ms"`
+	Truncated     bool                `json:"truncated,omitempty"`
+	Tx            *session.TxSnapshot `json:"tx,omitempty"`
+	TxChanged     bool                `json:"tx_changed,omitempty"`
+	CacheInvalid  bool                `json:"cache_invalidated,omitempty"`
+	ErrorMessage  string              `json:"error_message,omitempty"`
+	WarningsCount int                 `json:"warnings_count,omitempty"`
 }
 
 // StreamRequest 流式查询或执行请求
@@ -271,15 +271,36 @@ func (r *Runner) ExecutePage(ctx context.Context, req PageRequest) (PageResponse
 
 		offset := (page - 1) * pageSize
 		pagedSQL, ok := dialect.SpecFor(meta.Dialect).Paginate(finalSQL, offset, pageSize+1)
-		if !ok {
-			return core.NewError(core.CodeUnsupported, "当前方言不支持该页码的自动分页语法，请切换流式模式", nil)
+
+		// 优先使用原生方言分页改写；对无 FROM 标量查询（如 SELECT 1, 2;）、已自带 LIMIT/TOP/OFFSET 或不支持改写的场景自动降级游标切片
+		var (
+			cur       driver.Cursor
+			usedSlice bool
+		)
+		if ok {
+			qStart := time.Now()
+			c, qErr := conn.Query(ctx, pagedSQL)
+			resp.QueryMs = time.Since(qStart).Milliseconds()
+			if qErr == nil {
+				cur = c
+			} else if ctx.Err() != nil {
+				return qErr
+			} else {
+				// 改写 SQL 在极端方言写法下失败（如 Oracle 外层 ROWNUM 遇到重复无名列）时，透明回退原 SQL 游标切片
+				usedSlice = true
+			}
+		} else {
+			usedSlice = true
 		}
 
-		qStart := time.Now()
-		cur, err := conn.Query(ctx, pagedSQL)
-		resp.QueryMs = time.Since(qStart).Milliseconds()
-		if err != nil {
-			return err
+		if usedSlice {
+			qStart := time.Now()
+			c, qErr := conn.Query(ctx, finalSQL)
+			resp.QueryMs = time.Since(qStart).Milliseconds()
+			if qErr != nil {
+				return qErr
+			}
+			cur = c
 		}
 		defer func() { _ = cur.Close() }()
 
@@ -290,14 +311,39 @@ func (r *Runner) ExecutePage(ctx context.Context, req PageRequest) (PageResponse
 
 		fetchStart := time.Now()
 		var collected [][]core.Value
-		for {
-			chunk, hasMore, err := cur.NextChunk(ctx, pageSize+1)
-			if err != nil {
-				return err
+		if !usedSlice {
+			for {
+				chunk, hasMore, err := cur.NextChunk(ctx, pageSize+1)
+				if err != nil {
+					return err
+				}
+				collected = append(collected, chunk...)
+				if len(collected) > pageSize || !hasMore {
+					break
+				}
 			}
-			collected = append(collected, chunk...)
-			if len(collected) > pageSize || !hasMore {
-				break
+		} else {
+			// 游标流式切片：丢弃前 offset 行，采集最多 pageSize+1 行即主动关闭游标
+			skipped := 0
+			batchSize := min(max(pageSize+1, 200), 1000)
+			for {
+				chunk, hasMore, err := cur.NextChunk(ctx, batchSize)
+				if err != nil {
+					return err
+				}
+				for _, row := range chunk {
+					if skipped < offset {
+						skipped++
+						continue
+					}
+					collected = append(collected, row)
+					if len(collected) > pageSize {
+						break
+					}
+				}
+				if len(collected) > pageSize || !hasMore {
+					break
+				}
 			}
 		}
 		resp.FetchMs = time.Since(fetchStart).Milliseconds()

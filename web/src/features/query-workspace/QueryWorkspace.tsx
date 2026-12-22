@@ -4,7 +4,10 @@ import {
   AlertCircle,
   BookOpen,
   CheckCircle2,
+  Copy,
   Database,
+  Download,
+  FileCode2,
   GitFork,
   ListTree,
   Loader2,
@@ -20,13 +23,21 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
 import { extractApiError, type SplitStatementItem } from '@/shared/api/types';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
-import { tabRuntime, useTabRuntime } from '@/entities/query/tabRuntimeStore';
-import { ensureTabSession } from '@/features/connections/sessionActions';
+import { getActiveResultSet, tabRuntime, useTabRuntime, type QuerySummaryRow } from '@/entities/query/tabRuntimeStore';
+import { ensureTabSession, openTextOutputTab } from '@/features/connections/sessionActions';
+import { downloadTextFile } from '@/features/result-grid/cellFormat';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
 import { ExplainPanel } from '@/features/dba/ExplainPanel';
+import {
+  exportSingleSummaryAsJSON,
+  exportSummaryAsCSV,
+  exportSummaryAsJSON,
+  exportSummaryAsMarkdown,
+} from './summaryExport';
 import { ParamPromptDialog } from './ParamPromptDialog';
 import { SqlEditor, type EditorSelectionSnapshot, type SqlEditorHandle } from './SqlEditor';
 import { DialectReferenceDrawer } from './DialectReferenceDrawer';
@@ -44,8 +55,12 @@ import { AdoptedTxBanner, TxToolbar } from './TxToolbar';
 import {
   cancelActiveQueryInTab,
   executePagedInTab,
+  formatElapsedSec,
+  formatMessagesAsText,
   prepareStatementsForRun,
+  refreshSingleResultSetInTab,
   runStatementsInTab,
+  useWSConnectionStore,
 } from './wsQueryBridge';
 
 interface QueryWorkspaceProps {
@@ -62,6 +77,8 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   const theme = useWorkbenchStore((s) => s.theme);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const openAIAssistantWith = useWorkbenchStore((s) => s.openAIAssistantWith);
+  const wsStatus = useWSConnectionStore((s) => s.status);
+  const wsHasEverConnected = useWSConnectionStore((s) => s.hasEverConnected);
   const rt = useTabRuntime(tab.id);
 
   const [splitRatio, setSplitRatio] = useState(tab.kind === 'table-data' ? 0.24 : 0.44);
@@ -84,6 +101,9 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   const [rebinding, setRebinding] = useState(false);
   const [explainBusy, setExplainBusy] = useState(false);
   const [explainAnalyze, setExplainAnalyze] = useState(false);
+  const [summaryErrorsOnly, setSummaryErrorsOnly] = useState(false);
+  const [summaryExportOpen, setSummaryExportOpen] = useState(false);
+  const [summaryIncludeResults, setSummaryIncludeResults] = useState(true);
 
   // 编辑器智能编写增强状态：方言知识包、会话活体自省上下文、速查抽屉与诊断开关
   const editorRef = useRef<SqlEditorHandle | null>(null);
@@ -278,7 +298,12 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   };
 
   const handleRefreshLastQuery = () => {
-    const sqlToRun = rt.lastExecutedSQL || tab.sql;
+    const activeRS = getActiveResultSet(rt);
+    if (activeRS && activeRS.sql.trim()) {
+      void refreshSingleResultSetInTab(tab.id, activeRS.id, activeRS.sql, lastParamValues);
+      return;
+    }
+    const sqlToRun = tab.sql;
     if (!sqlToRun.trim()) return;
     if (tab.executionMode === 'page') {
       void executePagedInTab(tab.id, sqlToRun, tab.page, tab.pageSize, lastParamValues);
@@ -295,6 +320,98 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     const formatted = formatSQLText(tab.sql);
     updateTab(tab.id, { sql: formatted });
     toast.success('已完成 SQL 格式化排版');
+  };
+
+  /** 摘要页签统一导出（支持 JSON / Markdown / CSV × 复制 / 编辑器 / 下载，含可选各结果集行数据） */
+  const handleSummaryExport = async (
+    fmt: 'json' | 'md' | 'csv',
+    dest: 'clipboard' | 'editor' | 'download',
+    includeResults = summaryIncludeResults,
+  ) => {
+    setSummaryExportOpen(false);
+    const list = summaryErrorsOnly
+      ? rt.summaries.filter((s) => s.status === 'error')
+      : rt.summaries;
+    if (list.length === 0) {
+      toast.info('当前没有可导出的执行摘要');
+      return;
+    }
+
+    const ctx = {
+      connectionName: tab.connName || tab.driver,
+      database: tab.database || '',
+      dialect: tab.driver,
+      batchMeta: rt.batchMeta,
+      summaries: list,
+      resultSets: rt.resultSets,
+    };
+    const maxRows = dest === 'download' ? 20_000 : fmt === 'md' ? 200 : 1_000;
+
+    let content = '';
+    let ext = fmt;
+    let mime = 'text/plain;charset=utf-8';
+    let textFmt: 'json' | 'csv' | undefined;
+    let truncatedCount = 0;
+
+    if (fmt === 'json') {
+      const res = exportSummaryAsJSON(ctx, { includeResults, maxRowsPerResult: maxRows });
+      content = res.text;
+      truncatedCount = res.truncatedCount;
+      ext = 'json';
+      mime = 'application/json;charset=utf-8';
+      textFmt = 'json';
+    } else if (fmt === 'md') {
+      const res = exportSummaryAsMarkdown(ctx, { includeResults, maxRowsPerResult: maxRows });
+      content = res.text;
+      truncatedCount = res.truncatedCount;
+      ext = 'md';
+      mime = 'text/markdown;charset=utf-8';
+      textFmt = undefined;
+    } else {
+      content = exportSummaryAsCSV(list);
+      ext = 'csv';
+      mime = 'text/csv;charset=utf-8';
+      textFmt = 'csv';
+    }
+
+    const baseName = `${(tab.database || tab.connName || 'query').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_')}_summary`;
+    const scopeLabel = includeResults && fmt !== 'csv' ? '摘要与结果集' : '执行摘要';
+    const truncHint = truncatedCount > 0 ? `（${truncatedCount} 个大结果集已按前 ${maxRows} 行截断）` : undefined;
+
+    if (dest === 'download') {
+      downloadTextFile(`${baseName}.${ext}`, content, mime);
+      toast.success(`已下载 ${scopeLabel} (${baseName}.${ext})`, truncHint);
+      return;
+    }
+    if (dest === 'editor') {
+      openTextOutputTab(`${baseName}.${ext}`, content, textFmt);
+      toast.success(`已将 ${scopeLabel} 打开到新编辑器页签`, truncHint);
+      return;
+    }
+    const ok = await safeCopyText(content);
+    if (ok) {
+      toast.success(`已复制 ${scopeLabel} (${fmt.toUpperCase()}) 到剪贴板`, truncHint);
+    } else {
+      openTextOutputTab(`${baseName}.${ext}`, content, textFmt);
+      toast.warning(
+        '浏览器限制自动写入剪贴板',
+        `已自动将 ${scopeLabel} 打开在编辑器页签中，按 Ctrl+A / Ctrl+C 即可复制`,
+      );
+    }
+  };
+
+  /** 复制单条摘要记录及其对应结果集 JSON */
+  const handleCopySingleSummary = async (s: QuerySummaryRow, index: number) => {
+    const rs = s.resultSetId ? rt.resultSets.find((r) => r.id === s.resultSetId) : undefined;
+    const { text, truncated } = exportSingleSummaryAsJSON(s, index, rs, 1_000);
+    const ok = await safeCopyText(text);
+    const label = rs ? `第 ${index} 条查询与结果 ${rs.index} JSON` : `第 ${index} 条摘要 JSON`;
+    if (ok) {
+      toast.success(`已复制 ${label}`, truncated ? '大结果集已按前 1,000 行截断' : undefined);
+    } else {
+      openTextOutputTab(`query_${index}.json`, text, 'json');
+      toast.warning('当前环境限制写入剪贴板', '已为您在编辑器页签中打开 JSON');
+    }
   };
 
   const handleExplainSQL = async () => {
@@ -509,7 +626,16 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
             {tab.sessionStatus === 'connecting' && (
               <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-primary)]" />
             )}
-            {tab.sessionStatus === 'open' && (
+            {tab.sessionStatus === 'open' && wsHasEverConnected && wsStatus !== 'open' && (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] text-amber-400"
+                title="WebSocket 通道已断开，正在等待重连并认领会话"
+              >
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                等待WS重连
+              </span>
+            )}
+            {tab.sessionStatus === 'open' && (!wsHasEverConnected || wsStatus === 'open') && (
               <span className="w-2 h-2 rounded-full bg-[var(--accent-success)]" title="会话已连接" />
             )}
             {tab.sessionStatus === 'disconnected' && (
@@ -663,51 +789,126 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
           title="上下拖拽调整编辑器与结果区比例"
         />
 
-        {/* 下半区：结果 / 摘要 / 消息 三页签 */}
+        {/* 下半区：Navicat 风格页签栏（消息 / 摘要 / 结果 1..N / 执行计划） */}
         <div className="flex-1 min-h-0 flex flex-col">
-          <div className="flex items-center justify-between px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: 'result', label: `结果${rt.rows.length > 0 ? ` (${rt.rows.length})` : ''}` },
-                  { id: 'summary', label: `摘要${rt.summaries.length > 0 ? ` (${rt.summaries.length})` : ''}` },
-                  { id: 'messages', label: `消息${rt.messages.length > 0 ? ` (${rt.messages.length})` : ''}` },
-                  {
-                    id: 'explain',
-                    label: `执行计划${rt.explainReport ? ` (${rt.explainReport.diagnostics.length} 建议)` : ''}`,
-                  },
-                ] as const
-              ).map((bt) => (
+          <div className="flex items-center justify-between gap-2 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+            <div className="flex items-center gap-0.5 overflow-x-auto min-w-0">
+              {/* 1. 消息 */}
+              <button
+                type="button"
+                onClick={() =>
+                  tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: 'messages' }))
+                }
+                className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1 ${
+                  rt.activeBottomTab === 'messages'
+                    ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>消息{rt.messages.length > 0 ? ` (${rt.messages.length})` : ''}</span>
+                {rt.messages.some((m) => m.isError) && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-danger)]" />
+                )}
+              </button>
+
+              {/* 2. 摘要 */}
+              <button
+                type="button"
+                onClick={() =>
+                  tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: 'summary' }))
+                }
+                className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer shrink-0 ${
+                  rt.activeBottomTab === 'summary'
+                    ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                摘要{rt.summaries.length > 0 ? ` (${rt.summaries.length})` : ''}
+              </button>
+
+              {/* 3. 多结果集页签（结果 1 / 结果 2 / 结果 3 ...） */}
+              {rt.resultSets.length === 0 ? (
                 <button
-                  key={bt.id}
                   type="button"
                   onClick={() =>
-                    tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: bt.id }))
+                    tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: 'result' }))
                   }
-                  className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer ${
-                    rt.activeBottomTab === bt.id
+                  className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer shrink-0 ${
+                    rt.activeBottomTab === 'result'
                       ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
                       : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {bt.label}
+                  结果
                 </button>
-              ))}
+              ) : (
+                rt.resultSets.map((rs) => {
+                  const isActiveRS =
+                    rt.activeBottomTab === 'result' &&
+                    (rt.activeResultId === rs.id || (!rt.activeResultId && rs.index === 1));
+                  const sqlTip = rs.sql.replace(/\s+/g, ' ').slice(0, 140);
+                  return (
+                    <button
+                      key={rs.id}
+                      type="button"
+                      title={`结果 ${rs.index}：${sqlTip}`}
+                      onClick={() =>
+                        tabRuntime.update(tab.id, (prev) => ({
+                          ...prev,
+                          activeBottomTab: 'result',
+                          activeResultId: rs.id,
+                        }))
+                      }
+                      className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1 ${
+                        isActiveRS
+                          ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                          : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span>结果 {rs.index}</span>
+                      <span className="text-[10px] font-mono-code text-[var(--text-muted)]">
+                        ({rs.rows.length.toLocaleString()})
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+
+              {/* 4. 执行计划 */}
+              <button
+                type="button"
+                onClick={() =>
+                  tabRuntime.update(tab.id, (prev) => ({ ...prev, activeBottomTab: 'explain' }))
+                }
+                className={`px-3 py-1.5 text-xs border-b-2 transition-colors cursor-pointer shrink-0 ${
+                  rt.activeBottomTab === 'explain'
+                    ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                执行计划{rt.explainReport ? ` (${rt.explainReport.diagnostics.length} 建议)` : ''}
+              </button>
             </div>
 
             {rt.running ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-primary)] pr-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-primary)] pr-2 shrink-0">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 流式执行中...
               </span>
             ) : rt.summaries.length > 0 ? (() => {
+              const okCount = rt.summaries.filter((s) => s.status === 'ok').length;
+              const errCount = rt.summaries.filter((s) => s.status === 'error').length;
               const last = rt.summaries[rt.summaries.length - 1]!;
               const ts = new Date(last.timestamp).toTimeString().slice(0, 8);
-              const isOk = last.status === 'ok';
-              const isErr = last.status === 'error';
+              const batchElapsed =
+                rt.batchMeta?.finishedAtMs && rt.batchMeta.startedAtMs
+                  ? Math.max(0, rt.batchMeta.finishedAtMs - rt.batchMeta.startedAtMs)
+                  : rt.summaries.reduce((acc, s) => acc + s.totalMs, 0);
+              const isErr = errCount > 0;
+              const isOk = !isErr && okCount > 0;
               return (
                 <span
-                  className={`inline-flex items-center gap-1.5 text-[11px] font-mono-code pr-2 ${
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-mono-code pr-2 shrink-0 ${
                     isErr
                       ? 'text-[var(--accent-danger)]'
                       : isOk
@@ -719,7 +920,9 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                   {isOk && <CheckCircle2 className="w-3 h-3 shrink-0" />}
                   {isErr && <XCircle className="w-3 h-3 shrink-0" />}
                   <span>
-                    {ts} · {isErr ? '执行失败' : last.rowsFetched > 0 ? `返回 ${last.rowsFetched} 行` : `影响 ${last.affectedRows} 行`} · {last.totalMs}ms
+                    {rt.summaries.length > 1
+                      ? `${ts} · ${okCount}/${rt.summaries.length} 成功${rt.resultSets.length > 0 ? ` · ${rt.resultSets.length} 结果集` : ''} · ${formatElapsedSec(batchElapsed)}`
+                      : `${ts} · ${isErr ? '执行失败' : last.hasResult ? `返回 ${last.rowsFetched} 行` : `影响 ${last.affectedRows} 行`} · ${last.totalMs}ms`}
                   </span>
                 </span>
               );
@@ -730,113 +933,327 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
             {rt.activeBottomTab === 'result' && (
               <ResultGrid
                 tab={tab}
+                resultSet={getActiveResultSet(rt)}
                 onRefresh={handleRefreshLastQuery}
                 onPageChange={(nextPage, nextPageSize) => {
-                  const sqlToRun = rt.lastExecutedSQL || tab.sql;
-                  void executePagedInTab(tab.id, sqlToRun, nextPage, nextPageSize, lastParamValues);
+                  const activeRS = getActiveResultSet(rt);
+                  const sqlToRun = activeRS?.sql || tab.sql;
+                  void executePagedInTab(tab.id, sqlToRun, nextPage, nextPageSize, lastParamValues, activeRS?.id);
                 }}
               />
             )}
 
-            {rt.activeBottomTab === 'summary' && (
-              <div className="h-full overflow-auto p-2">
-                {rt.summaries.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-                    暂无语句执行摘要
-                  </div>
-                ) : (
-                  <table className="w-full text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--grid-header-bg)] text-left text-[var(--text-secondary)]">
-                        <th className="py-1.5 px-2.5 w-20">状态</th>
-                        <th className="py-1.5 px-2.5 w-20">时间</th>
-                        <th className="py-1.5 px-2.5">SQL 语句</th>
-                        <th className="py-1.5 px-2.5 w-24 text-right">返回/影响</th>
-                        <th className="py-1.5 px-2.5 w-20 text-right">查询</th>
-                        <th className="py-1.5 px-2.5 w-20 text-right">拉取</th>
-                        <th className="py-1.5 px-2.5 w-20 text-right">总耗时</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rt.summaries.map((s) => (
-                        <tr
-                          key={s.queryId}
-                          className="border-b border-[var(--border-subtle)]/60 hover:bg-[var(--bg-hover)]/40"
-                        >
-                          <td className="py-1.5 px-2.5">
-                            {s.status === 'ok' && (
-                              <span className="inline-flex items-center gap-1 text-[var(--accent-success)]">
-                                <CheckCircle2 className="w-3.5 h-3.5" /> 成功
-                              </span>
-                            )}
-                            {s.status === 'running' && (
-                              <span className="inline-flex items-center gap-1 text-[var(--accent-primary)]">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" /> 运行中
-                              </span>
-                            )}
-                            {s.status === 'cancelled' && (
-                              <span className="text-[var(--accent-warning)]">已中止</span>
-                            )}
-                            {s.status === 'error' && (
-                              <span className="inline-flex items-center gap-1 text-[var(--accent-danger)]">
-                                <XCircle className="w-3.5 h-3.5" /> 失败
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2.5 font-mono-code text-[var(--text-muted)]">
-                            {new Date(s.timestamp).toTimeString().slice(0, 8)}
-                          </td>
-                          <td className="py-1.5 px-2.5 font-mono-code max-w-md truncate" title={s.errorMessage || s.sql}>
-                            <div>{s.sql}</div>
-                            {s.errorMessage && (
-                              <div className="text-[11px] text-[var(--accent-danger)] mt-0.5 truncate">
-                                {s.errorMessage}
+            {rt.activeBottomTab === 'summary' && (() => {
+              const totalCount = rt.summaries.length;
+              const okCount = rt.summaries.filter((s) => s.status === 'ok').length;
+              const errCount = rt.summaries.filter((s) => s.status === 'error').length;
+              const visibleSummaries = summaryErrorsOnly
+                ? rt.summaries.filter((s) => s.status === 'error')
+                : rt.summaries;
+              const startStr = rt.batchMeta?.startedAtMs
+                ? new Date(rt.batchMeta.startedAtMs).toTimeString().slice(0, 8)
+                : totalCount > 0
+                  ? new Date(rt.summaries[0]!.timestamp).toTimeString().slice(0, 8)
+                  : '-';
+              const endStr = rt.batchMeta?.finishedAtMs
+                ? new Date(rt.batchMeta.finishedAtMs).toTimeString().slice(0, 8)
+                : rt.running
+                  ? '运行中...'
+                  : '-';
+              const elapsedMs =
+                rt.batchMeta?.finishedAtMs && rt.batchMeta.startedAtMs
+                  ? Math.max(0, rt.batchMeta.finishedAtMs - rt.batchMeta.startedAtMs)
+                  : rt.summaries.reduce((acc, s) => acc + s.totalMs, 0);
+
+              return (
+                <div className="h-full flex flex-col overflow-hidden">
+                  {totalCount === 0 ? (
+                    <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
+                      暂无语句执行摘要
+                    </div>
+                  ) : (
+                    <>
+                      {/* Navicat 风格批次执行汇总卡片 */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-xs shrink-0">
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono-code">
+                          <span className="text-[var(--text-secondary)]">
+                            已处理查询: <strong className="text-[var(--text-primary)]">{totalCount}</strong>
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            成功: <strong className="text-[var(--accent-success)]">{okCount}</strong>
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            错误:{' '}
+                            <strong className={errCount > 0 ? 'text-[var(--accent-danger)]' : 'text-[var(--text-primary)]'}>
+                              {errCount}
+                            </strong>
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            开始时间: <span className="text-[var(--text-primary)]">{startStr}</span>
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            结束时间: <span className="text-[var(--text-primary)]">{endStr}</span>
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            总耗时: <strong className="text-[var(--text-primary)]">{formatElapsedSec(elapsedMs)}</strong>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={summaryErrorsOnly}
+                              onChange={(e) => setSummaryErrorsOnly(e.target.checked)}
+                            />
+                            仅显示错误
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleSummaryExport('json', 'clipboard', summaryIncludeResults)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-primary)] cursor-pointer"
+                            title={summaryIncludeResults ? '一键复制摘要及全部结果集 JSON' : '一键复制执行摘要 JSON'}
+                          >
+                            <Copy className="w-3 h-3 text-[var(--accent-primary)]" />
+                            复制 JSON
+                          </button>
+
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setSummaryExportOpen((v) => !v)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                              title="导出摘要与结果：支持 JSON / Markdown / CSV，支持复制到剪贴板、打开到编辑器或下载"
+                            >
+                              <Download className="w-3 h-3" />
+                              导出
+                            </button>
+                            {summaryExportOpen && (
+                              <div className="absolute right-0 top-full mt-1 z-30 w-72 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2 text-xs space-y-1.5">
+                                <div className="flex items-center justify-between pb-1.5 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
+                                  <span>选择导出格式与目标</span>
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--accent-primary)]">
+                                    <input
+                                      type="checkbox"
+                                      checked={summaryIncludeResults}
+                                      onChange={(e) => setSummaryIncludeResults(e.target.checked)}
+                                    />
+                                    含结果数据
+                                  </label>
+                                </div>
+
+                                {(
+                                  [
+                                    { fmt: 'json', label: 'JSON' },
+                                    { fmt: 'md', label: 'Markdown' },
+                                    { fmt: 'csv', label: 'CSV (摘要)' },
+                                  ] as const
+                                ).map(({ fmt, label }) => (
+                                  <div
+                                    key={fmt}
+                                    className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)]/60"
+                                  >
+                                    <span className="font-medium text-[var(--text-primary)]">{label}</span>
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSummaryExport(fmt, 'clipboard')}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                                        title={`复制 ${label} 到剪贴板`}
+                                      >
+                                        <Copy className="w-3 h-3" />
+                                        复制
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSummaryExport(fmt, 'editor')}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                                        title={`将 ${label} 打开到新编辑器页签`}
+                                      >
+                                        <FileCode2 className="w-3 h-3 text-[var(--accent-primary)]" />
+                                        编辑器
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSummaryExport(fmt, 'download')}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                                        title={`下载 ${label} 文件到本地`}
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        下载
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
                               </div>
                             )}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono-code">
-                            {s.rowsFetched > 0 ? `${s.rowsFetched} 行` : `${s.affectedRows} 行`}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono-code text-[var(--text-secondary)]">
-                            {s.queryMs}ms
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono-code text-[var(--text-secondary)]">
-                            {s.fetchMs}ms
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono-code font-medium">
-                            {s.totalMs}ms
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-h-0 overflow-auto p-2" onClick={() => summaryExportOpen && setSummaryExportOpen(false)}>
+                        {visibleSummaries.length === 0 ? (
+                          <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                            当前筛选条件下无错误记录
+                          </div>
+                        ) : (
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="border-b border-[var(--border-subtle)] bg-[var(--grid-header-bg)] text-left text-[var(--text-secondary)]">
+                                <th className="py-1.5 px-2.5 w-10 text-center">#</th>
+                                <th className="py-1.5 px-2.5">查询</th>
+                                <th className="py-1.5 px-2.5 w-52">消息 / 结果</th>
+                                <th className="py-1.5 px-2.5 w-24 text-right">耗时</th>
+                                <th className="py-1.5 px-2 w-12 text-center">复制</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {visibleSummaries.map((s, idx) => (
+                                <tr
+                                  key={s.queryId}
+                                  onClick={() => {
+                                    if (s.resultSetId) {
+                                      tabRuntime.update(tab.id, (prev) => ({
+                                        ...prev,
+                                        activeBottomTab: 'result',
+                                        activeResultId: s.resultSetId ?? prev.activeResultId,
+                                      }));
+                                    }
+                                  }}
+                                  className={`border-b border-[var(--border-subtle)]/60 hover:bg-[var(--bg-hover)]/40 align-top ${
+                                    s.resultSetId ? 'cursor-pointer' : ''
+                                  }`}
+                                >
+                                  <td className="py-1.5 px-2.5 text-center font-mono-code text-[var(--text-muted)]">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 font-mono-code max-w-xl" title={s.sql}>
+                                    <pre className="m-0 whitespace-pre-wrap break-all line-clamp-4 font-mono-code text-[11.5px] leading-snug text-[var(--text-primary)]">
+                                      {s.sql}
+                                    </pre>
+                                    {s.errorMessage && (
+                                      <div className="text-[11px] text-[var(--accent-danger)] mt-1 break-all">
+                                        {s.errorMessage}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-2.5">
+                                    {s.status === 'ok' && (
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="inline-flex items-center gap-1 text-[var(--accent-success)] font-medium">
+                                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                          OK
+                                        </span>
+                                        {s.hasResult && s.resultSetId && s.resultIndex ? (
+                                          <span className="px-1.5 py-0.2 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] text-[10.5px] font-mono-code">
+                                            结果 {s.resultIndex} · {s.rowsFetched.toLocaleString()} 行
+                                          </span>
+                                        ) : (
+                                          <span className="text-[11px] font-mono-code text-[var(--text-secondary)]">
+                                            影响 {s.affectedRows.toLocaleString()} 行
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                    {s.status === 'running' && (
+                                      <span className="inline-flex items-center gap-1 text-[var(--accent-primary)]">
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> 运行中
+                                      </span>
+                                    )}
+                                    {s.status === 'cancelled' && (
+                                      <span className="text-[var(--accent-warning)]">已中止</span>
+                                    )}
+                                    {s.status === 'error' && (
+                                      <span className="inline-flex items-center gap-1 text-[var(--accent-danger)] font-medium">
+                                        <XCircle className="w-3.5 h-3.5 shrink-0" /> 失败
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td
+                                    className="py-1.5 px-2.5 text-right font-mono-code text-[var(--text-secondary)] whitespace-nowrap"
+                                    title={`查询 ${s.queryMs}ms / 拉取 ${s.fetchMs}ms / 总计 ${s.totalMs}ms`}
+                                  >
+                                    {formatElapsedSec(s.totalMs)}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopySingleSummary(s, idx + 1);
+                                      }}
+                                      className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                      title={s.resultSetId ? `复制本条 SQL 及结果 ${s.resultIndex ?? ''} JSON` : '复制本条摘要 JSON'}
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {rt.activeBottomTab === 'messages' && (
-              <div className="h-full overflow-auto p-3 font-mono-code text-xs space-y-1 bg-[var(--bg-canvas)]">
-                {rt.messages.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-[var(--text-muted)] gap-1.5">
-                    <TerminalSquare className="w-4 h-4 opacity-50" />
-                    暂无执行日志
-                  </div>
-                ) : (
-                  rt.messages.map((line, i) => (
-                    <div
-                      key={i}
-                      className={
-                        line.includes('错误')
-                          ? 'text-[var(--accent-danger)]'
-                          : line.includes('成功')
-                            ? 'text-[var(--accent-success)]'
-                            : 'text-[var(--text-secondary)]'
-                      }
+              <div className="h-full flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+                {rt.messages.length > 0 && (
+                  <div className="flex items-center justify-between px-3 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[11px] text-[var(--text-secondary)] shrink-0">
+                    <span>共 {rt.messages.length} 条执行记录</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await safeCopyText(formatMessagesAsText(rt.messages));
+                        if (ok) toast.success('已复制全部执行消息');
+                        else toast.warning('当前环境限制写入剪贴板，请直接划选下方文本复制');
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10.5px] cursor-pointer"
                     >
-                      {line}
-                    </div>
-                  ))
+                      <Copy className="w-3 h-3" />
+                      复制消息
+                    </button>
+                  </div>
                 )}
+                <div className="flex-1 min-h-0 overflow-auto p-3 font-mono-code text-xs space-y-3 select-text">
+                  {rt.messages.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-[var(--text-muted)] gap-1.5">
+                      <TerminalSquare className="w-4 h-4 opacity-50" />
+                      暂无执行日志
+                    </div>
+                  ) : (
+                    rt.messages.map((m) => (
+                      <div key={m.id} className="leading-relaxed">
+                        {m.sql && (
+                          <pre className="m-0 whitespace-pre-wrap break-all font-mono-code text-[var(--text-primary)]">
+                            {m.sql}
+                          </pre>
+                        )}
+                        <div
+                          className={
+                            m.isError
+                              ? 'text-[var(--accent-danger)]'
+                              : m.kind === 'statement'
+                                ? 'text-[var(--accent-success)]'
+                                : 'text-[var(--text-secondary)]'
+                          }
+                        >
+                          {m.kind === 'statement' ? `> ${m.statusText}` : `[${new Date(m.timestamp).toTimeString().slice(0, 8)}] ${m.statusText}`}
+                        </div>
+                        {m.detailText && (
+                          <div className="text-[var(--text-secondary)]">&gt; {m.detailText}</div>
+                        )}
+                        {m.elapsedText && (
+                          <div className="text-[var(--text-muted)]">&gt; {m.elapsedText}</div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             )}
 

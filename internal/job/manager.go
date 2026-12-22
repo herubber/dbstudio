@@ -2,10 +2,13 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,12 +21,12 @@ import (
 type Kind string
 
 const (
-	KindExport   Kind = "export"
-	KindImport   Kind = "import"
-	KindCopy     Kind = "copy"
-	KindBackup   Kind = "backup"
-	KindRestore  Kind = "restore"
-	KindTransfer    Kind = "transfer"
+	KindExport        Kind = "export"
+	KindImport        Kind = "import"
+	KindCopy          Kind = "copy"
+	KindBackup        Kind = "backup"
+	KindRestore       Kind = "restore"
+	KindTransfer      Kind = "transfer"
 	KindDataSync      Kind = "data_sync"
 	KindDataCompare   Kind = "data_compare"
 	KindPatchReplay   Kind = "patch_replay"
@@ -327,12 +330,24 @@ func (m *Manager) Submit(kind Kind, title string, run func(ctx context.Context, 
 			r.StartedAtMs = start.UnixMilli()
 			r.CurrentStage = "正在初始化"
 		})
+		slog.Info("后台任务开始执行", "job_id", id, "kind", kind, "title", title)
 
 		err := run(ctx, rep)
 		finished := time.Now()
+		elapsedDur := finished.Sub(start).Round(time.Millisecond)
+
+		var finalSnap Record
+		var lastStage string
+		var diagLine string
+		var dbErr *core.DbError
+		if err != nil {
+			_ = errors.As(err, &dbErr)
+			diagLine = formatDbErrorDiagnostic(dbErr)
+		}
 
 		m.mutate(id, true, func(r *Record) {
 			r.FinishedAtMs = finished.UnixMilli()
+			lastStage = strings.TrimSpace(r.CurrentStage)
 			elapsed := finished.Sub(start).Seconds()
 			if elapsed > 0.01 && r.RowsDone > 0 {
 				r.RowsPerSec = int64(float64(r.RowsDone) / elapsed)
@@ -342,19 +357,91 @@ func (m *Manager) Submit(kind Kind, title string, run func(ctx context.Context, 
 				r.Status = StatusCompleted
 				r.ProgressPct = 100
 				r.CurrentStage = "已完成"
-				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务完成（共处理 %d 行，耗时 %s）", finished.Format("15:04:05"), r.RowsDone, finished.Sub(start).Round(time.Millisecond)))
+				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务完成（共处理 %d 行，耗时 %s）", finished.Format("15:04:05"), r.RowsDone, elapsedDur))
 			case ctx.Err() != nil:
 				r.Status = StatusCancelled
 				r.CurrentStage = "已取消"
 				r.ErrorMessage = "用户已主动中止任务"
-				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务已被用户取消", finished.Format("15:04:05")))
+				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务已被用户取消（中止前阶段：%s）", finished.Format("15:04:05"), lastStage))
 			default:
 				r.Status = StatusFailed
-				r.CurrentStage = "执行失败"
+				if lastStage != "" && lastStage != "执行失败" {
+					r.CurrentStage = fmt.Sprintf("执行失败（%s）", lastStage)
+				} else {
+					r.CurrentStage = "执行失败"
+				}
 				r.ErrorMessage = err.Error()
-				r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务失败：%s", finished.Format("15:04:05"), err.Error()))
+				if lastStage != "" && lastStage != "执行失败" {
+					r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务失败（阶段：%s）：%s", finished.Format("15:04:05"), lastStage, err.Error()))
+				} else {
+					r.Logs = append(r.Logs, fmt.Sprintf("[%s] 任务失败：%s", finished.Format("15:04:05"), err.Error()))
+				}
+				if diagLine != "" {
+					r.Logs = append(r.Logs, fmt.Sprintf("[%s] 错误诊断：%s", finished.Format("15:04:05"), diagLine))
+				}
 			}
+			finalSnap = cloneRecord(*r)
 		})
+
+		// 释放任务锁后向服务端终端输出结构化日志，确保终端可直接获取完整排障线索
+		switch finalSnap.Status {
+		case StatusCompleted:
+			slog.Info("后台任务执行完成",
+				"job_id", id,
+				"kind", kind,
+				"title", title,
+				"rows_done", finalSnap.RowsDone,
+				"tables_done", finalSnap.TablesDone,
+				"tables_total", finalSnap.TablesTotal,
+				"elapsed", elapsedDur.String(),
+			)
+		case StatusCancelled:
+			slog.Warn("后台任务已取消",
+				"job_id", id,
+				"kind", kind,
+				"title", title,
+				"stage", lastStage,
+				"rows_done", finalSnap.RowsDone,
+				"elapsed", elapsedDur.String(),
+			)
+		case StatusFailed:
+			logAttrs := []any{
+				"job_id", id,
+				"kind", kind,
+				"title", title,
+				"stage", lastStage,
+				"tables_done", finalSnap.TablesDone,
+				"tables_total", finalSnap.TablesTotal,
+				"rows_done", finalSnap.RowsDone,
+				"elapsed", elapsedDur.String(),
+				"error", err.Error(),
+			}
+			if dbErr != nil {
+				logAttrs = append(logAttrs, "code", dbErr.Code)
+				if dbErr.VendorCode != 0 {
+					logAttrs = append(logAttrs, "vendor_code", dbErr.VendorCode)
+				}
+				if dbErr.SQLState != "" {
+					logAttrs = append(logAttrs, "sql_state", dbErr.SQLState)
+				}
+				if dbErr.Detail != "" {
+					logAttrs = append(logAttrs, "detail", dbErr.Detail)
+				}
+				if dbErr.Hint != "" {
+					logAttrs = append(logAttrs, "hint", dbErr.Hint)
+				}
+				if dbErr.Schema != "" {
+					logAttrs = append(logAttrs, "schema", dbErr.Schema)
+				}
+				if dbErr.Table != "" {
+					logAttrs = append(logAttrs, "table", dbErr.Table)
+				}
+				if dbErr.Column != "" {
+					logAttrs = append(logAttrs, "column", dbErr.Column)
+				}
+			}
+			slog.Error("后台任务执行失败", logAttrs...)
+		}
 	}()
 
 	return cloneRecord(rec)
@@ -569,4 +656,44 @@ func cloneRecord(r Record) Record {
 		cp.AuditSummary = &ac
 	}
 	return cp
+}
+
+// formatDbErrorDiagnostic 提取 DbError 的数据库诊断元数据（错误码/SQLState/详情/对象），辅助快速定位失败原因
+func formatDbErrorDiagnostic(dbErr *core.DbError) string {
+	if dbErr == nil {
+		return ""
+	}
+	parts := make([]string, 0, 8)
+	if dbErr.Code != "" {
+		parts = append(parts, fmt.Sprintf("code=%s", dbErr.Code))
+	}
+	if dbErr.VendorCode != 0 {
+		parts = append(parts, fmt.Sprintf("vendor_code=%d", dbErr.VendorCode))
+	}
+	if dbErr.SQLState != "" {
+		parts = append(parts, fmt.Sprintf("sql_state=%s", dbErr.SQLState))
+	}
+	if dbErr.Schema != "" {
+		parts = append(parts, fmt.Sprintf("schema=%s", dbErr.Schema))
+	}
+	if dbErr.Table != "" {
+		parts = append(parts, fmt.Sprintf("table=%s", dbErr.Table))
+	}
+	if dbErr.Column != "" {
+		parts = append(parts, fmt.Sprintf("column=%s", dbErr.Column))
+	}
+	if dbErr.Constraint != "" {
+		parts = append(parts, fmt.Sprintf("constraint=%s", dbErr.Constraint))
+	}
+	if dbErr.Detail != "" {
+		parts = append(parts, fmt.Sprintf("detail=%s", dbErr.Detail))
+	}
+	if dbErr.Hint != "" {
+		parts = append(parts, fmt.Sprintf("hint=%s", dbErr.Hint))
+	}
+	// 仅保留超过基础 code 的有效诊断信息，避免无额外上下文时重复刷屏
+	if len(parts) <= 1 {
+		return ""
+	}
+	return strings.Join(parts, " | ")
 }

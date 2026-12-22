@@ -25,19 +25,25 @@ import { isWireBytes, type ColumnMeta } from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import type { WorkbenchTab } from '@/entities/workbench/store';
-import { tabRuntime, useTabRuntime } from '@/entities/query/tabRuntimeStore';
+import { createResultSet, tabRuntime, useTabRuntime, type ResultSetState } from '@/entities/query/tabRuntimeStore';
 import { openTextOutputTab } from '@/features/connections/sessionActions';
 import {
-  buildRowInsertSQL,
+  EXPORT_SQL_DIALECT_OPTIONS,
+  buildRowSQL,
   downloadTextFile,
   exportRowsAsCSV,
   exportRowsAsJSON,
   exportRowsAsSQL,
   exportRowsAsTSV,
   formatCellText,
+  formatColumnDisplayName,
+  inferTableNameFromSQL,
   isNumericNativeType,
+  normalizeExportSqlDialect,
   parseEditedInput,
   toEditableString,
+  type ExportSqlDialect,
+  type ExportSqlMode,
 } from './cellFormat';
 import { CellInspectorDrawer, type InspectedCellTarget } from './CellInspectorDrawer';
 import { GridEditBar } from './GridEditBar';
@@ -46,9 +52,17 @@ import { ResultJsonView } from './ResultJsonView';
 
 interface ResultGridProps {
   tab: WorkbenchTab;
+  resultSet: ResultSetState | null;
   onRefresh: () => void;
   onPageChange: (nextPage: number, nextPageSize: number) => void;
 }
+
+const EMPTY_RESULT_SET: ResultSetState = createResultSet({
+  id: '',
+  index: 0,
+  sql: '',
+  columns: [],
+});
 
 type DisplayRow =
   | { kind: 'inserted'; insertIdx: number }
@@ -118,8 +132,9 @@ function compareValues(a: unknown, b: unknown): number {
  * - React 19 useDeferredValue 异步防抖筛选；
  * - 三视图无缝切换（网格 / 表单 / 虚拟化 JSON）+ 格式 × 去向（复制 / 编辑器 / 下载）离线导出。
  */
-export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
+export function ResultGrid({ tab, resultSet, onRefresh, onPageChange }: ResultGridProps) {
   const rt = useTabRuntime(tab.id);
+  const activeRS = resultSet ?? EMPTY_RESULT_SET;
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
 
   const [viewMode, setViewMode] = useState<'grid' | 'form' | 'json'>('grid');
@@ -134,6 +149,12 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   const [colMenuOpen, setColMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportOnlySelected, setExportOnlySelected] = useState(false);
+  const [exportSqlDialect, setExportSqlDialect] = useState<ExportSqlDialect>(() =>
+    normalizeExportSqlDialect(tab.driver),
+  );
+  const [exportSqlMode, setExportSqlMode] = useState<ExportSqlMode>('insert');
+  const [exportSqlTable, setExportSqlTable] = useState('');
+  const [exportSqlConflictKeys, setExportSqlConflictKeys] = useState('');
 
   const [selection, setSelection] = useState<GridSelection>(EMPTY_SELECTION);
   const dragAnchorRef = useRef<{ displayIdx: number; visColPos: number } | null>(null);
@@ -151,10 +172,10 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     return () => window.removeEventListener('mouseup', onMouseUp);
   }, []);
 
-  // 结果列结构变化时重置列视图状态
+  // 切换结果集或列结构变化时重置列视图与选区状态（带上 activeRS.id 防止同列结构结果集串状态）
   const colSignature = useMemo(
-    () => rt.columns.map((c) => `${c.name}:${c.native_type}`).join('|'),
-    [rt.columns],
+    () => `${activeRS.id}|${activeRS.columns.map((c) => `${c.name}:${c.native_type}`).join('|')}`,
+    [activeRS.id, activeRS.columns],
   );
   useEffect(() => {
     setSortState(null);
@@ -174,16 +195,16 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   }, [ctxMenu]);
 
   const pkSet = useMemo(
-    () => new Set((rt.editPlan?.primary_key ?? []).map((k) => k.toLowerCase())),
-    [rt.editPlan?.primary_key],
+    () => new Set((activeRS.editPlan?.primary_key ?? []).map((k) => k.toLowerCase())),
+    [activeRS.editPlan?.primary_key],
   );
-  const deletedSet = useMemo(() => new Set(rt.deletedRowIndices), [rt.deletedRowIndices]);
+  const deletedSet = useMemo(() => new Set(activeRS.deletedRowIndices), [activeRS.deletedRowIndices]);
 
   // 可见列分为：左固定列（常驻）+ 可滚动普通列（横向虚拟化）
   const { orderedCols, pinnedColsList, scrollableColsList } = useMemo(() => {
     const pinned: { col: ColumnMeta; index: number }[] = [];
     const normal: { col: ColumnMeta; index: number }[] = [];
-    rt.columns.forEach((col, index) => {
+    activeRS.columns.forEach((col, index) => {
       if (hiddenCols[index]) return;
       if (pinnedCols[index]) pinned.push({ col, index });
       else normal.push({ col, index });
@@ -193,7 +214,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       pinnedColsList: pinned,
       scrollableColsList: normal,
     };
-  }, [rt.columns, hiddenCols, pinnedCols]);
+  }, [activeRS.columns, hiddenCols, pinnedCols]);
 
   // 计算左固定区累计偏移与总宽
   const { pinnedOffsets, pinnedTotalWidth } = useMemo(() => {
@@ -208,20 +229,20 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
 
   const getExistingCellValue = (origIdx: number, colIdx: number): unknown => {
     const key = `${origIdx}:${colIdx}`;
-    if (key in rt.dirtyCells) return rt.dirtyCells[key];
-    return rt.rows[origIdx]?.[colIdx] ?? null;
+    if (key in activeRS.dirtyCells) return activeRS.dirtyCells[key];
+    return activeRS.rows[origIdx]?.[colIdx] ?? null;
   };
 
   // 经延迟筛选 + 排序后的展示行清单（依赖 rowsVersion 适配 O(N) 原地追加）
   const displayRows = useMemo<DisplayRow[]>(() => {
     const list: DisplayRow[] = [];
-    for (let i = 0; i < rt.insertedRows.length; i++) {
+    for (let i = 0; i < activeRS.insertedRows.length; i++) {
       list.push({ kind: 'inserted', insertIdx: i });
     }
 
     const q = deferredFilter.trim().toLowerCase();
-    const rowCount = rt.rows.length;
-    const colCount = rt.columns.length;
+    const rowCount = activeRS.rows.length;
+    const colCount = activeRS.columns.length;
 
     // 快速无筛选无排序路径：避免额外扫描开销
     if (!q && !sortState) {
@@ -236,11 +257,11 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       for (let r = 0; r < rowCount; r++) matchedIndices.push(r);
     } else {
       for (let r = 0; r < rowCount; r++) {
-        const row = rt.rows[r]!;
+        const row = activeRS.rows[r]!;
         let hit = false;
         for (let c = 0; c < colCount; c++) {
           const key = `${r}:${c}`;
-          const v = key in rt.dirtyCells ? rt.dirtyCells[key] : row[c];
+          const v = key in activeRS.dirtyCells ? activeRS.dirtyCells[key] : row[c];
           if (formatCellText(v).toLowerCase().includes(q)) {
             hit = true;
             break;
@@ -256,8 +277,8 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       matchedIndices.sort((a, b) => {
         const ka = `${a}:${colIdx}`;
         const kb = `${b}:${colIdx}`;
-        const va = ka in rt.dirtyCells ? rt.dirtyCells[ka] : rt.rows[a]?.[colIdx];
-        const vb = kb in rt.dirtyCells ? rt.dirtyCells[kb] : rt.rows[b]?.[colIdx];
+        const va = ka in activeRS.dirtyCells ? activeRS.dirtyCells[ka] : activeRS.rows[a]?.[colIdx];
+        const vb = kb in activeRS.dirtyCells ? activeRS.dirtyCells[kb] : activeRS.rows[b]?.[colIdx];
         return compareValues(va, vb) * factor;
       });
     }
@@ -267,7 +288,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     }
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rt.insertedRows.length, rt.rowsVersion, rt.rows.length, rt.columns.length, rt.dirtyCells, deferredFilter, sortState]);
+  }, [activeRS.id, activeRS.insertedRows.length, activeRS.rowsVersion, activeRS.rows.length, activeRS.columns.length, activeRS.dirtyCells, deferredFilter, sortState]);
 
   // 纵向虚拟化（行）
   const rowVirtualizer = useVirtualizer({
@@ -299,7 +320,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   const getDisplayCellValue = (displayIdx: number, colIdx: number): unknown => {
     const dr = displayRows[displayIdx];
     if (!dr) return null;
-    if (dr.kind === 'inserted') return rt.insertedRows[dr.insertIdx]?.[colIdx] ?? null;
+    if (dr.kind === 'inserted') return activeRS.insertedRows[dr.insertIdx]?.[colIdx] ?? null;
     return getExistingCellValue(dr.origIdx, colIdx);
   };
 
@@ -315,14 +336,14 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     const dr = displayRows[displayIdx];
     if (!dr) return false;
     if (dr.kind === 'inserted') return true;
-    return `${dr.origIdx}:${colIdx}` in rt.dirtyCells;
+    return `${dr.origIdx}:${colIdx}` in activeRS.dirtyCells;
   };
 
   const writeDisplayCellValue = (displayIdx: number, colIdx: number, nextVal: unknown) => {
     const dr = displayRows[displayIdx];
-    if (!dr) return;
+    if (!dr || !activeRS.id) return;
     if (dr.kind === 'inserted') {
-      tabRuntime.update(tab.id, (prev) => {
+      tabRuntime.updateResultSet(tab.id, activeRS.id, (prev) => {
         const nextInserted = prev.insertedRows.map((row, i) => {
           if (i !== dr.insertIdx) return row;
           const cloned = [...row];
@@ -333,9 +354,9 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       });
       return;
     }
-    const origVal = rt.rows[dr.origIdx]?.[colIdx] ?? null;
+    const origVal = activeRS.rows[dr.origIdx]?.[colIdx] ?? null;
     const key = `${dr.origIdx}:${colIdx}`;
-    tabRuntime.update(tab.id, (prev) => {
+    tabRuntime.updateResultSet(tab.id, activeRS.id, (prev) => {
       const nextDirty = { ...prev.dirtyCells };
       if (Object.is(origVal, nextVal)) {
         delete nextDirty[key];
@@ -486,7 +507,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       max: numCount > 0 ? max : 0,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasSelection, selection, selectionCellCount, displayRows, orderedCols, rt.dirtyCells, rt.insertedRows]);
+  }, [hasSelection, selection, selectionCellCount, displayRows, orderedCols, activeRS.dirtyCells, activeRS.insertedRows]);
 
   const handleToggleSort = (colIdx: number) => {
     setSortState((prev) => {
@@ -687,7 +708,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   };
 
   const openInspector = (displayIdx: number, colIdx: number) => {
-    const col = rt.columns[colIdx];
+    const col = activeRS.columns[colIdx];
     const dr = displayRows[displayIdx];
     if (!col || !dr) return;
     const isDeleted = dr.kind === 'existing' && deletedSet.has(dr.origIdx);
@@ -696,7 +717,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       colIndex: colIdx,
       column: col,
       value: getDisplayCellValue(displayIdx, colIdx),
-      canEdit: rt.editMode && !isDeleted,
+      canEdit: activeRS.editMode && !isDeleted,
       onApplyValue: (nextVal) => writeDisplayCellValue(displayIdx, colIdx, nextVal),
     });
   };
@@ -706,7 +727,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     if (!dr) return;
     const isDeleted = dr.kind === 'existing' && deletedSet.has(dr.origIdx);
     const val = getDisplayCellValue(displayIdx, colIdx);
-    if (rt.editMode && !isDeleted && !isWireBytes(val)) {
+    if (activeRS.editMode && !isDeleted && !isWireBytes(val)) {
       setEditingCell({ displayIdx, colIdx, draft: toEditableString(val) });
     } else {
       openInspector(displayIdx, colIdx);
@@ -715,7 +736,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
 
   const commitInlineEdit = () => {
     if (!editingCell) return;
-    const col = rt.columns[editingCell.colIdx];
+    const col = activeRS.columns[editingCell.colIdx];
     writeDisplayCellValue(
       editingCell.displayIdx,
       editingCell.colIdx,
@@ -723,6 +744,50 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     );
     setEditingCell(null);
   };
+
+  const inferredSqlTable = useMemo(
+    () =>
+      inferTableNameFromSQL(
+        activeRS.sql,
+        activeRS.editPlan?.table || tab.tableName,
+        activeRS.editPlan?.schema || tab.schema,
+      ),
+    [activeRS.sql, activeRS.editPlan?.table, activeRS.editPlan?.schema, tab.tableName, tab.schema],
+  );
+
+  const defaultConflictKeyHint = useMemo(() => {
+    if (activeRS.editPlan?.primary_key && activeRS.editPlan.primary_key.length > 0) {
+      return activeRS.editPlan.primary_key.join(', ');
+    }
+    const idCol = activeRS.columns.find((c) => c.name.toLowerCase() === 'id');
+    if (idCol) return idCol.name;
+    return activeRS.columns[0]?.name || 'id';
+  }, [activeRS.editPlan?.primary_key, activeRS.columns]);
+
+  const resolveSqlExportOptions = (modeOverride?: ExportSqlMode) => {
+    const parsedKeys = exportSqlConflictKeys
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const conflictKeys =
+      parsedKeys.length > 0
+        ? parsedKeys
+        : activeRS.editPlan?.primary_key && activeRS.editPlan.primary_key.length > 0
+          ? activeRS.editPlan.primary_key
+          : undefined;
+    return {
+      tableName: exportSqlTable.trim() || inferredSqlTable,
+      options: {
+        dialect: exportSqlDialect,
+        mode: modeOverride ?? exportSqlMode,
+        conflictKeys,
+      },
+    };
+  };
+
+  useEffect(() => {
+    setExportSqlDialect(normalizeExportSqlDialect(tab.driver));
+  }, [tab.driver]);
 
   const handleExport = async (
     fmt: 'csv' | 'json' | 'sql' | 'tsv',
@@ -766,6 +831,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     const baseName = (tab.tableName || tab.title || 'query_result').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
     let content = '';
     let mime = 'text/plain;charset=utf-8';
+    let fmtBadge = fmt.toUpperCase();
     if (fmt === 'csv') {
       content = exportRowsAsCSV(exportCols, exportRows);
       mime = 'text/csv;charset=utf-8';
@@ -775,26 +841,28 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     } else if (fmt === 'tsv') {
       content = exportRowsAsTSV(exportCols, exportRows, true);
     } else {
-      content = exportRowsAsSQL(tab.tableName || 'target_table', exportCols, exportRows);
+      const sqlCfg = resolveSqlExportOptions();
+      content = exportRowsAsSQL(sqlCfg.tableName, exportCols, exportRows, sqlCfg.options);
+      fmtBadge = `${sqlCfg.options.mode.toUpperCase()} · ${sqlCfg.options.dialect}`;
     }
 
     const scopeLabel = useSelection ? `选中 ${exportRows.length} 行` : `${exportRows.length} 行`;
 
     if (dest === 'download') {
       downloadTextFile(`${baseName}.${fmt}`, content, mime);
-      toast.success(`已下载 ${scopeLabel} (${fmt.toUpperCase()})`);
+      toast.success(`已下载 ${scopeLabel} (${fmtBadge})`);
       return;
     }
 
     if (dest === 'editor') {
       openTextOutputTab(`${baseName}${useSelection ? '_选区' : ''}.${fmt}`, content, fmt);
-      toast.success(`已将 ${scopeLabel} (${fmt.toUpperCase()}) 发送到新编辑器页签`);
+      toast.success(`已将 ${scopeLabel} (${fmtBadge}) 发送到新编辑器页签`);
       return;
     }
 
     const ok = await safeCopyText(content);
     if (ok) {
-      toast.success(`已复制 ${scopeLabel} (${fmt.toUpperCase()}) 到剪贴板`);
+      toast.success(`已复制 ${scopeLabel} (${fmtBadge}) 到剪贴板`);
     } else {
       openTextOutputTab(`${baseName}.${fmt}`, content, fmt);
       toast.warning(
@@ -804,7 +872,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
     }
   };
 
-  if (rt.columns.length === 0) {
+  if (activeRS.columns.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-xs text-[var(--text-muted)] gap-1.5 select-none">
         <Table2 className="w-6 h-6 opacity-40" />
@@ -900,16 +968,17 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
   ) => {
     const isPK = pkSet.has(col.name.toLowerCase());
     const isSorted = sortState?.colIdx === origColIdx;
+    const displayName = formatColumnDisplayName(col);
     return (
       <div
         key={`${col.name}-${origColIdx}`}
         style={style}
         onClick={() => handleToggleSort(origColIdx)}
         className={`flex items-center gap-1 px-2 border-r border-[var(--border-subtle)] cursor-pointer hover:bg-[var(--bg-hover)] ${extraClass}`}
-        title={`${col.name} (${col.native_type || 'unknown'}) — 点击排序`}
+        title={`${displayName} (${col.native_type || 'unknown'}) — 点击排序`}
       >
         {isPK && <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />}
-        <span className="truncate flex-1">{col.name}</span>
+        <span className="truncate flex-1">{displayName}</span>
         <span className="text-[10px] text-[var(--text-muted)] shrink-0 hidden sm:inline">
           {col.native_type}
         </span>
@@ -1015,7 +1084,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
               title="管理列显示与左侧固定"
             >
               <Columns3 className="w-3.5 h-3.5" />
-              列 ({orderedCols.length}/{rt.columns.length})
+              列 ({orderedCols.length}/{activeRS.columns.length})
             </button>
 
             {colMenuOpen && (
@@ -1033,7 +1102,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                     重置
                   </button>
                 </div>
-                {rt.columns.map((c, idx) => (
+                {activeRS.columns.map((c, idx) => (
                   <div
                     key={`${c.name}-${idx}`}
                     className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] text-xs"
@@ -1046,7 +1115,9 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                           setHiddenCols((prev) => ({ ...prev, [idx]: !e.target.checked }))
                         }
                       />
-                      <span className="truncate" title={c.name}>{c.name}</span>
+                      <span className="truncate" title={formatColumnDisplayName(c)}>
+                        {formatColumnDisplayName(c)}
+                      </span>
                     </label>
                     <button
                       type="button"
@@ -1083,7 +1154,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
               导出
             </button>
             {exportMenuOpen && (
-              <div className="absolute left-0 top-full mt-1 z-30 w-72 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2 text-xs space-y-1.5">
+              <div className="absolute left-0 top-full mt-1 z-30 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-2.5 text-xs space-y-2">
                 <div className="flex items-center justify-between pb-1.5 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
                   <span>选择导出格式与目标</span>
                   {hasSelection && (
@@ -1102,7 +1173,6 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                   [
                     { fmt: 'csv', label: 'CSV' },
                     { fmt: 'json', label: 'JSON' },
-                    { fmt: 'sql', label: 'SQL INSERT' },
                     { fmt: 'tsv', label: 'TSV (Excel)' },
                   ] as const
                 ).map(({ fmt, label }) => (
@@ -1142,6 +1212,111 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
                     </div>
                   </div>
                 ))}
+
+                {/* SQL 跨方言导出配置区（支持目标方言选择、INSERT / UPSERT 切换、表名与冲突键） */}
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-2">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span className="font-medium text-[var(--text-primary)]">SQL</span>
+                      <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setExportSqlMode('insert')}
+                          className={`px-1.5 py-0.5 cursor-pointer ${
+                            exportSqlMode === 'insert'
+                              ? 'bg-[var(--accent-primary)] text-white font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          INSERT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExportSqlMode('upsert')}
+                          className={`px-1.5 py-0.5 border-l border-[var(--border-subtle)] cursor-pointer ${
+                            exportSqlMode === 'upsert'
+                              ? 'bg-[var(--accent-primary)] text-white font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                          title="按目标方言生成原生 UPSERT（ON CONFLICT / ON DUPLICATE KEY / MERGE INTO）"
+                        >
+                          UPSERT
+                        </button>
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleExport('sql', 'clipboard')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title={`复制 ${exportSqlMode.toUpperCase()} SQL (${exportSqlDialect})`}
+                      >
+                        <Copy className="w-3 h-3" />
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport('sql', 'editor')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title="发送到新编辑器页签"
+                      >
+                        <FileCode2 className="w-3 h-3 text-[var(--accent-primary)]" />
+                        编辑器
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport('sql', 'download')}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-active)] text-[11px] cursor-pointer"
+                        title="下载 SQL 文件"
+                      >
+                        <Download className="w-3 h-3" />
+                        下载
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--text-muted)]">目标数据库方言</span>
+                      <select
+                        value={exportSqlDialect}
+                        onChange={(e) => setExportSqlDialect(e.target.value as ExportSqlDialect)}
+                        className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                      >
+                        {EXPORT_SQL_DIALECT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--text-muted)]">目标表名 (支持 schema.table)</span>
+                      <input
+                        type="text"
+                        value={exportSqlTable}
+                        onChange={(e) => setExportSqlTable(e.target.value)}
+                        placeholder={inferredSqlTable}
+                        className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                      />
+                    </label>
+                  </div>
+
+                  {exportSqlMode === 'upsert' && (
+                    <label className="block space-y-0.5">
+                      <span className="text-[10px] text-[var(--text-muted)]">
+                        UPSERT 冲突键列（逗号分隔，留空默认 {defaultConflictKeyHint}）
+                      </span>
+                      <input
+                        type="text"
+                        value={exportSqlConflictKeys}
+                        onChange={(e) => setExportSqlConflictKeys(e.target.value)}
+                        placeholder={defaultConflictKeyHint}
+                        className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1149,6 +1324,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
           {/* 网格直编控制条 */}
           <GridEditBar
             tab={tab}
+            resultSet={resultSet}
             selectedRowIndices={selectedExistingRowIndices}
             onRefreshAfterApply={onRefresh}
           />
@@ -1169,7 +1345,7 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             <span className="px-1.5 font-mono-code">第 {tab.page} 页</span>
             <button
               type="button"
-              disabled={rt.running || !rt.hasMorePage}
+              disabled={rt.running || !activeRS.hasMorePage}
               onClick={() => onPageChange(tab.page + 1, tab.pageSize)}
               className="p-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
               title="下一页"
@@ -1195,14 +1371,14 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
       {viewMode === 'form' ? (
         <div className="flex-1 min-h-0">
           <RecordFormView
-            columns={rt.columns}
-            primaryKeys={rt.editPlan?.primary_key ?? []}
+            columns={activeRS.columns}
+            primaryKeys={activeRS.editPlan?.primary_key ?? []}
             totalCount={displayRows.length}
             currentIndex={activeDisplayRow}
             onChangeIndex={setActiveDisplayRow}
             getCellValue={getDisplayCellValue}
             isCellDirty={isDisplayCellDirty}
-            editMode={rt.editMode}
+            editMode={activeRS.editMode}
             isCurrentRowDeleted={(() => {
               const dr = displayRows[activeDisplayRow];
               return dr?.kind === 'existing' ? deletedSet.has(dr.origIdx) : false;
@@ -1368,16 +1544,29 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
 
       {/* 底部行数与选区实时统计状态栏 */}
       <div className="flex items-center justify-between gap-3 px-3 py-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] shrink-0">
-        <div className="flex items-center gap-3">
-          <span>
-            共 <strong className="text-[var(--text-primary)]">{rt.rows.length.toLocaleString()}</strong> 行
-            {deferredFilter && `（筛选后 ${(displayRows.length - rt.insertedRows.length).toLocaleString()} 行）`}
-          </span>
-          {rt.insertedRows.length > 0 && (
-            <span className="text-[var(--accent-success)]">+{rt.insertedRows.length} 新增</span>
+        <div className="flex items-center gap-3 min-w-0">
+          {rt.resultSets.length > 1 && (
+            <span className="font-mono-code text-[var(--accent-primary)] shrink-0">
+              结果 {activeRS.index}/{rt.resultSets.length}
+            </span>
           )}
-          {rt.deletedRowIndices.length > 0 && (
-            <span className="text-[var(--accent-danger)]">-{rt.deletedRowIndices.length} 待删</span>
+          <span className="shrink-0">
+            共 <strong className="text-[var(--text-primary)]">{activeRS.rows.length.toLocaleString()}</strong> 行
+            {deferredFilter && `（筛选后 ${(displayRows.length - activeRS.insertedRows.length).toLocaleString()} 行）`}
+          </span>
+          {activeRS.sql && (
+            <span
+              className="font-mono-code text-[var(--text-muted)] truncate max-w-[320px] hidden lg:inline"
+              title={activeRS.sql}
+            >
+              {activeRS.sql.replace(/\s+/g, ' ')}
+            </span>
+          )}
+          {activeRS.insertedRows.length > 0 && (
+            <span className="text-[var(--accent-success)]">+{activeRS.insertedRows.length} 新增</span>
+          )}
+          {activeRS.deletedRowIndices.length > 0 && (
+            <span className="text-[var(--accent-danger)]">-{activeRS.deletedRowIndices.length} 待删</span>
           )}
         </div>
 
@@ -1485,12 +1674,13 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
           <button
             type="button"
             onClick={async () => {
-              const rowArr = rt.columns.map((_, i) => getDisplayCellValue(ctxMenu.displayIdx, i));
-              const sql = buildRowInsertSQL(tab.tableName || 'target_table', rt.columns, rowArr);
+              const rowArr = activeRS.columns.map((_, i) => getDisplayCellValue(ctxMenu.displayIdx, i));
+              const sqlCfg = resolveSqlExportOptions('insert');
+              const sql = buildRowSQL(sqlCfg.tableName, activeRS.columns, rowArr, sqlCfg.options);
               const ok = await safeCopyText(sql);
-              if (ok) toast.success('已复制整行为 SQL INSERT');
+              if (ok) toast.success(`已复制整行为 INSERT SQL (${sqlCfg.options.dialect})`);
               else {
-                openTextOutputTab(`${tab.tableName || 'row'}.sql`, sql, 'sql');
+                openTextOutputTab(`${sqlCfg.tableName || 'row'}.sql`, sql, 'sql');
                 toast.warning('剪贴板受限，已发送到编辑器页签');
               }
               setCtxMenu(null);
@@ -1498,9 +1688,28 @@ export function ResultGrid({ tab, onRefresh, onPageChange }: ResultGridProps) {
             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <FileText className="w-3.5 h-3.5" />
-            复制整行为 INSERT SQL
+            复制整行为 INSERT ({exportSqlDialect})
           </button>
-          {rt.editMode && (
+          <button
+            type="button"
+            onClick={async () => {
+              const rowArr = activeRS.columns.map((_, i) => getDisplayCellValue(ctxMenu.displayIdx, i));
+              const sqlCfg = resolveSqlExportOptions('upsert');
+              const sql = buildRowSQL(sqlCfg.tableName, activeRS.columns, rowArr, sqlCfg.options);
+              const ok = await safeCopyText(sql);
+              if (ok) toast.success(`已复制整行为 UPSERT SQL (${sqlCfg.options.dialect})`);
+              else {
+                openTextOutputTab(`${sqlCfg.tableName || 'row'}_upsert.sql`, sql, 'sql');
+                toast.warning('剪贴板受限，已发送到编辑器页签');
+              }
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            复制整行为 UPSERT ({exportSqlDialect})
+          </button>
+          {activeRS.editMode && (
             <>
               <div className="my-1 border-t border-[var(--border-subtle)]" />
               <button

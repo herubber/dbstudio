@@ -103,7 +103,7 @@ func (mssqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 	if sch == "" {
 		sch = "dbo"
 	}
-	objExpr := fmt.Sprintf("OBJECT_ID(N'[%s].[%s]')", strings.ReplaceAll(sch, "]", "]]"), strings.ReplaceAll(table, "]", "]]"))
+	objExpr := fmt.Sprintf("OBJECT_ID(N'[%s].[%s]')", escSQL(strings.ReplaceAll(sch, "]", "]]")), escSQL(strings.ReplaceAll(table, "]", "]]")))
 
 	// 1. 表元信息与注释
 	tRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
@@ -370,13 +370,20 @@ func (mssqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 			continue
 		}
 		var kind RoutineKind
+		subKind := "scalar"
 		switch strings.TrimSpace(valStr(r, 2)) {
 		case "P":
 			kind = KindProcedure
+			subKind = "procedure"
 		case "TR":
 			kind = KindTrigger
+			subKind = "trigger"
+		case "IF", "TF":
+			kind = KindFunction
+			subKind = "table"
 		default:
 			kind = KindFunction
+			subKind = "scalar"
 		}
 		oid := valStr(r, 3)
 		params := paramMap[oid]
@@ -388,6 +395,10 @@ func (mssqlProvider) ListRoutines(ctx context.Context, conn driver.Conn, schema 
 			Schema:     valStr(r, 0),
 			Name:       name,
 			Kind:       kind,
+			OID:        oid,
+			Language:   "tsql",
+			Status:     "VALID",
+			SubKind:    subKind,
 			Params:     params,
 			Signature:  sig,
 			ReturnType: retMap[oid],
@@ -401,7 +412,7 @@ func (mssqlProvider) GetObjectSource(ctx context.Context, conn driver.Conn, kind
 	if sch == "" {
 		sch = "dbo"
 	}
-	objExpr := fmt.Sprintf("OBJECT_ID(N'[%s].[%s]')", strings.ReplaceAll(sch, "]", "]]"), strings.ReplaceAll(name, "]", "]]"))
+	objExpr := fmt.Sprintf("OBJECT_ID(N'[%s].[%s]')", escSQL(strings.ReplaceAll(sch, "]", "]]")), escSQL(strings.ReplaceAll(name, "]", "]]")))
 	rows, err := queryAllRows(ctx, conn, fmt.Sprintf("SELECT OBJECT_DEFINITION(%s)", objExpr))
 	if err != nil {
 		return "", err

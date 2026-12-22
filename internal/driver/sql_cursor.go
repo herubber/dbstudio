@@ -149,6 +149,58 @@ func (c *sqlCursor) Close() error {
 	return err
 }
 
+// drainSQLResultSet 将当前 *sql.Rows 结果集安全拉取为 ResultSetData（最多 maxRows 行，防 OOM）
+func drainSQLResultSet(rows *sql.Rows, colTypes []*sql.ColumnType, decode sqlCellDecoder, maxRows int) (ResultSetData, error) {
+	if maxRows <= 0 {
+		maxRows = 500
+	}
+	cols := make([]ColumnMeta, len(colTypes))
+	for i, ct := range colTypes {
+		nullable, ok := ct.Nullable()
+		if !ok {
+			nullable = true
+		}
+		length, _ := ct.Length()
+		prec, scale, _ := ct.DecimalSize()
+		cols[i] = ColumnMeta{
+			Name:       ct.Name(),
+			NativeType: ct.DatabaseTypeName(),
+			Nullable:   nullable,
+			Length:     length,
+			Precision:  prec,
+			Scale:      scale,
+		}
+	}
+	colCount := len(cols)
+	holders := make([]any, colCount)
+	ptrs := make([]any, colCount)
+	for i := range holders {
+		ptrs[i] = &holders[i]
+	}
+	outRows := make([][]core.Value, 0)
+	truncated := false
+	for rows.Next() {
+		if len(outRows) >= maxRows {
+			truncated = true
+			continue // 排干剩余行以确保后续 NextResultSet 可正常推进
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return ResultSetData{}, err
+		}
+		row := make([]core.Value, colCount)
+		for i := range colCount {
+			row[i] = decode(cols[i], holders[i])
+			holders[i] = nil
+		}
+		outRows = append(outRows, row)
+	}
+	return ResultSetData{
+		Columns:   cols,
+		Rows:      outRows,
+		Truncated: truncated,
+	}, nil
+}
+
 // decodeGenericValue 将常见的 database/sql 值安全转换为 core.Value（供各驱动作为基础回退）
 func decodeGenericValue(col ColumnMeta, raw any) core.Value {
 	if raw == nil {

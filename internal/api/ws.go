@@ -101,6 +101,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	clientID := "ws-" + uuid.NewString()
 	defer func() {
+		if s.debugger != nil {
+			if aborted := s.debugger.OnClientDisconnect(context.Background(), clientID); aborted > 0 {
+				slog.Info("WS 断开已自动中止活跃调试会话", "client_id", clientID, "aborted", aborted)
+			}
+		}
 		if s.sessions != nil {
 			closed, orphaned := s.sessions.OnClientDisconnect(context.Background(), clientID)
 			if closed > 0 || orphaned > 0 {
@@ -164,6 +169,28 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		s.wsHub.register(clientID, send)
 		defer s.wsHub.unregister(clientID)
 	}
+
+	// 服务端 RFC 6455 协议级心跳（每 30s）：由浏览器底层网络栈直接回 Pong，
+	// 即使标签页在后台被浏览器节流 JS 定时器，也能持续保活穿透 Nginx/反代 60s 空闲超时。
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, pingCancel := context.WithTimeout(ctx, 15*time.Second)
+				err := conn.Ping(pingCtx)
+				pingCancel()
+				if err != nil {
+					slog.Info("WS 服务端协议心跳超时，主动回收死链", "client_id", clientID, "error", err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 
 	for {
 		msgType, data, err := conn.Read(ctx)

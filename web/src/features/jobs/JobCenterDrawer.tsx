@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FileJson,
   FileText,
@@ -57,6 +59,54 @@ function buildAuditMarkdown(job: JobRecord): string {
   return lines.join('\n') + '\n';
 }
 
+/** 组装单条任务的完整纯文本排障诊断信息（便于一键复制排查） */
+function buildDiagnosticText(job: JobRecord): string {
+  const lines: string[] = [
+    `任务: ${job.title}`,
+    `任务 ID: ${job.id}`,
+    `类型: ${KIND_LABELS[job.kind] ?? job.kind} (${job.kind})`,
+    `状态: ${job.status}`,
+    `阶段: ${job.current_stage || '-'}`,
+    `进度: 行 ${job.rows_done.toLocaleString()}${job.rows_total > 0 ? ` / ${job.rows_total.toLocaleString()}` : ''}${job.tables_total > 0 ? ` | 表 ${job.tables_done}/${job.tables_total}` : ''}${job.rows_per_sec > 0 ? ` | ${job.rows_per_sec.toLocaleString()} 行/秒` : ''}`,
+  ];
+  if (job.error_message) {
+    lines.push(`错误: ${job.error_message}`);
+  }
+  if (job.warnings.length > 0) {
+    lines.push('', `告警 (${job.warnings.length}):`, ...job.warnings.map((w) => `- ${w}`));
+  }
+  if (job.logs.length > 0) {
+    lines.push('', `执行日志 (${job.logs.length}):`, ...job.logs);
+  }
+  return lines.join('\n');
+}
+
+/** 兼容内网 HTTP 非安全上下文的剪贴板复制函数 */
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 非 HTTPS 内网地址可能被浏览器拒绝，降级走 execCommand
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
 const KIND_LABELS: Record<string, string> = {
   export: '流式导出',
   import: '文件导入',
@@ -80,6 +130,7 @@ export function JobCenterDrawer() {
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedAudit, setExpandedAudit] = useState<Record<string, boolean>>({});
+  const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [patchModalSource, setPatchModalSource] = useState<PatchActionSource | null>(null);
   const [patchModalDirection, setPatchModalDirection] = useState<'rollback' | 'forward'>('rollback');
 
@@ -103,6 +154,19 @@ export function JobCenterDrawer() {
       params: { path: { job_id: jobId } },
     });
     removeJobLocal(jobId);
+  };
+
+  const handleCopyDiagnostics = async (job: JobRecord) => {
+    const ok = await copyTextSafe(buildDiagnosticText(job));
+    if (ok) {
+      setCopiedJobId(job.id);
+      toast.success('已复制完整诊断日志到剪贴板');
+      window.setTimeout(() => {
+        setCopiedJobId((prev) => (prev === job.id ? null : prev));
+      }, 1800);
+    } else {
+      toast.error('复制失败，请展开日志后手动复制');
+    }
   };
 
   const buildArtifactURL = (jobId: string, name?: string) => {
@@ -421,7 +485,7 @@ export function JobCenterDrawer() {
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => setExpandedLogs((p) => ({ ...p, [job.id]: !p[job.id] }))}
@@ -429,6 +493,24 @@ export function JobCenterDrawer() {
                         >
                           {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                           执行日志 ({job.logs.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyDiagnostics(job)}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                          title="一键复制任务状态、失败阶段、错误详情与全部执行日志"
+                        >
+                          {copiedJobId === job.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-[var(--accent-success)]" />
+                              已复制
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              复制诊断日志
+                            </>
+                          )}
                         </button>
                       </div>
                     </div>

@@ -35,6 +35,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker } from '@/shared/ui/TableMultiPicker';
 import { TransformRulesEditor } from '@/shared/ui/TransformRulesEditor';
 import { toast } from '@/shared/ui/Toast';
+import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { ImportMappingPanel } from './ImportMappingPanel';
@@ -926,6 +927,12 @@ export function DataTransferModal() {
               </button>
             );
           })}
+          <QuickHelpButton
+            topicId="pipeline-transfer"
+            label="格式与恢复说明"
+            title="对比 .dbbak / SQL / CSV / XLSX 适用场景"
+            className="ml-auto self-center px-1.5"
+          />
         </div>
 
         {/* ============================================================

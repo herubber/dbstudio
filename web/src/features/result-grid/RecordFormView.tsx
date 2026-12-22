@@ -2,7 +2,7 @@ import { useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Ban, ChevronLeft, ChevronRight, KeyRound, Search } from 'lucide-react';
 import { isWireBytes, type ColumnMeta } from '@/shared/api/types';
-import { formatCellText, parseEditedInput, toEditableString } from './cellFormat';
+import { formatCellText, formatColumnDisplayName, parseEditedInput, toEditableString } from './cellFormat';
 
 interface RecordFormViewProps {
   columns: ColumnMeta[];
@@ -175,7 +175,9 @@ export function RecordFormView({
                   <div className="col-span-4 min-w-0 pt-1">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] truncate">
                       {isPK && <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />}
-                      <span className="truncate" title={col.name}>{col.name}</span>
+                      <span className="truncate" title={formatColumnDisplayName(col)}>
+                        {formatColumnDisplayName(col)}
+                      </span>
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
                       {col.native_type || 'unknown'}

@@ -1,4 +1,5 @@
-import { Activity, AlertTriangle, Database, Loader2, Plug, Terminal } from 'lucide-react';
+import { Activity, AlertTriangle, Database, HelpCircle, Loader2, Plug, RefreshCw, Terminal } from 'lucide-react';
+import { streamWS } from '@/shared/api/wsClient';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';
@@ -17,6 +18,7 @@ export function StatusBar() {
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
+  const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
   const jobs = useJobStore((s) => s.jobs);
 
   const openConnCount = Object.keys(connMaintSessions).length;
@@ -28,7 +30,7 @@ export function StatusBar() {
   return (
     <footer className="h-6 shrink-0 flex items-center justify-between px-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] select-none">
       <div className="flex items-center gap-3.5">
-        <span className="inline-flex items-center gap-1.5" title="WebSocket 实时流通道状态">
+        <span className="inline-flex items-center gap-1.5" title="WebSocket 实时流通道状态（20s 心跳 + 30s 协议 Ping 保活，断线自动重连）">
           <span
             className={`w-2 h-2 rounded-full ${
               wsStatus === 'open'
@@ -38,13 +40,24 @@ export function StatusBar() {
                   : 'bg-[var(--accent-danger)]'
             }`}
           />
-          <span>
-            {wsStatus === 'open'
-              ? `WS 已连接${rttMs !== null ? ` · ${rttMs}ms` : ''}`
-              : wsStatus === 'connecting'
-                ? 'WS 连接中...'
-                : 'WS 已断开'}
-          </span>
+          {wsStatus === 'closed' ? (
+            <button
+              type="button"
+              onClick={() => streamWS.forceReconnect()}
+              className="inline-flex items-center gap-1 text-[var(--accent-danger)] hover:underline cursor-pointer"
+              title="点击立即手动重连 WebSocket 并恢复所有页签会话"
+            >
+              <span>WS 已断开</span>
+              <RefreshCw className="w-3 h-3" />
+              <span>立即重连</span>
+            </button>
+          ) : (
+            <span>
+              {wsStatus === 'open'
+                ? `WS 已连接${rttMs !== null ? ` · ${rttMs}ms` : ''}`
+                : 'WS 连接中...'}
+            </span>
+          )}
         </span>
 
         <span className="inline-flex items-center gap-1" title="已打开的连接与数据库数">
@@ -85,6 +98,16 @@ export function StatusBar() {
             {editorSelection.selectedLength > 0 && ` · 已选 ${editorSelection.selectedLength} 字符`}
           </span>
         )}
+
+        <button
+          type="button"
+          onClick={() => openQuickHelp()}
+          className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+          title="打开快捷帮助中心 (F1)"
+        >
+          <HelpCircle className="w-3 h-3 text-sky-400" />
+          F1 帮助
+        </button>
 
         <button
           type="button"

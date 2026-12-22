@@ -2,11 +2,15 @@ package job
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 func TestJobManagerLifecycleAndCancel(t *testing.T) {
@@ -86,3 +90,40 @@ func TestJobManagerLifecycleAndCancel(t *testing.T) {
 }
 
 func recIDPlaceholder(_ context.Context) string { return "tmp" }
+
+func TestJobFailurePreservesStageAndDiagnostics(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	rec := mgr.Submit(KindBackup, "逻辑备份 app_dbo (.dbbak)", func(_ context.Context, rep *Reporter) error {
+		rep.SetTables(26, 55)
+		rep.SetStage("正在备份表 (27/55): User")
+		return fmt.Errorf("备份表 User 失败: %w", &core.DbError{
+			Code:       core.CodeDBServer,
+			VendorCode: 156,
+			SQLState:   "42000",
+			Message:    "关键字 'User' 附近有语法错误。",
+		})
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, ok := mgr.Get(rec.ID)
+		if ok && got.Status == StatusFailed {
+			if !strings.Contains(got.CurrentStage, "正在备份表 (27/55): User") {
+				t.Fatalf("失败后应保留出错前阶段，实际 CurrentStage=%q", got.CurrentStage)
+			}
+			if !strings.Contains(got.ErrorMessage, "备份表 User 失败") {
+				t.Fatalf("ErrorMessage 应包含出错表上下文，实际 %q", got.ErrorMessage)
+			}
+			joined := strings.Join(got.Logs, "\n")
+			if !strings.Contains(joined, "阶段：正在备份表 (27/55): User") {
+				t.Fatalf("执行日志应包含失败阶段，实际:\n%s", joined)
+			}
+			if !strings.Contains(joined, "vendor_code=156") || !strings.Contains(joined, "sql_state=42000") {
+				t.Fatalf("执行日志应包含结构化 DbError 诊断信息，实际:\n%s", joined)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("等待任务失败超时")
+}
