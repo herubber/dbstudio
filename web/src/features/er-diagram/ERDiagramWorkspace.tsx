@@ -1849,7 +1849,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             (p) => p.sourceColumn === srcCol && p.targetColumn === tgtCol,
           );
           const nextPairs = dup ? curPairs : [...curPairs, { sourceColumn: srcCol, targetColumn: tgtCol }];
-          const nextData = normalizeEdgePairsData(existing.data ?? { origin: 'custom' }, nextPairs);
+          const nextData = normalizeEdgePairsData(existing.data ?? { origin: 'custom' }, nextPairs, {
+            dropEmpty: true,
+          });
           setEdges((prev) =>
             prev.map((e) =>
               e.id === existing.id
@@ -1984,6 +1986,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const mergedData = normalizeEdgePairsData(
       { ...(selectedEdge.data ?? { origin: 'custom' }), note: notes.join(' / ') },
       mergedPairs,
+      { dropEmpty: true },
     );
     const removeIds = new Set(sameList.filter((e) => e.id !== selectedEdge.id).map((e) => e.id));
     setEdges((prev) =>
@@ -2139,6 +2142,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const edgeData = normalizeEdgePairsData(
       { origin: 'custom', cardinality, note: note.trim() },
       pairs,
+      { dropEmpty: true },
     );
     const provisional: ERFlowEdge = {
       id,
@@ -2360,7 +2364,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         target: e.target,
         sourceHandle: e.sourceHandle,
         targetHandle: e.targetHandle,
-        data: stripRuntimeEdgeData(e.data),
+        data: stripRuntimeEdgeData(e.data, { dropEmptyPairs: true }),
       })),
       options: {
         showComments,
@@ -3687,7 +3691,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                       className="max-w-[140px] bg-transparent font-mono-code text-[11px] focus:outline-none cursor-pointer"
                       title={`选择 ${selectedEdgeNodes.src!.table} 的关联列`}
                     >
-                      <option value="">（表级）</option>
+                      <option value="">{idx === 0 ? '（表级）' : '选择源列...'}</option>
                       {selectedEdgeNodes.src!.columns.map((c) => (
                         <option key={c.name} value={c.name}>
                           {c.name}
@@ -3707,7 +3711,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                       className="max-w-[140px] bg-transparent font-mono-code text-[11px] focus:outline-none cursor-pointer"
                       title={`选择 ${selectedEdgeNodes.tgt!.table} 的对应列`}
                     >
-                      <option value="">（表级）</option>
+                      <option value="">{idx === 0 ? '（表级）' : '选择目标列...'}</option>
                       {selectedEdgeNodes.tgt!.columns.map((c) => (
                         <option key={c.name} value={c.name}>
                           {c.name}

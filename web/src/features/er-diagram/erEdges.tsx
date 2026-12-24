@@ -70,21 +70,35 @@ export function getEdgeColumnPairs(data?: ERFlowEdgeData): ColumnPair[] {
   return pairs;
 }
 
-/** 将 columnPairs 规范化并同步回 sourceColumn / targetColumn 字段 */
-export function normalizeEdgePairsData(data: ERFlowEdgeData, pairs: ColumnPair[]): ERFlowEdgeData {
-  const cleaned = pairs.filter((p) => p.sourceColumn.trim() || p.targetColumn.trim());
-  const srcJoined = cleaned.map((p) => p.sourceColumn.trim()).filter(Boolean).join(', ');
-  const tgtJoined = cleaned.map((p) => p.targetColumn.trim()).filter(Boolean).join(', ');
+/** 将 columnPairs 规范化并同步回 sourceColumn / targetColumn 字段（编辑期默认保留空占位行以便用户新增后逐个下拉选列） */
+export function normalizeEdgePairsData(
+  data: ERFlowEdgeData,
+  pairs: ColumnPair[],
+  opts?: { dropEmpty?: boolean },
+): ERFlowEdgeData {
+  const normalized = pairs.map((p) => ({
+    sourceColumn: p.sourceColumn.trim(),
+    targetColumn: p.targetColumn.trim(),
+  }));
+  const kept = opts?.dropEmpty
+    ? normalized.filter((p) => p.sourceColumn || p.targetColumn)
+    : normalized;
+  const nonEmpty = kept.filter((p) => p.sourceColumn || p.targetColumn);
+  const srcJoined = nonEmpty.map((p) => p.sourceColumn).filter(Boolean).join(', ');
+  const tgtJoined = nonEmpty.map((p) => p.targetColumn).filter(Boolean).join(', ');
   return {
     ...data,
-    columnPairs: cleaned,
+    columnPairs: kept,
     sourceColumn: srcJoined,
     targetColumn: tgtJoined,
   };
 }
 
-/** 提取序列化持久化用的干净 ERFlowEdgeData（剥离运行时引用和派生索引） */
-export function stripRuntimeEdgeData(data?: ERFlowEdgeData): ERFlowEdgeData {
+/** 提取序列化持久化用的干净 ERFlowEdgeData（剥离运行时引用和派生索引，并清理未填写的空字段占位行） */
+export function stripRuntimeEdgeData(
+  data?: ERFlowEdgeData,
+  opts?: { dropEmptyPairs?: boolean },
+): ERFlowEdgeData {
   if (!data) return { origin: 'custom' };
   const {
     labelMode: _lm,
@@ -93,13 +107,16 @@ export function stripRuntimeEdgeData(data?: ERFlowEdgeData): ERFlowEdgeData {
     handlersRef: _hr,
     ...rest
   } = data;
+  if (opts?.dropEmptyPairs && Array.isArray(rest.columnPairs)) {
+    return normalizeEdgePairsData(rest, rest.columnPairs, { dropEmpty: true });
+  }
   return rest;
 }
 
 /** 按指定显示模式格式化连线胶囊文案（compact 极简模式防遮挡；full 完整模式） */
 export function formatEdgeLabel(data?: ERFlowEdgeData, mode: EdgeLabelMode = 'compact'): string {
   if (!data || mode === 'hidden') return '';
-  const pairs = getEdgeColumnPairs(data);
+  const pairs = getEdgeColumnPairs(data).filter((p) => p.sourceColumn.trim() || p.targetColumn.trim());
   const note = data.note?.trim() || '';
 
   if (data.origin === 'annotation') {
@@ -141,7 +158,7 @@ function buildEdgeHoverLines(data?: ERFlowEdgeData): string[] {
   if (!data) return [];
   const lines: string[] = [];
   if (data.note?.trim()) lines.push(data.note.trim());
-  const pairs = getEdgeColumnPairs(data);
+  const pairs = getEdgeColumnPairs(data).filter((p) => p.sourceColumn.trim() || p.targetColumn.trim());
   for (const p of pairs) {
     lines.push(`${p.sourceColumn || '*'}  →  ${p.targetColumn || '*'}`);
   }
