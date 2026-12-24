@@ -1352,6 +1352,12 @@
           "default_expr": {
             "type": "string"
           },
+          "generated_expr": {
+            "type": "string"
+          },
+          "generated_stored": {
+            "type": "boolean"
+          },
           "is_primary_key": {
             "type": "boolean"
           },
@@ -4512,6 +4518,24 @@
         ],
         "type": "object"
       },
+      "ExtensionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "ForeignKeyDef": {
         "additionalProperties": false,
         "properties": {
@@ -5134,6 +5158,9 @@
           "name": {
             "type": "string"
           },
+          "op_class": {
+            "type": "string"
+          },
           "primary": {
             "type": "boolean"
           },
@@ -5145,6 +5172,15 @@
           },
           "where": {
             "type": "string"
+          },
+          "with_params": {
+            "items": {
+              "$ref": "#/components/schemas/StorageParam"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -7702,6 +7738,67 @@
         ],
         "type": "object"
       },
+      "SessionFeatures": {
+        "additionalProperties": false,
+        "properties": {
+          "extensions": {
+            "items": {
+              "$ref": "#/components/schemas/ExtensionInfo"
+            },
+            "type": "array"
+          },
+          "gis_supported": {
+            "type": "boolean"
+          },
+          "gis_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "index_methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "vector_index_methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "vector_op_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "vector_supported": {
+            "type": "boolean"
+          },
+          "vector_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vector_supported",
+          "vector_types",
+          "vector_index_methods",
+          "vector_op_classes",
+          "gis_supported",
+          "gis_types",
+          "index_methods",
+          "extensions"
+        ],
+        "type": "object"
+      },
       "SessionSummary": {
         "additionalProperties": false,
         "properties": {
@@ -8597,6 +8694,12 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "parent_schema": {
+            "type": "string"
+          },
+          "parent_table": {
             "type": "string"
           },
           "partition_strategy": {
@@ -14062,6 +14165,49 @@
         "summary": "获取或刷新当前会话的编辑器活体自省上下文快照（扩展函数/精确关键字/存储过程签名/外键边）",
         "tags": [
           "Query"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/features": {
+      "get": {
+        "operationId": "getSessionFeatures",
+        "parameters": [
+          {
+            "description": "应用侧会话唯一 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "应用侧会话唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionFeatures"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "运行时活体探测会话支持的向量扩展、GIS 空间类型、索引算法与操作符类",
+        "tags": [
+          "Catalog"
         ]
       }
     },

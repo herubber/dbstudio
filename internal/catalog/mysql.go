@@ -154,17 +154,28 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 	}
 	ts.Comment = valStr(tRows[0], 4)
 
-	// 2. 列定义（直接来自 information_schema.COLUMNS）
+	// 2. 列定义（直接来自 information_schema.COLUMNS，兼顾 MySQL 5.7.6+/8+ 生成列表达式并自动兼容老版本）
 	colRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
 		       EXTRA, COLUMN_KEY, COALESCE(COLUMN_COMMENT, ''),
-		       COALESCE(CHARACTER_SET_NAME, ''), COALESCE(COLLATION_NAME, '')
+		       COALESCE(CHARACTER_SET_NAME, ''), COALESCE(COLLATION_NAME, ''),
+		       COALESCE(GENERATION_EXPRESSION, '')
 		FROM information_schema.COLUMNS
 		WHERE BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = '%s'
 		ORDER BY ORDINAL_POSITION
 	`, dbExpr, escTable))
 	if err != nil {
-		return nil, err
+		colRows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
+			       EXTRA, COLUMN_KEY, COALESCE(COLUMN_COMMENT, ''),
+			       COALESCE(CHARACTER_SET_NAME, ''), COALESCE(COLLATION_NAME, '')
+			FROM information_schema.COLUMNS
+			WHERE BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = '%s'
+			ORDER BY ORDINAL_POSITION
+		`, dbExpr, escTable))
+		if err != nil {
+			return nil, err
+		}
 	}
 	pkSet := make(map[string]bool)
 	for _, r := range colRows {
@@ -177,17 +188,31 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 		if isPK {
 			pkSet[name] = true
 		}
+		extra := valStr(r, 5)
+		extraUp := strings.ToUpper(extra)
+		genExpr := ""
+		if len(r) > 10 {
+			genExpr = strings.TrimSpace(valStr(r, 10))
+		}
+		defPtr := valStrPtr(r, 4)
+		genStored := false
+		if genExpr != "" || strings.Contains(extraUp, "GENERATED") {
+			genStored = strings.Contains(extraUp, "STORED")
+			defPtr = nil
+		}
 		ts.Columns = append(ts.Columns, ColumnDef{
-			Name:          name,
-			Ordinal:       ord,
-			DataType:      valStr(r, 2),
-			Nullable:      strings.EqualFold(valStr(r, 3), "YES"),
-			DefaultExpr:   valStrPtr(r, 4),
-			AutoIncrement: strings.Contains(strings.ToLower(valStr(r, 5)), "auto_increment"),
-			IsPrimaryKey:  isPK,
-			Comment:       valStr(r, 7),
-			Charset:       valStr(r, 8),
-			Collation:     valStr(r, 9),
+			Name:            name,
+			Ordinal:         ord,
+			DataType:        valStr(r, 2),
+			Nullable:        strings.EqualFold(valStr(r, 3), "YES"),
+			DefaultExpr:     defPtr,
+			AutoIncrement:   strings.Contains(strings.ToLower(extra), "auto_increment"),
+			IsPrimaryKey:    isPK,
+			GeneratedExpr:   genExpr,
+			GeneratedStored: genStored,
+			Comment:         valStr(r, 7),
+			Charset:         valStr(r, 8),
+			Collation:       valStr(r, 9),
 		})
 	}
 

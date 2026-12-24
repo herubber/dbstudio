@@ -350,6 +350,7 @@ func resolveKnowledgePackLocked(key string, depth int) *KnowledgePack {
 	for _, rm := range raw.Remove {
 		delete(funcs, strings.ToUpper(strings.TrimSpace(rm)))
 	}
+	enrichVectorAndGISKnowledge(key, types, snippets, funcs)
 
 	kwList := sortedSetKeys(kws)
 	resList := sortedSetKeys(reserved)

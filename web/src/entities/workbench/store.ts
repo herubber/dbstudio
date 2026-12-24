@@ -27,12 +27,21 @@ export interface WorkbenchTab {
   tableName?: string;
   /** 设计表页签模式（create 新建表 / alter 编辑已有表） */
   designerMode?: 'create' | 'alter';
+  /** 设计表打开时默认定位的子页签 */
+  designerInitialTab?: 'columns' | 'indexes' | 'fks' | 'checks' | 'partition' | 'options' | 'ddl';
+  /** 新建分区子表（PARTITION OF）快捷预设 */
+  designerPartitionPreset?: {
+    mode: 'child';
+    parentSchema?: string;
+    parentTable: string;
+    strategy?: string;
+  };
   /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
   compareMode?: 'schema' | 'data';
   /** DBA 运维仪表盘初始子页签 */
   dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
-  textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
+  textFormat?: 'json' | 'csv' | 'sql' | 'tsv' | 'md';
   /** 存储过程/函数专属编辑器元信息 */
   routineKind?: 'function' | 'procedure' | 'trigger';
   routineName?: string;
@@ -96,12 +105,21 @@ interface PersistedTabSnapshot {
   tableName?: string;
   /** 设计表页签模式（create 新建表 / alter 编辑已有表） */
   designerMode?: 'create' | 'alter';
+  /** 设计表打开时默认定位的子页签 */
+  designerInitialTab?: 'columns' | 'indexes' | 'fks' | 'checks' | 'partition' | 'options' | 'ddl';
+  /** 新建分区子表（PARTITION OF）快捷预设 */
+  designerPartitionPreset?: {
+    mode: 'child';
+    parentSchema?: string;
+    parentTable: string;
+    strategy?: string;
+  };
   /** 双向比对工作室初始模式（schema 结构比对 / data 数据比对） */
   compareMode?: 'schema' | 'data';
   /** DBA 运维仪表盘初始子页签 */
   dbaInitialTab?: 'activity' | 'users' | 'variables' | 'tasks';
   /** 纯文本导出/输出页签的格式标识（json / csv / sql / tsv） */
-  textFormat?: 'json' | 'csv' | 'sql' | 'tsv';
+  textFormat?: 'json' | 'csv' | 'sql' | 'tsv' | 'md';
   routineKind?: 'function' | 'procedure' | 'trigger';
   routineName?: string;
   routineOID?: string;

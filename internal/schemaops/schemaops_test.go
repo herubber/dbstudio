@@ -649,3 +649,121 @@ func TestEmitTableOptionsTablespaceAndPartitionGolden(t *testing.T) {
 		}
 	}
 }
+
+func TestEmitGeneratedColsAndCrossDialectVectorSpatialIndexes(t *testing.T) {
+	// 1. KingbaseES V9R1 / PG：生成列 + HNSW/IVFFlat 向量索引（含 OpClass + WITH 参数 + TABLESPACE）+ GiST 空间索引
+	kbSchema := catalog.TableSchema{
+		Schema: "ai",
+		Name:   "kb_docs",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "price", Ordinal: 2, DataType: "NUMERIC(12,2)", Nullable: false},
+			{Name: "qty", Ordinal: 3, DataType: "INTEGER", Nullable: false},
+			{Name: "total_amount", Ordinal: 4, DataType: "NUMERIC(14,2)", Nullable: false, GeneratedExpr: "price * qty", GeneratedStored: true},
+			{Name: "embedding", Ordinal: 5, DataType: "VECTOR(1536)", Nullable: true},
+			{Name: "geom", Ordinal: 6, DataType: "GEOMETRY(Point, 4326)", Nullable: true},
+		},
+		PrimaryKey: []string{"id"},
+		Indexes: []catalog.IndexDef{
+			{
+				Name:       "idx_kb_docs_hnsw",
+				Columns:    []string{"embedding"},
+				IndexType:  "HNSW",
+				OpClass:    "vector_cosine_ops",
+				WithParams: []catalog.StorageParam{{Key: "m", Value: "16"}, {Key: "ef_construction", Value: "64"}},
+				Tablespace: "ts_vec",
+				Where:      "embedding IS NOT NULL",
+			},
+			{
+				Name:       "idx_kb_docs_ivf",
+				Columns:    []string{"embedding"},
+				IndexType:  "IVFFLAT",
+				OpClass:    "vector_l2_ops",
+				WithParams: []catalog.StorageParam{{Key: "lists", Value: "100"}},
+			},
+			{
+				Name:      "idx_kb_docs_geom",
+				Columns:   []string{"geom"},
+				IndexType: "GIST",
+				OpClass:   "gist_geometry_ops_2d",
+			},
+		},
+	}
+
+	kbPlan := EmitCreateTable(kbSchema, EmitOptions{Dialect: core.DialectKingbase, QuoteMode: core.QuoteAuto})
+	kbOut := strings.Join(kbPlan.Statements, "\n")
+	for _, want := range []string{
+		"total_amount NUMERIC(14,2) GENERATED ALWAYS AS (price * qty) STORED NOT NULL",
+		"CREATE INDEX idx_kb_docs_hnsw ON ai.kb_docs USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64) TABLESPACE ts_vec WHERE embedding IS NOT NULL",
+		"CREATE INDEX idx_kb_docs_ivf ON ai.kb_docs USING ivfflat (embedding vector_l2_ops) WITH (lists = 100)",
+		"CREATE INDEX idx_kb_docs_geom ON ai.kb_docs USING gist (geom gist_geometry_ops_2d)",
+	} {
+		if !strings.Contains(kbOut, want) {
+			t.Fatalf("Kingbase/PG 生成列与向量/空间索引 DDL 不符，缺少:\n%s\n实际输出:\n%s", want, kbOut)
+		}
+	}
+
+	// 2. MariaDB / TiDB / OceanBase-MySQL 向量索引与生成列
+	vecIdx := catalog.IndexDef{
+		Name:       "idx_emb",
+		Columns:    []string{"emb"},
+		IndexType:  "VECTOR",
+		OpClass:    "cosine",
+		WithParams: []catalog.StorageParam{{Key: "m", Value: "16"}},
+	}
+	mariaSQL := formatCreateIndex("", "docs", vecIdx, EmitOptions{Dialect: core.DialectMariaDB, QuoteMode: core.QuoteAuto})
+	if mariaSQL != "CREATE VECTOR INDEX idx_emb ON docs (emb) M=16 DISTANCE=cosine" {
+		t.Fatalf("MariaDB VECTOR INDEX 不符: %s", mariaSQL)
+	}
+	tidbSQL := formatCreateIndex("", "docs", vecIdx, EmitOptions{Dialect: core.DialectTiDB, QuoteMode: core.QuoteAuto})
+	if tidbSQL != "CREATE VECTOR INDEX idx_emb ON docs ((VEC_COSINE_DISTANCE(emb))) USING HNSW" {
+		t.Fatalf("TiDB VECTOR INDEX 不符: %s", tidbSQL)
+	}
+	obSQL := formatCreateIndex("", "docs", vecIdx, EmitOptions{Dialect: core.DialectOceanBaseMySQL, QuoteMode: core.QuoteAuto})
+	if obSQL != "CREATE VECTOR INDEX idx_emb ON docs (emb) WITH (distance=cosine, m=16, type=hnsw)" {
+		t.Fatalf("OceanBase-MySQL VECTOR INDEX 不符: %s", obSQL)
+	}
+
+	// 3. Oracle 23ai VECTOR & SPATIAL 索引 + MSSQL 计算列 PERSISTED 与 SPATIAL 索引
+	oraVec := formatCreateIndex("AI", "DOCS", catalog.IndexDef{
+		Name:       "IDX_DOCS_VEC",
+		Columns:    []string{"EMB"},
+		IndexType:  "VECTOR",
+		OpClass:    "COSINE",
+		Tablespace: "TS_VEC",
+	}, EmitOptions{Dialect: core.DialectOracle, QuoteMode: core.QuoteAuto})
+	if oraVec != "CREATE VECTOR INDEX IDX_DOCS_VEC ON AI.DOCS (EMB) ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE TABLESPACE TS_VEC" {
+		t.Fatalf("Oracle 23ai VECTOR INDEX 不符: %s", oraVec)
+	}
+	oraSpatial := formatCreateIndex("GIS", "PLACES", catalog.IndexDef{
+		Name:      "IDX_PLACES_SHAPE",
+		Columns:   []string{"SHAPE"},
+		IndexType: "SPATIAL",
+	}, EmitOptions{Dialect: core.DialectOracle, QuoteMode: core.QuoteAuto})
+	if oraSpatial != "CREATE INDEX IDX_PLACES_SHAPE ON GIS.PLACES (SHAPE) INDEXTYPE IS MDSYS.SPATIAL_INDEX" {
+		t.Fatalf("Oracle SPATIAL INDEX 不符: %s", oraSpatial)
+	}
+
+	tsqlPlan := EmitCreateTable(catalog.TableSchema{
+		Schema: "dbo",
+		Name:   "geo_items",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "a", Ordinal: 2, DataType: "INT", Nullable: false},
+			{Name: "b", Ordinal: 3, DataType: "INT", Nullable: false},
+			{Name: "sum_ab", Ordinal: 4, DataType: "INT", Nullable: true, GeneratedExpr: "a + b", GeneratedStored: true},
+			{Name: "loc", Ordinal: 5, DataType: "GEOGRAPHY", Nullable: true},
+		},
+		PrimaryKey: []string{"id"},
+		Indexes: []catalog.IndexDef{
+			{Name: "idx_loc_spatial", Columns: []string{"loc"}, IndexType: "SPATIAL"},
+		},
+	}, EmitOptions{Dialect: core.DialectSQLServer, QuoteMode: core.QuoteAuto})
+	tsqlOut := strings.Join(tsqlPlan.Statements, "\n")
+	if !strings.Contains(tsqlOut, "sum_ab AS (a + b) PERSISTED") ||
+		!strings.Contains(tsqlOut, "CREATE SPATIAL INDEX idx_loc_spatial ON dbo.geo_items (loc)") {
+		t.Fatalf("SQL Server 计算列/空间索引 DDL 不符:\n%s", tsqlOut)
+	}
+}

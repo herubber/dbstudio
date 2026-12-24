@@ -1680,6 +1680,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 运行时活体探测会话支持的向量扩展、GIS 空间类型、索引算法与操作符类 */
+        get: operations["getSessionFeatures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/rebind": {
         parameters: {
             query?: never;
@@ -2537,6 +2554,8 @@ export interface components {
             comment?: string;
             data_type: string;
             default_expr?: string;
+            generated_expr?: string;
+            generated_stored?: boolean;
             is_primary_key: boolean;
             name: string;
             nullable: boolean;
@@ -3464,6 +3483,11 @@ export interface components {
             table?: string;
             where_clause?: string;
         };
+        ExtensionInfo: {
+            name: string;
+            schema?: string;
+            version?: string;
+        };
         ForeignKeyDef: {
             columns: string[];
             name: string;
@@ -3614,10 +3638,12 @@ export interface components {
             concurrently?: boolean;
             index_type?: string;
             name: string;
+            op_class?: string;
             primary: boolean;
             tablespace?: string;
             unique: boolean;
             where?: string;
+            with_params?: components["schemas"]["StorageParam"][] | null;
         };
         InspectCompareTablesRequest: {
             refresh?: boolean;
@@ -4389,6 +4415,17 @@ export interface components {
             dialect: string;
             variables: components["schemas"]["ServerVariable"][];
         };
+        SessionFeatures: {
+            extensions: components["schemas"]["ExtensionInfo"][];
+            gis_supported: boolean;
+            gis_types: string[];
+            index_methods: string[];
+            server_version?: string;
+            vector_index_methods: string[];
+            vector_op_classes: string[];
+            vector_supported: boolean;
+            vector_types: string[];
+        };
         SessionSummary: {
             conn_id?: string;
             /** Format: int64 */
@@ -4660,6 +4697,8 @@ export interface components {
             /** @enum {string} */
             kind: "table" | "view" | "mview";
             name: string;
+            parent_schema?: string;
+            parent_table?: string;
             partition_strategy?: string;
             schema?: string;
             tablespace?: string;
@@ -8442,6 +8481,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditorContextSnapshot"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSessionFeatures: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionFeatures"];
                 };
             };
             /** @description Error */

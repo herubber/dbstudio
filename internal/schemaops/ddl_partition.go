@@ -13,6 +13,66 @@ func isPGKernel(id core.DialectId) bool {
 	return id.Family() == core.FamilyPGLike || id == core.DialectKingbaseOracle || id == core.DialectPolarDBO
 }
 
+func isPGVectorIndexType(idxType string) bool {
+	switch strings.ToUpper(strings.TrimSpace(idxType)) {
+	case "HNSW", "IVFFLAT", "DISKANN", "VCHORDRQ", "VCHORDG", "IVFPQ", "VECTOR":
+		return true
+	default:
+		return false
+	}
+}
+
+// formatMySQLVectorIndex 按 MariaDB / TiDB / OceanBase-MySQL 真实方言语法生成向量索引 DDL
+func formatMySQLVectorIndex(idxName, tblRef string, idx catalog.IndexDef, opts EmitOptions) string {
+	colsExpr := formatIndexKeys(idx.Columns, opts)
+	op := strings.TrimSpace(idx.OpClass)
+	switch opts.Dialect {
+	case core.DialectMariaDB:
+		var b strings.Builder
+		fmt.Fprintf(&b, "CREATE VECTOR INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
+		for _, p := range idx.WithParams {
+			k := strings.ToUpper(strings.TrimSpace(p.Key))
+			v := strings.TrimSpace(p.Value)
+			if k != "" && v != "" {
+				fmt.Fprintf(&b, " %s=%s", k, v)
+			}
+		}
+		if op != "" {
+			fmt.Fprintf(&b, " DISTANCE=%s", strings.ToLower(op))
+		}
+		return b.String()
+	case core.DialectTiDB:
+		fn := strings.ToUpper(op)
+		if fn == "" || fn == "COSINE" {
+			fn = "VEC_COSINE_DISTANCE"
+		} else if fn == "L2" || fn == "EUCLIDEAN" {
+			fn = "VEC_L2_DISTANCE"
+		}
+		return fmt.Sprintf("CREATE VECTOR INDEX %s ON %s ((%s(%s))) USING HNSW", idxName, tblRef, fn, colsExpr)
+	default:
+		// OceanBase-MySQL 及其他兼容扩展
+		var optsList []string
+		if op != "" {
+			optsList = append(optsList, fmt.Sprintf("distance=%s", strings.ToLower(op)))
+		}
+		hasType := false
+		for _, p := range idx.WithParams {
+			k := strings.TrimSpace(p.Key)
+			v := strings.TrimSpace(p.Value)
+			if k != "" && v != "" {
+				if strings.EqualFold(k, "type") {
+					hasType = true
+				}
+				optsList = append(optsList, fmt.Sprintf("%s=%s", k, v))
+			}
+		}
+		if !hasType {
+			optsList = append(optsList, "type=hnsw")
+		}
+		return fmt.Sprintf("CREATE VECTOR INDEX %s ON %s (%s) WITH (%s)", idxName, tblRef, colsExpr, strings.Join(optsList, ", "))
+	}
+}
+
 // emitPGCreatePartitionChild 生成 PG / Kingbase 声明式分区子表（CREATE [UNLOGGED] TABLE ... PARTITION OF ...）
 func emitPGCreatePartitionChild(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 	plan := DDLPlan{

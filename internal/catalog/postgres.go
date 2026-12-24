@@ -139,7 +139,7 @@ func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema
 	var rows [][]core.Value
 	var err error
 	if verNum >= 100000 {
-		// 直查 pg_class + pg_namespace + pg_tablespace + pg_partitioned_table，兼顾表空间与分区主表识别
+		// 直查 pg_class + pg_namespace + pg_tablespace + pg_partitioned_table + pg_inherits，兼顾表空间、分区主表与子分区归属父表
 		rows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
 			SELECT n.nspname,
 			       c.relname,
@@ -147,11 +147,16 @@ func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema
 			       COALESCE(obj_description(c.oid, 'pg_class'), ''),
 			       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END,
 			       COALESCE(ts.spcname, ''),
-			       COALESCE(pt.partstrat::text, '')
+			       COALESCE(pt.partstrat::text, ''),
+			       COALESCE(pn.nspname, ''),
+			       COALESCE(pc.relname, '')
 			FROM pg_catalog.pg_class c
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = c.reltablespace
 			LEFT JOIN pg_catalog.pg_partitioned_table pt ON pt.partrelid = c.oid
+			LEFT JOIN pg_catalog.pg_inherits inh ON inh.inhrelid = c.oid AND c.relispartition
+			LEFT JOIN pg_catalog.pg_class pc ON pc.oid = inh.inhparent
+			LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
 			WHERE n.nspname = %s
 			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
 			ORDER BY c.relname
@@ -166,6 +171,8 @@ func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema
 			       COALESCE(obj_description(c.oid, 'pg_class'), ''),
 			       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END,
 			       COALESCE(ts.spcname, ''),
+			       '',
+			       '',
 			       ''
 			FROM pg_catalog.pg_class c
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -202,6 +209,8 @@ func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema
 			Tablespace:        strings.TrimSpace(valStr(r, 5)),
 			IsPartitioned:     relKind == "p",
 			PartitionStrategy: partStrat,
+			ParentSchema:      strings.TrimSpace(valStr(r, 7)),
+			ParentTable:       strings.TrimSpace(valStr(r, 8)),
 		})
 	}
 	return out, nil
@@ -293,10 +302,14 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	}
 	relIsPartition := valBool(tRows[0], 8)
 
-	// 2. 权威列信息（直查 pg_attribute + format_type，免疫 Kingbase character_maximum_length=-1 坑，同时兼容 PG 9.6 无 attidentity）
+	// 2. 权威列信息（直查 pg_attribute + format_type，免疫 Kingbase character_maximum_length=-1 坑，同时兼容 PG 9.6 无 attidentity / PG 12+ attgenerated）
 	identitySelect := "''"
 	if verNum >= 100000 {
 		identitySelect = "a.attidentity::text"
+	}
+	generatedSelect := "''"
+	if verNum >= 120000 {
+		generatedSelect = "a.attgenerated::text"
 	}
 	colRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT a.attname,
@@ -306,13 +319,14 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		       pg_catalog.pg_get_expr(ad.adbin, ad.adrelid),
 		       %s,
 		       COALESCE(pg_catalog.col_description(a.attrelid, a.attnum), ''),
-		       COALESCE(coll.collname, '')
+		       COALESCE(coll.collname, ''),
+		       %s
 		FROM pg_catalog.pg_attribute a
 		LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 		LEFT JOIN pg_catalog.pg_collation coll ON coll.oid = a.attcollation AND a.attcollation <> 0
 		WHERE a.attrelid = %s AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY a.attnum
-	`, identitySelect, relOID))
+	`, identitySelect, generatedSelect, relOID))
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +334,16 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	for _, r := range colRows {
 		defPtr := valStrPtr(r, 4)
 		identFlag := strings.TrimSpace(valStr(r, 5))
+		genFlag := strings.ToLower(strings.TrimSpace(valStr(r, 8)))
+		genExpr := ""
+		genStored := false
+		if genFlag == "s" || genFlag == "v" {
+			if defPtr != nil {
+				genExpr = strings.TrimSpace(*defPtr)
+			}
+			genStored = genFlag == "s"
+			defPtr = nil
+		}
 		autoInc := identFlag == "a" || identFlag == "d"
 		if !autoInc && defPtr != nil && strings.Contains(strings.ToLower(*defPtr), "nextval(") {
 			autoInc = true
@@ -333,14 +357,16 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 			coll = ""
 		}
 		ts.Columns = append(ts.Columns, ColumnDef{
-			Name:          valStr(r, 0),
-			Ordinal:       ord,
-			DataType:      normalizePGFormatType(valStr(r, 2)),
-			Nullable:      valBool(r, 3),
-			DefaultExpr:   defPtr,
-			AutoIncrement: autoInc,
-			Comment:       valStr(r, 6),
-			Collation:     coll,
+			Name:            valStr(r, 0),
+			Ordinal:         ord,
+			DataType:        normalizePGFormatType(valStr(r, 2)),
+			Nullable:        valBool(r, 3),
+			DefaultExpr:     defPtr,
+			AutoIncrement:   autoInc,
+			GeneratedExpr:   genExpr,
+			GeneratedStored: genStored,
+			Comment:         valStr(r, 6),
+			Collation:       coll,
 		})
 	}
 
@@ -368,7 +394,7 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		}
 	}
 
-	// 4. 索引（含唯一索引、表达式索引、条件索引 WHERE、表空间与注释，跳过已计入 PrimaryKey 的主键索引）
+	// 4. 索引（含唯一索引、表达式索引、条件索引 WHERE、操作符类 OpClass、WITH 构建参数、表空间与注释）
 	idxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT ic.relname,
 		       ix.indisunique,
@@ -386,7 +412,15 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		       ),
 		       COALESCE(pg_catalog.pg_get_expr(ix.indpred, ix.indrelid), ''),
 		       COALESCE(pg_catalog.obj_description(ic.oid, 'pg_class'), ''),
-		       COALESCE(its.spcname, '')
+		       COALESCE(its.spcname, ''),
+		       COALESCE((
+		         SELECT oc.opcname
+		         FROM unnest(ix.indclass::oid[]) WITH ORDINALITY AS c(oid, ord)
+		         JOIN pg_catalog.pg_opclass oc ON oc.oid = c.oid
+		         WHERE c.ord = 1 AND (NOT oc.opcdefault OR lower(am.amname) IN ('hnsw', 'ivfflat', 'diskann', 'vchordrq', 'vchordg'))
+		         LIMIT 1
+		       ), ''),
+		       COALESCE(array_to_string(ic.reloptions, chr(31)), '')
 		FROM pg_catalog.pg_index ix
 		JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
 		JOIN pg_catalog.pg_am am ON am.oid = ic.relam
@@ -417,6 +451,8 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 				Unique:     valBool(r, 1),
 				Primary:    valBool(r, 2),
 				IndexType:  valStr(r, 3),
+				OpClass:    strings.TrimSpace(valStr(r, 8)),
+				WithParams: parsePGStorageOptions(valStr(r, 9)),
 				Where:      strings.TrimSpace(valStr(r, 5)),
 				Tablespace: strings.TrimSpace(valStr(r, 7)),
 				Comment:    strings.TrimSpace(valStr(r, 6)),

@@ -307,7 +307,8 @@ func (s *Service) introspectBatch(ctx context.Context, sessionID, schema string,
 		}
 		targetNames = make([]string, 0, len(summaries))
 		for _, t := range summaries {
-			if t.Kind == catalog.KindTable {
+			// 默认整模式批量加载 ER 图与数据字典时，跳过 PARTITION OF 子分区表，避免按月/按日分表刷屏画布
+			if t.Kind == catalog.KindTable && strings.TrimSpace(t.ParentTable) == "" {
 				targetNames = append(targetNames, t.Name)
 			}
 		}

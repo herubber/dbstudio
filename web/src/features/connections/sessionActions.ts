@@ -264,22 +264,35 @@ export async function closeDatabaseScope(connId: string, database: string): Prom
   store.disconnectTabsByScope(connId, database);
 }
 
-/** 打开可视化设计表页签（新建表或编辑已有表） */
+/** 打开可视化设计表页签（新建表或编辑已有表，支持指定初始页签与 PARTITION OF 子表预设） */
 export function openTableDesignerTab(
   conn: ConnectionProfile,
   database: string,
   schema: string,
   tableName = '',
   mode: 'create' | 'alter' = tableName ? 'alter' : 'create',
+  opts?: {
+    initialTab?: WorkbenchTab['designerInitialTab'];
+    partitionPreset?: WorkbenchTab['designerPartitionPreset'];
+  },
 ): string {
   const tabId = newId('des');
   const sessionId = newId('sess');
   const dbName = database || conn.database || '';
+  const preset = opts?.partitionPreset;
+  const title =
+    mode === 'create'
+      ? preset?.parentTable
+        ? `新建子分区 · ${preset.parentTable}`
+        : `新建表 · ${dbName || conn.name}`
+      : `设计 ${schema ? `${schema}.` : ''}${tableName}`;
   const tab: WorkbenchTab = {
     id: tabId,
     kind: 'table-designer',
     designerMode: mode,
-    title: mode === 'create' ? `新建表 · ${dbName || conn.name}` : `设计 ${schema ? `${schema}.` : ''}${tableName}`,
+    designerInitialTab: opts?.initialTab,
+    designerPartitionPreset: preset,
+    title,
     connId: conn.conn_id ?? '',
     connName: conn.name,
     driver: conn.driver,
@@ -367,7 +380,7 @@ export function openSavedERDiagramTab(summary: SavedERDiagramSummary): string {
 export function openTextOutputTab(
   title: string,
   content: string,
-  format: 'json' | 'csv' | 'sql' | 'tsv' = 'json',
+  format: 'json' | 'csv' | 'sql' | 'tsv' | 'md' = 'json',
 ): string {
   const tabId = newId('txt');
   const tab: WorkbenchTab = {

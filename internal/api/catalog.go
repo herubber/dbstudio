@@ -28,6 +28,10 @@ type TablespacesResponse struct {
 	}
 }
 
+type SessionFeaturesResponse struct {
+	Body catalog.SessionFeatures
+}
+
 type SessionSchemaQuery struct {
 	SessionID string `path:"session_id" doc:"会话 ID"`
 	Schema    string `query:"schema" doc:"可选模式名（PG/Kingbase/MSSQL 等）"`
@@ -151,6 +155,23 @@ func (s *Server) registerCatalogRoutes() {
 		resp := &TablespacesResponse{}
 		resp.Body.Tablespaces = list
 		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "getSessionFeatures",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/features",
+		Summary:     "运行时活体探测会话支持的向量扩展、GIS 空间类型、索引算法与操作符类",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionIDPath) (*SessionFeaturesResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		feat, err := s.catalog.DetectFeatures(ctx, req.SessionID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &SessionFeaturesResponse{Body: feat}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

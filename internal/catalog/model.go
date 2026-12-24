@@ -72,34 +72,60 @@ type TableSummary struct {
 	Tablespace        string    `json:"tablespace,omitempty"`
 	IsPartitioned     bool      `json:"is_partitioned,omitempty"`
 	PartitionStrategy string    `json:"partition_strategy,omitempty"`
+	ParentSchema      string    `json:"parent_schema,omitempty"` // 分区子表归属父表模式（PG / Kingbase）
+	ParentTable       string    `json:"parent_table,omitempty"`  // 分区子表归属父表名（供对象树折叠收纳与 ER 过滤）
+}
+
+// ExtensionInfo 数据库已安装扩展/插件摘要
+type ExtensionInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	Schema  string `json:"schema,omitempty"`
+}
+
+// SessionFeatures 会话运行时活体探测到的高级能力（跨方言 Vector 向量、GIS 空间、索引访问方法与操作符类）
+type SessionFeatures struct {
+	ServerVersion      string          `json:"server_version,omitempty"`
+	VectorSupported    bool            `json:"vector_supported"`
+	VectorTypes        []string        `json:"vector_types" nullable:"false"`
+	VectorIndexMethods []string        `json:"vector_index_methods" nullable:"false"`
+	VectorOpClasses    []string        `json:"vector_op_classes" nullable:"false"`
+	GISSupported       bool            `json:"gis_supported"`
+	GISTypes           []string        `json:"gis_types" nullable:"false"`
+	IndexMethods       []string        `json:"index_methods" nullable:"false"`
+	Extensions         []ExtensionInfo `json:"extensions" nullable:"false"`
 }
 
 // ColumnDef 权威列定义（直接来自系统目录，零 SQL 文本往返失真）
 type ColumnDef struct {
-	Name          string  `json:"name"`
-	OriginalName  string  `json:"original_name,omitempty"` // 改表 Diff 识别列重命名用，目录自省时为空
-	Ordinal       int     `json:"ordinal"`
-	DataType      string  `json:"data_type"`
-	Nullable      bool    `json:"nullable"`
-	DefaultExpr   *string `json:"default_expr,omitempty"`
-	AutoIncrement bool    `json:"auto_increment"`
-	IsPrimaryKey  bool    `json:"is_primary_key"`
-	Comment       string  `json:"comment,omitempty"`
-	Charset       string  `json:"charset,omitempty"`
-	Collation     string  `json:"collation,omitempty"`
+	Name            string  `json:"name"`
+	OriginalName    string  `json:"original_name,omitempty"` // 改表 Diff 识别列重命名用，目录自省时为空
+	Ordinal         int     `json:"ordinal"`
+	DataType        string  `json:"data_type"`
+	Nullable        bool    `json:"nullable"`
+	DefaultExpr     *string `json:"default_expr,omitempty"`
+	AutoIncrement   bool    `json:"auto_increment"`
+	IsPrimaryKey    bool    `json:"is_primary_key"`
+	GeneratedExpr   string  `json:"generated_expr,omitempty"`   // 生成列/计算列表达式（GENERATED ALWAYS AS (...)）
+	GeneratedStored bool    `json:"generated_stored,omitempty"` // true=STORED/PERSISTED 持久化存储，false=VIRTUAL 虚拟计算
+	Comment         string  `json:"comment,omitempty"`
+	Charset         string  `json:"charset,omitempty"`
+	Collation       string  `json:"collation,omitempty"`
 }
 
 // IndexDef 索引/唯一约束定义
 type IndexDef struct {
-	Name         string   `json:"name"`
-	Columns      []string `json:"columns" nullable:"false"`
-	Unique       bool     `json:"unique"`
-	Primary      bool     `json:"primary"`
-	IndexType    string   `json:"index_type,omitempty"`
-	Where        string   `json:"where,omitempty"`        // 条件索引（Partial/Filtered Index）WHERE 谓词
-	Concurrently bool     `json:"concurrently,omitempty"` // PG 族并发创建索引（不阻塞写入）
-	Tablespace   string   `json:"tablespace,omitempty"`   // 索引专属表空间（PG / Kingbase / Oracle / 达梦）
-	Comment      string   `json:"comment,omitempty"`      // 索引注释（MySQL / PG 等支持）
+	Name         string         `json:"name"`
+	Columns      []string       `json:"columns" nullable:"false"`
+	Unique       bool           `json:"unique"`
+	Primary      bool           `json:"primary"`
+	IndexType    string         `json:"index_type,omitempty"`
+	OpClass      string         `json:"op_class,omitempty"`     // 操作符类或向量距离度量（如 vector_cosine_ops / gist_geometry_ops_2d / COSINE）
+	WithParams   []StorageParam `json:"with_params,omitempty"`  // 索引算法参数（如 HNSW m=16, ef_construction=64 / IVFFlat lists=100 / fillfactor=90）
+	Where        string         `json:"where,omitempty"`        // 条件索引（Partial/Filtered Index）WHERE 谓词
+	Concurrently bool           `json:"concurrently,omitempty"` // PG 族并发创建索引（不阻塞写入）
+	Tablespace   string         `json:"tablespace,omitempty"`   // 索引专属表空间（PG / Kingbase / Oracle / 达梦）
+	Comment      string         `json:"comment,omitempty"`      // 索引注释（MySQL / PG 等支持）
 }
 
 // ForeignKeyDef 外键约束定义

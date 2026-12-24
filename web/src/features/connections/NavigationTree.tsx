@@ -12,7 +12,9 @@ import {
   FilePlus2,
   Folder,
   FolderOpen,
+  GitBranch,
   KeyRound,
+  Layers,
   Link2,
   Loader2,
   MessageSquareText,
@@ -750,13 +752,36 @@ export function NavigationTree() {
     const erScopeKey = `${conn.conn_id ?? ''}::${dbName.toLowerCase()}::${schemaName.toLowerCase()}`;
     const rawSavedERs = savedERsByScope.get(erScopeKey) ?? [];
 
+    // 将同模式下属于某分区主表的 PARTITION OF 子分区收纳到父表节点下，避免几十上百张按月/按日分表刷屏
+    const parentNameSet = new Set(
+      rawBaseTables.filter((t) => t.is_partitioned).map((t) => t.name.toLowerCase()),
+    );
+    const childrenByParent = new Map<string, TableSummary[]>();
+    const topLevelRawTables: TableSummary[] = [];
+    for (const tbl of rawBaseTables) {
+      const pName = (tbl.parent_table ?? '').trim();
+      const pSchema = (tbl.parent_schema ?? '').trim();
+      const sameSchema = !pSchema || !schemaName || pSchema.toLowerCase() === schemaName.toLowerCase();
+      if (pName && sameSchema && parentNameSet.has(pName.toLowerCase())) {
+        const key = pName.toLowerCase();
+        const arr = childrenByParent.get(key) ?? [];
+        arr.push(tbl);
+        childrenByParent.set(key, arr);
+      } else {
+        topLevelRawTables.push(tbl);
+      }
+    }
+
+    const matchesTable = (t: TableSummary) =>
+      t.name.toLowerCase().includes(objQuery) || (t.comment ?? '').toLowerCase().includes(objQuery);
+
     const baseTables = objQuery
-      ? rawBaseTables.filter(
-          (t) =>
-            t.name.toLowerCase().includes(objQuery) ||
-            (t.comment ?? '').toLowerCase().includes(objQuery),
-        )
-      : rawBaseTables;
+      ? topLevelRawTables.filter((t) => {
+          if (matchesTable(t)) return true;
+          const kids = childrenByParent.get(t.name.toLowerCase());
+          return Boolean(kids && kids.some(matchesTable));
+        })
+      : topLevelRawTables;
     const views = objQuery
       ? rawViews.filter(
           (v) =>
@@ -872,7 +897,14 @@ export function NavigationTree() {
                 baseTables.map((tbl) => {
                   const tKey = `${dbKey}::${schemaName}::${tbl.name}`;
                   const tNodeKey = `tbl:${tKey}`;
-                  const isOpen = Boolean(expanded[tNodeKey]);
+                  const allPartChildren = childrenByParent.get(tbl.name.toLowerCase()) ?? [];
+                  const matchedPartChildren = objQuery
+                    ? allPartChildren.filter(matchesTable)
+                    : allPartChildren;
+                  const childHitBySearch = objQuery !== '' && matchedPartChildren.length > 0;
+                  const isOpen = Boolean(expanded[tNodeKey]) || childHitBySearch;
+                  const partFolderKey = `parts:${tKey}`;
+                  const partsOpen = childHitBySearch || Boolean(expanded[partFolderKey]);
                   const ts = tableSchemas[tKey];
                   return (
                     <div key={`t-${tbl.name}`}>
@@ -905,6 +937,30 @@ export function NavigationTree() {
                           showTreeMenu(e, [
                             { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
                             { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
+                            ...(tbl.is_partitioned
+                              ? [
+                                  {
+                                    label: '新建子分区 (PARTITION OF)...',
+                                    onClick: () =>
+                                      openTableDesignerTab(conn, dbName, schemaName, '', 'create', {
+                                        initialTab: 'partition',
+                                        partitionPreset: {
+                                          mode: 'child',
+                                          parentSchema: schemaName,
+                                          parentTable: tbl.name,
+                                          strategy: tbl.partition_strategy,
+                                        },
+                                      }),
+                                  },
+                                  {
+                                    label: `管理子分区 (${allPartChildren.length})`,
+                                    onClick: () =>
+                                      openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter', {
+                                        initialTab: 'partition',
+                                      }),
+                                  },
+                                ]
+                              : []),
                             {
                               label: '复制表名（带方言引号）',
                               divider: true,
@@ -1044,9 +1100,22 @@ export function NavigationTree() {
                         ) : (
                           <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                         )}
-                        <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        {tbl.is_partitioned ? (
+                          <Layers className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                        ) : (
+                          <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        )}
                         <div className="min-w-0 flex-1 flex items-baseline gap-1.5 overflow-hidden">
                           <span className="truncate text-xs">{tbl.name}</span>
+                          {tbl.is_partitioned && (
+                            <span
+                              className="px-1 py-0 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 font-mono-code text-[9.5px] shrink-0"
+                              title={`分区主表 (${tbl.partition_strategy || 'PARTITION'}) · 共 ${allPartChildren.length} 个子分区`}
+                            >
+                              {tbl.partition_strategy || 'PART'}
+                              {allPartChildren.length > 0 ? `·${allPartChildren.length}` : ''}
+                            </span>
+                          )}
                           {showTreeComments && tbl.comment && (
                             <span className="truncate text-[10px] text-[var(--text-muted)] shrink">
                               {tbl.comment}
@@ -1077,9 +1146,151 @@ export function NavigationTree() {
                         </button>
                       </div>
 
-                      {isOpen && ts && (
+                      {isOpen && (ts || allPartChildren.length > 0) && (
                         <div className="pl-5 py-0.5 space-y-0.5 border-l border-[var(--border-subtle)] ml-2.5 text-[11px] text-[var(--text-secondary)]">
-                          {ts.columns.map((col) => {
+                          {/* 分区主表下属子分区收纳文件夹 */}
+                          {allPartChildren.length > 0 && (
+                            <div>
+                              <div
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleCategory(partFolderKey, partsOpen);
+                                }}
+                                onContextMenu={(e) => {
+                                  showTreeMenu(e, [
+                                    {
+                                      label: '新建子分区 (PARTITION OF)...',
+                                      onClick: () =>
+                                        openTableDesignerTab(conn, dbName, schemaName, '', 'create', {
+                                          initialTab: 'partition',
+                                          partitionPreset: {
+                                            mode: 'child',
+                                            parentSchema: schemaName,
+                                            parentTable: tbl.name,
+                                            strategy: tbl.partition_strategy,
+                                          },
+                                        }),
+                                    },
+                                    {
+                                      label: '管理全部分区',
+                                      onClick: () =>
+                                        openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter', {
+                                          initialTab: 'partition',
+                                        }),
+                                    },
+                                  ]);
+                                }}
+                                className="group flex items-center gap-1.5 py-0.5 px-1 rounded cursor-pointer hover:bg-[var(--bg-hover)] text-violet-300"
+                              >
+                                {partsOpen ? (
+                                  <ChevronDown className="w-3 h-3 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3 h-3 shrink-0" />
+                                )}
+                                <GitBranch className="w-3 h-3 shrink-0" />
+                                <span className="font-medium">子分区</span>
+                                <span className="text-[10px] text-[var(--text-muted)] font-mono-code">
+                                  ({matchedPartChildren.length})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openTableDesignerTab(conn, dbName, schemaName, '', 'create', {
+                                      initialTab: 'partition',
+                                      partitionPreset: {
+                                        mode: 'child',
+                                        parentSchema: schemaName,
+                                        parentTable: tbl.name,
+                                        strategy: tbl.partition_strategy,
+                                      },
+                                    });
+                                  }}
+                                  className="ml-auto opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-violet-300"
+                                  title="新建子分区"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                              {partsOpen && (
+                                <div className="pl-3.5 py-0.5 space-y-0.5 border-l border-violet-500/30 ml-2">
+                                  {matchedPartChildren.map((childTbl) => {
+                                    const childKey = `tbl:${dbKey}::${schemaName}::${childTbl.name}`;
+                                    return (
+                                      <div
+                                        key={`part-${childTbl.name}`}
+                                        draggable
+                                        onDragStart={(e) => {
+                                          e.stopPropagation();
+                                          setTreeObjectDragData(
+                                            e.dataTransfer,
+                                            {
+                                              kind: 'table',
+                                              connId: conn.conn_id!,
+                                              driver: conn.driver,
+                                              database: dbName,
+                                              schema: schemaName,
+                                              name: childTbl.name,
+                                            },
+                                            dialectSpecById.get(conn.driver),
+                                          );
+                                        }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          selectTreeNode(childKey, 'table', conn.conn_id!, dbName, schemaName);
+                                        }}
+                                        onDoubleClick={(e) => {
+                                          e.stopPropagation();
+                                          openTableDataTab(conn, dbName, schemaName, childTbl.name);
+                                        }}
+                                        onContextMenu={(e) => {
+                                          selectTreeNode(childKey, 'table', conn.conn_id!, dbName, schemaName);
+                                          const opened = openedDatabases[dbKey];
+                                          if (!opened) return;
+                                          showTreeMenu(e, [
+                                            { label: '打开子分区数据', onClick: () => openTableDataTab(conn, dbName, schemaName, childTbl.name) },
+                                            { label: '设计子分区表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, childTbl.name, 'alter') },
+                                            { label: '管理父表全部分区', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter', { initialTab: 'partition' }) },
+                                            { label: '复制表名（带方言引号）', divider: true, onClick: () => void handleCopyQuotedObjectName(conn.driver, schemaName, childTbl.name, false) },
+                                            { label: '生成 SELECT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, childTbl.name, 'select') },
+                                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, childTbl.name, 'create') },
+                                            {
+                                              label: '删除子分区 (DROP TABLE)',
+                                              divider: true,
+                                              danger: true,
+                                              onClick: () =>
+                                                setOpTarget({
+                                                  sessionId: opened.sessionId,
+                                                  driver: conn.driver,
+                                                  action: 'drop_object',
+                                                  kind: 'table',
+                                                  schema: schemaName,
+                                                  name: childTbl.name,
+                                                  title: `删除子分区 ${childTbl.name}`,
+                                                  danger: true,
+                                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                                }),
+                                            },
+                                          ]);
+                                        }}
+                                        className={`group flex items-center gap-1.5 py-0.5 px-1 rounded cursor-pointer ${selectedRowClass(childKey)}`}
+                                        title={`子分区 ${childTbl.name}${childTbl.tablespace ? ` · 表空间 ${childTbl.tablespace}` : ''}（双击查看数据 / 可拖拽）`}
+                                      >
+                                        <Table2 className="w-3 h-3 text-violet-400/80 shrink-0" />
+                                        <span className="truncate text-[11px] text-[var(--text-primary)]">{childTbl.name}</span>
+                                        {childTbl.tablespace && (
+                                          <span className="ml-auto text-[9.5px] font-mono-code text-[var(--text-muted)] shrink-0">
+                                            {childTbl.tablespace}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {ts?.columns.map((col) => {
                             const colNodeKey = `col:${tKey}:${col.name}`;
                             return (
                               <div
@@ -1122,7 +1333,7 @@ export function NavigationTree() {
                               </div>
                             );
                           })}
-                          {ts.indexes.map((idx) => (
+                          {ts?.indexes.map((idx) => (
                             <div key={`idx-${idx.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
                               <Zap className="w-3 h-3 text-sky-400 shrink-0" />
                               <span className="truncate">
@@ -1131,7 +1342,7 @@ export function NavigationTree() {
                               </span>
                             </div>
                           ))}
-                          {ts.foreign_keys.map((fk) => (
+                          {ts?.foreign_keys.map((fk) => (
                             <div key={`fk-${fk.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
                               <Link2 className="w-3 h-3 text-purple-400 shrink-0" />
                               <span className="truncate">
@@ -1139,7 +1350,7 @@ export function NavigationTree() {
                               </span>
                             </div>
                           ))}
-                          {ts.triggers.map((tr) => (
+                          {ts?.triggers.map((tr) => (
                             <div key={`tr-${tr.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
                               <Code2 className="w-3 h-3 text-amber-400 shrink-0" />
                               <span className="truncate">TRIGGER {tr.name}</span>

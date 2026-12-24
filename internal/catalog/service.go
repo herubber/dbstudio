@@ -153,3 +153,20 @@ func (s *Service) ListForeignKeyEdges(ctx context.Context, sessionID, schema str
 	})
 	return out, err
 }
+
+// DetectFeatures 运行时活体探测会话支持的向量扩展、GIS 空间能力、索引访问方法与操作符类
+func (s *Service) DetectFeatures(ctx context.Context, sessionID string) (SessionFeatures, error) {
+	out := SessionFeatures{
+		VectorTypes:        []string{},
+		VectorIndexMethods: []string{},
+		VectorOpClasses:    []string{},
+		GISTypes:           []string{},
+		IndexMethods:       []string{},
+		Extensions:         []ExtensionInfo{},
+	}
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
+		out = DetectSessionFeatures(ctx, conn, meta.Dialect)
+		return nil
+	})
+	return out, err
+}

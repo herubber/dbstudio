@@ -580,6 +580,24 @@ export function exportRowsAsTSV(cols: ColumnMeta[], rows: unknown[][], includeHe
   return lines.join('\n');
 }
 
+/** 导出为标准 GFM Markdown 表格（数值列自动右对齐，自动转义管道符与换行，适合贴入文档/工单/周报） */
+export function exportRowsAsMarkdown(cols: ColumnMeta[], rows: unknown[][]): string {
+  if (cols.length === 0) return '';
+  const escMd = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+  const headers = cols.map((c) => escMd(formatColumnDisplayName(c)));
+  const aligns = cols.map((c) => (isNumericNativeType(c.native_type) ? '---:' : '---'));
+  const lines = [`| ${headers.join(' | ')} |`, `| ${aligns.join(' | ')} |`];
+  for (const row of rows) {
+    const cells = cols.map((_, i) => {
+      const v = row[i];
+      if (v === null || v === undefined) return '_NULL_';
+      return escMd(formatCellText(v));
+    });
+    lines.push(`| ${cells.join(' | ')} |`);
+  }
+  return lines.join('\n');
+}
+
 export function exportRowsAsSQL(
   tableName: string,
   cols: ColumnMeta[],

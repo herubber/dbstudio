@@ -75,16 +75,20 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 	if strings.EqualFold(valStr(masterRows[0], 0), "view") {
 		kind = KindView
 	}
-	rawCreateSQL := strings.ToUpper(valStr(masterRows[0], 1))
+	rawCreateOrig := valStr(masterRows[0], 1)
+	rawCreateSQL := strings.ToUpper(rawCreateOrig)
 	hasAutoIncKeyword := strings.Contains(rawCreateSQL, "AUTOINCREMENT")
 
 	ts := initEmptyTableSchema("", table, kind)
 	quoted := dialect.QuoteIdent(table, core.DialectSQLite, core.QuoteAlways)
 
-	// 1. 列与主键序（PRAGMA table_info）
-	colRows, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA table_info(%s)", quoted))
+	// 1. 列与主键序（优先 PRAGMA table_xinfo 以识别 SQLite 3.31+ 生成列，旧版自动回退 table_info）
+	colRows, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA table_xinfo(%s)", quoted))
 	if err != nil {
-		return nil, err
+		colRows, err = queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA table_info(%s)", quoted))
+		if err != nil {
+			return nil, err
+		}
 	}
 	type pkItem struct {
 		ord  int
@@ -92,6 +96,16 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 	}
 	var pkItems []pkItem
 	for _, r := range colRows {
+		// table_xinfo 第 6 列 hidden: 0=普通列, 1=内部隐藏列, 2=VIRTUAL 生成列, 3=STORED 生成列
+		hidden := 0
+		if len(r) > 6 {
+			if hp := valInt64Ptr(r, 6); hp != nil {
+				hidden = int(*hp)
+			}
+		}
+		if hidden == 1 {
+			continue
+		}
 		ord := 0
 		if p := valInt64Ptr(r, 0); p != nil {
 			ord = int(*p) + 1
@@ -108,15 +122,24 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 		if isPK {
 			pkItems = append(pkItems, pkItem{ord: pkOrd, name: name})
 		}
+		genExpr := ""
+		genStored := false
+		if hidden == 2 || hidden == 3 {
+			genExpr = extractSQLiteGeneratedExpr(rawCreateOrig, name)
+			genStored = hidden == 3
+			defPtr = nil
+		}
 		autoInc := isPK && hasAutoIncKeyword && strings.EqualFold(strings.TrimSpace(dataType), "INTEGER")
 		ts.Columns = append(ts.Columns, ColumnDef{
-			Name:          name,
-			Ordinal:       ord,
-			DataType:      dataType,
-			Nullable:      !notNull && !isPK,
-			DefaultExpr:   defPtr,
-			AutoIncrement: autoInc,
-			IsPrimaryKey:  isPK,
+			Name:            name,
+			Ordinal:         ord,
+			DataType:        dataType,
+			Nullable:        !notNull && !isPK,
+			DefaultExpr:     defPtr,
+			AutoIncrement:   autoInc,
+			IsPrimaryKey:    isPK,
+			GeneratedExpr:   genExpr,
+			GeneratedStored: genStored,
 		})
 	}
 	// 按 pkOrd 排序还原复合主键列序
@@ -305,6 +328,103 @@ func extractSQLiteIndexWhere(sql string) string {
 			if prevOK && nextOK {
 				return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s[i+5:]), ";"))
 			}
+		}
+	}
+	return ""
+}
+
+// extractSQLiteGeneratedExpr 从 SQLite CREATE TABLE 原文中提取指定列的 GENERATED ALWAYS AS (...) 表达式
+func extractSQLiteGeneratedExpr(createSQL, colName string) string {
+	openIdx := strings.IndexByte(createSQL, '(')
+	if openIdx < 0 {
+		return ""
+	}
+	body, _, ok := extractParenGroup(createSQL, openIdx)
+	if !ok {
+		return ""
+	}
+	// 按顶层逗号切分各个列/约束定义
+	var parts []string
+	depth := 0
+	inQuote := byte(0)
+	start := 0
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if inQuote != 0 {
+			if inQuote == '[' {
+				if ch == ']' {
+					inQuote = 0
+				}
+			} else if ch == inQuote {
+				if i+1 < len(body) && body[i+1] == inQuote {
+					i++
+				} else {
+					inQuote = 0
+				}
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' || ch == '[' {
+			inQuote = ch
+			continue
+		}
+		switch ch {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(body[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if tail := strings.TrimSpace(body[start:]); tail != "" {
+		parts = append(parts, tail)
+	}
+
+	target := strings.ToLower(strings.TrimSpace(colName))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		// 提取首个标识符（支持 "col" / `col` / [col] / col）
+		firstTok := ""
+		switch seg[0] {
+		case '"', '`':
+			if end := strings.IndexByte(seg[1:], seg[0]); end >= 0 {
+				firstTok = seg[1 : 1+end]
+			}
+		case '[':
+			if end := strings.IndexByte(seg[1:], ']'); end >= 0 {
+				firstTok = seg[1 : 1+end]
+			}
+		default:
+			if f := strings.Fields(seg); len(f) > 0 {
+				firstTok = f[0]
+			}
+		}
+		if !strings.EqualFold(firstTok, target) {
+			continue
+		}
+		up := strings.ToUpper(seg)
+		asIdx := strings.Index(up, " AS ")
+		if asIdx < 0 {
+			asIdx = strings.Index(up, " AS(")
+		}
+		if asIdx < 0 {
+			continue
+		}
+		rest := seg[asIdx+3:]
+		pIdx := strings.IndexByte(rest, '(')
+		if pIdx < 0 {
+			continue
+		}
+		if expr, _, ok := extractParenGroup(rest, pIdx); ok {
+			return expr
 		}
 	}
 	return ""

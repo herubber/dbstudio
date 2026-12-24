@@ -5,6 +5,8 @@ import {
   ArrowUp,
   Check,
   Code2,
+  Copy,
+  FileCode2,
   Filter,
   GitBranch,
   HardDrive,
@@ -16,6 +18,7 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   TableProperties,
   Trash2,
   X,
@@ -29,14 +32,17 @@ import {
   type DDLPlan,
   type ForeignKeyDef,
   type IndexDef,
+  type SessionFeatures,
+  type StorageParam,
   type TableSchema,
   type TableSummary,
   type TablespaceInfo,
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { confirmAction, toast } from '@/shared/ui/Toast';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
-import { ensureTabSession } from '@/features/connections/sessionActions';
+import { ensureTabSession, openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import {
   TableOptionsPanel,
   TablePartitionPanel,
@@ -61,11 +67,59 @@ interface IndexDialectCaps {
 }
 
 const COMMON_TYPES_BY_FAMILY: Record<string, string[]> = {
-  mysql: ['BIGINT', 'INT', 'TINYINT', 'VARCHAR(64)', 'VARCHAR(255)', 'TEXT', 'DECIMAL(12,2)', 'DOUBLE', 'DATETIME', 'TIMESTAMP', 'DATE', 'BOOLEAN', 'JSON', 'BLOB'],
-  pg: ['BIGINT', 'INTEGER', 'SMALLINT', 'VARCHAR(64)', 'VARCHAR(255)', 'TEXT', 'NUMERIC(12,2)', 'DOUBLE PRECISION', 'TIMESTAMP', 'TIMESTAMPTZ', 'DATE', 'BOOLEAN', 'JSONB', 'UUID', 'BYTEA'],
-  mssql: ['BIGINT', 'INT', 'NVARCHAR(64)', 'NVARCHAR(255)', 'NVARCHAR(MAX)', 'DECIMAL(12,2)', 'FLOAT', 'DATETIME2', 'DATE', 'BIT', 'UNIQUEIDENTIFIER', 'VARBINARY(MAX)'],
+  mysql: [
+    'BIGINT', 'INT', 'TINYINT', 'VARCHAR(64)', 'VARCHAR(255)', 'TEXT', 'DECIMAL(12,2)', 'DOUBLE',
+    'DATETIME', 'TIMESTAMP', 'DATE', 'BOOLEAN', 'JSON', 'BLOB',
+    'VECTOR(1536)', 'VECTOR(1024)', 'VECTOR(768)', 'GEOMETRY', 'POINT', 'LINESTRING', 'POLYGON',
+  ],
+  pg: [
+    'BIGINT', 'INTEGER', 'SMALLINT', 'VARCHAR(64)', 'VARCHAR(255)', 'TEXT', 'NUMERIC(12,2)', 'DOUBLE PRECISION',
+    'TIMESTAMP', 'TIMESTAMPTZ', 'DATE', 'BOOLEAN', 'JSONB', 'UUID', 'BYTEA',
+    'VECTOR(1536)', 'VECTOR(1024)', 'VECTOR(768)', 'VECTOR(384)', 'HALFVEC(1536)', 'SPARSEVEC(1536)',
+    'GEOMETRY(Point, 4326)', 'GEOMETRY(Polygon, 4326)', 'GEOGRAPHY(Point, 4326)',
+  ],
+  mssql: [
+    'BIGINT', 'INT', 'NVARCHAR(64)', 'NVARCHAR(255)', 'NVARCHAR(MAX)', 'DECIMAL(12,2)', 'FLOAT',
+    'DATETIME2', 'DATE', 'BIT', 'UNIQUEIDENTIFIER', 'VARBINARY(MAX)',
+    'VECTOR(1536)', 'GEOMETRY', 'GEOGRAPHY',
+  ],
+  oracle: [
+    'NUMBER(19)', 'NUMBER(12,2)', 'VARCHAR2(64)', 'VARCHAR2(255)', 'CLOB', 'DATE', 'TIMESTAMP', 'BLOB',
+    'VECTOR(1536, FLOAT32)', 'SDO_GEOMETRY',
+  ],
   sqlite: ['INTEGER', 'TEXT', 'REAL', 'BLOB', 'NUMERIC', 'VARCHAR(255)'],
 };
+
+const PG_DEFAULT_VECTOR_OPS: Array<{ value: string; label: string }> = [
+  { value: 'vector_cosine_ops', label: 'vector_cosine_ops（余弦距离 <=> · 推荐）' },
+  { value: 'vector_l2_ops', label: 'vector_l2_ops（欧氏距离 <->）' },
+  { value: 'vector_ip_ops', label: 'vector_ip_ops（负内积 <#>）' },
+  { value: 'vector_l1_ops', label: 'vector_l1_ops（曼哈顿距离 <+>）' },
+  { value: 'halfvec_cosine_ops', label: 'halfvec_cosine_ops（半精度余弦）' },
+  { value: 'halfvec_l2_ops', label: 'halfvec_l2_ops（半精度欧氏）' },
+  { value: 'sparsevec_cosine_ops', label: 'sparsevec_cosine_ops（稀疏余弦）' },
+];
+
+const PG_SPATIAL_TRGM_OPS: Array<{ value: string; label: string }> = [
+  { value: 'gist_geometry_ops_2d', label: 'gist_geometry_ops_2d（2D 空间索引）' },
+  { value: 'gist_geometry_ops_nd', label: 'gist_geometry_ops_nd（ND 空间索引）' },
+  { value: 'gist_geography_ops', label: 'gist_geography_ops（地理球面空间）' },
+  { value: 'gin_trgm_ops', label: 'gin_trgm_ops（三元组模糊检索）' },
+  { value: 'jsonb_path_ops', label: 'jsonb_path_ops（JSONB 路径优化）' },
+];
+
+function isVectorIndexType(indexType?: string): boolean {
+  const t = (indexType || '').toUpperCase().trim();
+  return (
+    t === 'HNSW' ||
+    t === 'IVFFLAT' ||
+    t === 'DISKANN' ||
+    t === 'VCHORDRQ' ||
+    t === 'VCHORDG' ||
+    t === 'IVFPQ' ||
+    t === 'VECTOR'
+  );
+}
 
 function resolveDialectFamily(driver: string): DesignerDialectFamily {
   const d = driver.toLowerCase();
@@ -86,24 +140,27 @@ function resolveDialectFamily(driver: string): DesignerDialectFamily {
   return 'pg';
 }
 
-function resolveIndexCaps(driver: string): IndexDialectCaps {
+function resolveIndexCaps(driver: string, features?: SessionFeatures | null): IndexDialectCaps {
   const family = resolveDialectFamily(driver);
   switch (family) {
-    case 'mysql':
+    case 'mysql': {
+      const types: Array<{ value: string; label: string }> = [
+        { value: 'BTREE', label: 'BTREE（默认）' },
+        { value: 'HASH', label: 'HASH' },
+        { value: 'FULLTEXT', label: 'FULLTEXT 全文' },
+        { value: 'SPATIAL', label: 'SPATIAL 空间' },
+        { value: 'VECTOR', label: 'VECTOR 向量（MariaDB/TiDB/OB）' },
+      ];
       return {
         family,
         defaultType: 'BTREE',
-        types: [
-          { value: 'BTREE', label: 'BTREE（默认）' },
-          { value: 'HASH', label: 'HASH' },
-          { value: 'FULLTEXT', label: 'FULLTEXT 全文' },
-          { value: 'SPATIAL', label: 'SPATIAL 空间' },
-        ],
+        types,
         supportsWhere: false,
         supportsConcurrently: false,
         supportsComment: true,
         supportsTablespace: false,
       };
+    }
     case 'mssql':
       return {
         family,
@@ -113,6 +170,8 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
           { value: 'CLUSTERED', label: 'CLUSTERED 聚集' },
           { value: 'NONCLUSTERED COLUMNSTORE', label: 'NONCLUSTERED COLUMNSTORE' },
           { value: 'CLUSTERED COLUMNSTORE', label: 'CLUSTERED COLUMNSTORE' },
+          { value: 'SPATIAL', label: 'SPATIAL 空间' },
+          { value: 'VECTOR', label: 'VECTOR 向量（2025+）' },
         ],
         supportsWhere: true,
         supportsConcurrently: false,
@@ -127,6 +186,8 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
           { value: 'NORMAL', label: 'NORMAL（B-Tree 默认）' },
           { value: 'BITMAP', label: 'BITMAP 位图' },
           { value: 'REVERSE', label: 'REVERSE 反向键' },
+          { value: 'SPATIAL', label: 'SPATIAL 空间（SDO）' },
+          { value: 'VECTOR', label: 'VECTOR 向量（Oracle 23ai）' },
         ],
         supportsWhere: false,
         supportsConcurrently: false,
@@ -143,30 +204,47 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsComment: false,
         supportsTablespace: false,
       };
-    default:
+    default: {
+      const types: Array<{ value: string; label: string }> = [
+        { value: 'BTREE', label: 'BTREE（默认）' },
+        { value: 'HASH', label: 'HASH 等值' },
+        { value: 'GIN', label: 'GIN（JSONB/数组/全文）' },
+        { value: 'GIST', label: 'GiST（范围/GIS 空间）' },
+        { value: 'BRIN', label: 'BRIN（时序大表）' },
+        { value: 'SPGIST', label: 'SP-GiST（空间/前缀）' },
+        { value: 'HNSW', label: 'HNSW（向量图索引 · V9R1/pgvector）' },
+        { value: 'IVFFLAT', label: 'IVFFLAT（向量倒排索引）' },
+      ];
+      // 动态合并当前库活体探测到的额外扩展索引访问方法（如 diskann / vchordrq 等）
+      for (const am of features?.vector_index_methods ?? []) {
+        const up = am.toUpperCase();
+        if (!types.some((t) => t.value === up)) {
+          types.push({ value: up, label: `${up}（已检测向量扩展）` });
+        }
+      }
       return {
         family: 'pg',
         defaultType: 'BTREE',
-        types: [
-          { value: 'BTREE', label: 'BTREE（默认）' },
-          { value: 'HASH', label: 'HASH 等值' },
-          { value: 'GIN', label: 'GIN（JSONB/数组/全文）' },
-          { value: 'GIST', label: 'GiST（范围/空间）' },
-          { value: 'BRIN', label: 'BRIN（时序大表）' },
-          { value: 'SPGIST', label: 'SP-GiST' },
-        ],
+        types,
         supportsWhere: true,
         supportsConcurrently: true,
         supportsComment: true,
         supportsTablespace: true,
       };
+    }
   }
 }
 
 /** 判断指定索引类型是否与 UNIQUE 互斥 */
 function isUniqueDisabledForType(indexType?: string): boolean {
   const t = (indexType || '').toUpperCase().trim();
-  return t === 'FULLTEXT' || t === 'SPATIAL' || t === 'BITMAP' || t.includes('COLUMNSTORE');
+  return (
+    t === 'FULLTEXT' ||
+    t === 'SPATIAL' ||
+    t === 'BITMAP' ||
+    t.includes('COLUMNSTORE') ||
+    isVectorIndexType(t)
+  );
 }
 
 /** 切换单个索引列条目的排序方向（表达式列保持原样不切换） */
@@ -181,16 +259,47 @@ function toggleIndexColDirection(entry: string): string {
   return trimmed;
 }
 
-function resolveTypeSuggestions(driver: string): string[] {
-  const d = driver.toLowerCase();
-  if (d.includes('mysql') || d === 'mariadb' || d === 'tidb' || d === 'doris') return COMMON_TYPES_BY_FAMILY.mysql!;
-  if (d === 'sqlserver') return COMMON_TYPES_BY_FAMILY.mssql!;
-  if (d === 'sqlite') return COMMON_TYPES_BY_FAMILY.sqlite!;
-  return COMMON_TYPES_BY_FAMILY.pg!;
+function resolveTypeSuggestions(driver: string, features?: SessionFeatures | null): string[] {
+  const fam = resolveDialectFamily(driver);
+  const base = [...(COMMON_TYPES_BY_FAMILY[fam] ?? COMMON_TYPES_BY_FAMILY.pg!)];
+  for (const vt of features?.vector_types ?? []) {
+    const label = vt.includes('(') ? vt.toUpperCase() : `${vt.toUpperCase()}(1536)`;
+    if (!base.some((x) => x.toUpperCase() === label)) base.push(label);
+  }
+  return base;
 }
 
-function createInitialNewTable(schema: string, driver: string): TableSchema {
+function createInitialNewTable(
+  schema: string,
+  driver: string,
+  preset?: WorkbenchTab['designerPartitionPreset'],
+): TableSchema {
   const idType = driver === 'sqlite' ? 'INTEGER' : 'BIGINT';
+  if (preset?.mode === 'child' && preset.parentTable) {
+    const strat = (preset.strategy || 'RANGE').toUpperCase();
+    const boundKind = strat === 'LIST' ? 'list' : strat === 'HASH' ? 'hash' : 'range';
+    return {
+      schema,
+      name: `${preset.parentTable}_p1`,
+      kind: 'table',
+      comment: '',
+      columns: [],
+      primary_key: [],
+      indexes: [],
+      foreign_keys: [],
+      checks: [],
+      triggers: [],
+      partition: {
+        mode: 'child',
+        strategy: strat,
+        parent_schema: preset.parentSchema || schema || undefined,
+        parent_table: preset.parentTable,
+        bound_kind: boundKind,
+        hash_modulus: 4,
+        hash_remainder: 0,
+      },
+    };
+  }
   return {
     schema,
     name: 'new_table',
@@ -237,21 +346,27 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
 
   const [mode, setMode] = useState<'create' | 'alter'>(tab.designerMode ?? (tab.tableName ? 'alter' : 'create'));
   const [originalTable, setOriginalTable] = useState(tab.tableName ?? '');
-  const [subTab, setSubTab] = useState<DesignerSubTab>('columns');
+  const [subTab, setSubTab] = useState<DesignerSubTab>(tab.designerInitialTab ?? 'columns');
   const [loading, setLoading] = useState(mode === 'alter');
   const [saving, setSaving] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [importingTemplate, setImportingTemplate] = useState(false);
 
-  const [draft, setDraft] = useState<TableSchema>(() => createInitialNewTable(tab.schema, tab.driver));
+  const [draft, setDraft] = useState<TableSchema>(() =>
+    createInitialNewTable(tab.schema, tab.driver, tab.designerPartitionPreset),
+  );
   const [plan, setPlan] = useState<DDLPlan | null>(null);
   const [availableTableSummaries, setAvailableTableSummaries] = useState<TableSummary[]>([]);
   const [tablespaces, setTablespaces] = useState<TablespaceInfo[]>([]);
+  const [sessionFeatures, setSessionFeatures] = useState<SessionFeatures | null>(null);
   const [indexExprInputs, setIndexExprInputs] = useState<Record<number, string>>({});
+  const [expandedAdvIndexes, setExpandedAdvIndexes] = useState<Record<number, boolean>>({});
+  const [genColEditingIdx, setGenColEditingIdx] = useState<Record<number, boolean>>({});
   const [refColsCache, setRefColsCache] = useState<Record<string, string[]>>({});
   const loadingRefTablesRef = useRef<Set<string>>(new Set());
 
-  const typeList = useMemo(() => resolveTypeSuggestions(tab.driver), [tab.driver]);
-  const indexCaps = useMemo(() => resolveIndexCaps(tab.driver), [tab.driver]);
+  const typeList = useMemo(() => resolveTypeSuggestions(tab.driver, sessionFeatures), [tab.driver, sessionFeatures]);
+  const indexCaps = useMemo(() => resolveIndexCaps(tab.driver, sessionFeatures), [tab.driver, sessionFeatures]);
   const isMySQLLike = indexCaps.family === 'mysql';
   const supportsPartitionTab = indexCaps.family === 'pg' || indexCaps.family === 'mysql' || indexCaps.family === 'oracle';
   const supportsOptionsTab = indexCaps.family !== 'sqlite';
@@ -303,7 +418,7 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       const sid = await ensureTabSession(tab.id);
       if (!sid) return;
 
-      const [tblsRes, tsRes] = await Promise.all([
+      const [tblsRes, tsRes, featRes] = await Promise.all([
         apiClient.GET('/api/v1/sessions/{session_id}/tables', {
           params: { path: { session_id: sid }, query: { schema: tab.schema || undefined } },
         }),
@@ -312,10 +427,16 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
               params: { path: { session_id: sid } },
             })
           : Promise.resolve({ data: undefined }),
+        apiClient.GET('/api/v1/sessions/{session_id}/features', {
+          params: { path: { session_id: sid } },
+        }),
       ]);
       setAvailableTableSummaries((tblsRes.data?.tables ?? []).filter((t) => t.kind === 'table'));
       if (tsRes.data?.tablespaces) {
         setTablespaces(tsRes.data.tablespaces);
+      }
+      if (featRes.data) {
+        setSessionFeatures(featRes.data);
       }
 
       if (targetMode === 'alter' && targetTable) {
@@ -364,11 +485,94 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       charset: draft.charset?.trim() || undefined,
       collation: draft.collation?.trim() || undefined,
       storage_params: cleanParams.length > 0 ? cleanParams : undefined,
+      indexes: draft.indexes.map((idx) => {
+        const cleanWith = (idx.with_params ?? [])
+          .map((p) => ({ key: p.key.trim(), value: p.value.trim() }))
+          .filter((p) => p.key !== '' && p.value !== '');
+        return {
+          ...idx,
+          op_class: idx.op_class?.trim() || undefined,
+          tablespace: idx.tablespace?.trim() || undefined,
+          with_params: cleanWith.length > 0 ? cleanWith : undefined,
+        };
+      }),
       columns: draft.columns
         .filter((c) => c.name.trim() !== '')
-        .map((c, idx) => ({ ...c, name: c.name.trim(), ordinal: idx + 1 })),
+        .map((c, idx) => ({
+          ...c,
+          name: c.name.trim(),
+          ordinal: idx + 1,
+          generated_expr: c.generated_expr?.trim() || undefined,
+        })),
       primary_key: pks,
     };
+  };
+
+  /** 新建表时从同模式已有表一键导入字段、主键、索引（自动重命名防冲突）、约束与表选项作为模板 */
+  const handleImportTemplateTable = async (srcTableName: string) => {
+    const target = srcTableName.trim();
+    if (!target || mode !== 'create') return;
+    setImportingTemplate(true);
+    try {
+      const sid = await ensureTabSession(tab.id);
+      if (!sid) return;
+      const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+        params: {
+          path: { session_id: sid, table: target },
+          query: { schema: tab.schema || undefined },
+        },
+      });
+      if (error || !data) {
+        toast.error(`导入模板表「${target}」失败`, extractApiError(error));
+        return;
+      }
+      const nextName =
+        draft.name.trim() && draft.name.trim() !== 'new_table' ? draft.name.trim() : `${target}_copy`;
+      setDraft({
+        ...data,
+        name: nextName,
+        columns: data.columns.map((c, idx) => ({ ...c, original_name: undefined, ordinal: idx + 1 })),
+        indexes: (data.indexes ?? [])
+          .filter((i) => !i.primary)
+          .map((i, idx) => ({ ...i, name: `idx_${nextName}_${idx + 1}` })),
+        foreign_keys: (data.foreign_keys ?? []).map((fk, idx) => ({
+          ...fk,
+          name: `fk_${nextName}_${idx + 1}`,
+        })),
+        checks: (data.checks ?? []).map((chk, idx) => ({
+          ...chk,
+          name: `chk_${nextName}_${idx + 1}`,
+        })),
+        triggers: [],
+        partition: data.partition
+          ? { ...data.partition, partitions: [] }
+          : undefined,
+      });
+      setPlan(null);
+      toast.success(`已从「${target}」导入表结构模板`, `共载入 ${data.columns.length} 列`);
+    } finally {
+      setImportingTemplate(false);
+    }
+  };
+
+  /** 将当前预览 DDL 发送到新的 SQL 编辑器页签以便微调与手动执行 */
+  const handleOpenDDLInEditor = () => {
+    if (!plan || plan.statements.length === 0) return;
+    const sqlText = `${plan.statements.join(';\n\n')};\n`;
+    const savedConns = useWorkbenchStore.getState().tabs;
+    void savedConns;
+    openNewQueryTab(
+      {
+        conn_id: tab.connId,
+        name: tab.connName,
+        driver: tab.driver,
+        database: tab.database,
+      } as Parameters<typeof openNewQueryTab>[0],
+      tab.database,
+      tab.schema,
+      sqlText,
+    );
+    toast.success('已在新的 SQL 查询页签中打开 DDL');
   };
 
   const fetchPreview = async (switchToDDL = true): Promise<DDLPlan | null> => {
@@ -630,6 +834,41 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
               {[draft.engine, draft.charset].filter(Boolean).join(' · ')}
             </button>
           )}
+          {mode === 'create' && availableTables.length > 0 && (
+            <select
+              value=""
+              disabled={importingTemplate}
+              onChange={(e) => {
+                if (e.target.value) void handleImportTemplateTable(e.target.value);
+              }}
+              className="max-w-[165px] px-2 py-1 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] text-[var(--text-secondary)] text-[11px] cursor-pointer hover:border-[var(--accent-primary)]"
+              title="从同模式已有表一键复制字段、主键、索引、约束与表空间作为建表模板"
+            >
+              <option value="">{importingTemplate ? '导入模板中...' : '从已有表导入模板...'}</option>
+              {availableTables.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          )}
+          {sessionFeatures?.vector_supported && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-400 border border-cyan-500/30 text-[10px] font-mono-code"
+              title={`已检测到向量能力：${[...sessionFeatures.vector_types, ...sessionFeatures.vector_index_methods].join(', ')}`}
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              Vector
+            </span>
+          )}
+          {sessionFeatures?.gis_supported && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-400 border border-emerald-500/30 text-[10px] font-mono-code"
+              title={`已检测到 GIS 空间类型：${sessionFeatures.gis_types.join(', ')}`}
+            >
+              GIS
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -874,20 +1113,92 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                       <td className="py-1 px-2 text-center">
                         <input
                           type="checkbox"
-                          checked={col.auto_increment}
+                          checked={!col.generated_expr && col.auto_increment}
+                          disabled={Boolean(col.generated_expr)}
                           onChange={(e) => updateCol(idx, { auto_increment: e.target.checked })}
+                          title={col.generated_expr ? '生成列不支持自增' : '设为自增列'}
                         />
                       </td>
                       <td className="py-1 px-2">
-                        <input
-                          type="text"
-                          value={col.default_expr ?? ''}
-                          onChange={(e) =>
-                            updateCol(idx, { default_expr: e.target.value === '' ? undefined : e.target.value })
-                          }
-                          placeholder="如 0 / '' / CURRENT_TIMESTAMP"
-                          className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
-                        />
+                        {col.generated_expr || genColEditingIdx[idx] ? (
+                          <div className="flex items-center gap-1">
+                            <span
+                              className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono-code text-[10px] shrink-0"
+                              title="生成列 / 计算列（GENERATED ALWAYS AS (...)）"
+                            >
+                              AS
+                            </span>
+                            <input
+                              type="text"
+                              value={col.generated_expr ?? ''}
+                              onChange={(e) =>
+                                updateCol(idx, {
+                                  generated_expr: e.target.value,
+                                  default_expr: undefined,
+                                  auto_increment: false,
+                                  generated_stored:
+                                    indexCaps.family === 'pg' ? true : (col.generated_stored ?? true),
+                                })
+                              }
+                              placeholder="如 price * qty"
+                              className="flex-1 min-w-[90px] px-1.5 py-1 rounded border border-violet-500/40 bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-violet-400"
+                            />
+                            {indexCaps.family !== 'pg' && indexCaps.family !== 'oracle' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCol(idx, { generated_stored: !(col.generated_stored ?? false) })
+                                }
+                                className="px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono-code text-[9.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                                title="切换存储方式（STORED / PERSISTED 落盘 vs VIRTUAL 实时计算）"
+                              >
+                                {col.generated_stored
+                                  ? indexCaps.family === 'mssql'
+                                    ? 'PERSISTED'
+                                    : 'STORED'
+                                  : 'VIRTUAL'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateCol(idx, { generated_expr: undefined, generated_stored: false });
+                                setGenColEditingIdx((prev) => ({ ...prev, [idx]: false }));
+                              }}
+                              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                              title="取消生成列，切换回普通默认值"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={col.default_expr ?? ''}
+                              onChange={(e) =>
+                                updateCol(idx, { default_expr: e.target.value === '' ? undefined : e.target.value })
+                              }
+                              placeholder="如 0 / '' / CURRENT_TIMESTAMP"
+                              className="flex-1 min-w-[90px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenColEditingIdx((prev) => ({ ...prev, [idx]: true }));
+                                updateCol(idx, {
+                                  default_expr: undefined,
+                                  auto_increment: false,
+                                  generated_stored: indexCaps.family === 'pg' ? true : col.generated_stored,
+                                });
+                              }}
+                              className="px-1 py-0.5 rounded border border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] font-mono-code text-[10px] text-[var(--text-muted)] hover:text-violet-400 cursor-pointer shrink-0"
+                              title="切换为生成列 / 计算列（GENERATED ALWAYS AS (...)）"
+                            >
+                              fx
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="py-1 px-2">
                         <input
@@ -983,14 +1294,39 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                           value={curType || indexCaps.defaultType}
                           onChange={(e) => {
                             const nextType = e.target.value;
-                            updateIndexAt(origPos, (it) => ({
-                              ...it,
-                              index_type: nextType,
-                              unique: isUniqueDisabledForType(nextType) ? false : it.unique,
-                            }));
+                            const nextUp = nextType.toUpperCase();
+                            updateIndexAt(origPos, (it) => {
+                              let nextOp = it.op_class;
+                              let nextWith = it.with_params;
+                              if (nextUp === 'HNSW') {
+                                if (!nextOp && indexCaps.family === 'pg') nextOp = 'vector_cosine_ops';
+                                if (!nextWith || nextWith.length === 0) {
+                                  nextWith = [
+                                    { key: 'm', value: '16' },
+                                    { key: 'ef_construction', value: '64' },
+                                  ];
+                                }
+                              } else if (nextUp === 'IVFFLAT') {
+                                if (!nextOp && indexCaps.family === 'pg') nextOp = 'vector_cosine_ops';
+                                if (!nextWith || nextWith.length === 0) {
+                                  nextWith = [{ key: 'lists', value: '100' }];
+                                }
+                              } else if (nextUp === 'VECTOR') {
+                                if (!nextOp) {
+                                  nextOp = indexCaps.family === 'oracle' ? 'COSINE' : 'cosine';
+                                }
+                              }
+                              return {
+                                ...it,
+                                index_type: nextType,
+                                op_class: nextOp,
+                                with_params: nextWith,
+                                unique: isUniqueDisabledForType(nextType) ? false : it.unique,
+                              };
+                            });
                           }}
-                          className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
-                          title="索引算法 / 类型"
+                          className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                          title="索引算法 / 类型（含 HNSW / IVFFlat / 空间 / 全文等）"
                         >
                           {typeOptions.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -1179,7 +1515,165 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                           className="w-52 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
                         />
                       )}
+
+                      {indexCaps.family !== 'sqlite' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedAdvIndexes((prev) => ({ ...prev, [origPos]: !prev[origPos] }))
+                          }
+                          className="px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] cursor-pointer"
+                          title="配置操作符类（如 vector_cosine_ops / gist_geometry_ops_2d）与 WITH 算法参数"
+                        >
+                          {expandedAdvIndexes[origPos] ||
+                          isVectorIndexType(curType) ||
+                          Boolean(idxObj.op_class) ||
+                          (idxObj.with_params?.length ?? 0) > 0
+                            ? '操作符类 / WITH 参数'
+                            : '+ 操作符类 / 参数'}
+                        </button>
+                      )}
                     </div>
+
+                    {/* 第四行：向量/空间/高级索引专属 OpClass（操作符类或距离度量）+ WITH (...) 参数 */}
+                    {(isVectorIndexType(curType) ||
+                      curType === 'GIST' ||
+                      curType === 'SPGIST' ||
+                      Boolean(idxObj.op_class) ||
+                      (idxObj.with_params?.length ?? 0) > 0 ||
+                      expandedAdvIndexes[origPos]) && (
+                      <div className="p-2.5 rounded-md border border-cyan-500/25 bg-[var(--bg-canvas)] space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-medium text-cyan-400 shrink-0">
+                            {indexCaps.family === 'pg' ? '操作符类 (OpClass)：' : '距离度量 (DISTANCE)：'}
+                          </span>
+                          <select
+                            value={idxObj.op_class ?? ''}
+                            onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, op_class: e.target.value }))}
+                            className="min-w-[220px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)] font-mono-code text-[11px]"
+                          >
+                            <option value="">（默认 / 不指定）</option>
+                            {indexCaps.family === 'pg' ? (
+                              <>
+                                <optgroup label="向量距离操作符类（Kingbase V9R1 / pgvector）">
+                                  {[
+                                    ...PG_DEFAULT_VECTOR_OPS,
+                                    ...(sessionFeatures?.vector_op_classes ?? [])
+                                      .filter((oc) => !PG_DEFAULT_VECTOR_OPS.some((d) => d.value === oc))
+                                      .map((oc) => ({ value: oc, label: `${oc}（已探测扩展）` })),
+                                  ].map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                                <optgroup label="空间 / 全文 / JSONB 操作符类">
+                                  {PG_SPATIAL_TRGM_OPS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              </>
+                            ) : (
+                              <>
+                                <option value={indexCaps.family === 'oracle' ? 'COSINE' : 'cosine'}>
+                                  cosine（余弦距离 · 推荐）
+                                </option>
+                                <option value={indexCaps.family === 'oracle' ? 'EUCLIDEAN' : 'euclidean'}>
+                                  euclidean / l2（欧氏距离）
+                                </option>
+                                <option value={indexCaps.family === 'oracle' ? 'DOT' : 'inner_product'}>
+                                  dot / inner_product（内积）
+                                </option>
+                              </>
+                            )}
+                          </select>
+                          <input
+                            type="text"
+                            value={idxObj.op_class ?? ''}
+                            onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, op_class: e.target.value }))}
+                            placeholder="或手输自定义操作符类 / 距离函数"
+                            className="flex-1 min-w-[160px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--text-secondary)] shrink-0">WITH 算法参数：</span>
+                          {(idxObj.with_params ?? []).map((wp: StorageParam, wpIdx: number) => (
+                            <span
+                              key={wpIdx}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                            >
+                              <input
+                                type="text"
+                                value={wp.key}
+                                onChange={(e) =>
+                                  updateIndexAt(origPos, (it) => ({
+                                    ...it,
+                                    with_params: (it.with_params ?? []).map((p, pi) =>
+                                      pi === wpIdx ? { ...p, key: e.target.value } : p,
+                                    ),
+                                  }))
+                                }
+                                placeholder="m"
+                                className="w-24 px-1 py-0.5 bg-transparent font-mono-code text-[11px] focus:outline-none"
+                              />
+                              <span className="text-[var(--text-muted)]">=</span>
+                              <input
+                                type="text"
+                                value={wp.value}
+                                onChange={(e) =>
+                                  updateIndexAt(origPos, (it) => ({
+                                    ...it,
+                                    with_params: (it.with_params ?? []).map((p, pi) =>
+                                      pi === wpIdx ? { ...p, value: e.target.value } : p,
+                                    ),
+                                  }))
+                                }
+                                placeholder="16"
+                                className="w-16 px-1 py-0.5 bg-transparent font-mono-code text-[11px] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateIndexAt(origPos, (it) => ({
+                                    ...it,
+                                    with_params: (it.with_params ?? []).filter((_, pi) => pi !== wpIdx),
+                                  }))
+                                }
+                                className="text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateIndexAt(origPos, (it) => ({
+                                ...it,
+                                with_params: [...(it.with_params ?? []), { key: '', value: '' }],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-dashed border-[var(--border-strong)] hover:border-[var(--accent-primary)] text-[10.5px] text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            参数
+                          </button>
+                          {curType === 'HNSW' && (
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              提示：常用 m=16（连边数）, ef_construction=64（建图宽度）
+                            </span>
+                          )}
+                          {curType === 'IVFFLAT' && (
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              提示：常用 lists=100（聚类数，建议约为 √行数）
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1467,6 +1961,38 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                 ))}
               </div>
             )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {plan && plan.statements.length > 0
+                  ? `共生成 ${plan.statements.length} 条正向 DDL 语句（点击「保存并应用」直接执行，或发往 SQL 编辑器微调）`
+                  : '点击右上角「预览 DDL」生成当前草稿对应的正向 SQL'}
+              </span>
+              {plan && plan.statements.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const sqlText = `${plan.statements.join(';\n\n')};`;
+                      const ok = await safeCopyText(sqlText);
+                      if (ok) toast.success('已复制完整 DDL 到剪贴板');
+                      else openTextOutputTab(`${draft.name || 'table'}.ddl.sql`, sqlText, 'sql');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    复制 DDL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenDDLInEditor}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 hover:bg-[var(--accent-primary)]/20 text-[var(--accent-primary)] font-medium cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    在 SQL 编辑器打开
+                  </button>
+                </div>
+              )}
+            </div>
             <pre className="p-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono-code text-xs leading-relaxed whitespace-pre-wrap select-text">
               {plan && plan.statements.length > 0
                 ? plan.statements.join(';\n\n') + ';'

@@ -135,6 +135,7 @@ interface TableNodeActionHandlers {
   onToggleCollapse: (nodeId: string) => void;
   onOpenTableData?: (entity: ERNode) => void;
   onOpenTableDesigner?: (entity: ERNode) => void;
+  onCopyTableDDL?: (entity: ERNode) => void;
   onNodeResizeEnd: () => void;
 }
 
@@ -482,6 +483,17 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
               title="可视化设计表结构"
             >
               <Wrench className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current.onCopyTableDDL?.(entity);
+              }}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-emerald-400 cursor-pointer"
+              title="复制建表 DDL（CREATE TABLE）"
+            >
+              <Copy className="w-3 h-3" />
             </button>
           </div>
         )}
@@ -867,6 +879,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const theme = useWorkbenchStore((s) => s.theme);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const bumpERRefresh = useWorkbenchStore((s) => s.bumpERRefresh);
+  const bumpCatalogRefresh = useWorkbenchStore((s) => s.bumpCatalogRefresh);
   const erRefreshNonce = useWorkbenchStore((s) => s.erRefreshNonce);
 
   const [loading, setLoading] = useState(true);
@@ -1296,6 +1309,29 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   // 新增关系连线弹窗
+  const [applyFkModal, setApplyFkModal] = useState<{
+    open: boolean;
+    edgeId: string;
+    fkName: string;
+    srcTableExpr: string;
+    tgtTableExpr: string;
+    srcColsExpr: string;
+    tgtColsExpr: string;
+    onDelete: string;
+    onUpdate: string;
+  }>({
+    open: false,
+    edgeId: '',
+    fkName: '',
+    srcTableExpr: '',
+    tgtTableExpr: '',
+    srcColsExpr: '',
+    tgtColsExpr: '',
+    onDelete: 'NO ACTION',
+    onUpdate: 'NO ACTION',
+  });
+  const [applyingFk, setApplyingFk] = useState(false);
+
   const [addEdgeModal, setAddEdgeModal] = useState<{
     open: boolean;
     sourceId: string;
@@ -1359,6 +1395,31 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         return;
       }
       openTableDesignerTab(currentConn, tab.database, entity.schema || tab.schema, entity.table, 'alter');
+    },
+    onCopyTableDDL: (entity: ERNode) => {
+      void (async () => {
+        const sid = await ensureTabSession(tab.id);
+        if (!sid) return;
+        const { data, error } = await apiClient.POST('/api/v1/schema/table/quick-sql', {
+          body: {
+            session_id: sid,
+            schema: entity.schema || tab.schema || undefined,
+            table: entity.table,
+            template_kind: 'create',
+          },
+        });
+        if (error || !data?.sql) {
+          toast.error(`生成「${entity.table}」建表 DDL 失败`, extractApiError(error));
+          return;
+        }
+        const ok = await safeCopyText(data.sql);
+        if (ok) {
+          toast.success(`已复制「${entity.table}」建表 DDL 到剪贴板`);
+        } else {
+          openTextOutputTab(`DDL · ${entity.table}.sql`, data.sql, 'sql');
+          toast.warning('浏览器限制自动复制，已在新页签打开建表 DDL');
+        }
+      })();
     },
     onNodeResizeEnd: () => {
       setDirty(true);
@@ -2239,6 +2300,89 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
+  /** 打开「从自定义连线一键创建真实物理外键」预览确认窗 */
+  const openApplyForeignKeyModal = (edge: ERFlowEdge) => {
+    if (edge.data?.origin !== 'custom') return;
+    const srcNode = nodes.find((n) => n.id === edge.source);
+    const tgtNode = nodes.find((n) => n.id === edge.target);
+    const srcEntity = isTableNode(srcNode) ? srcNode.data.entity : null;
+    const tgtEntity = isTableNode(tgtNode) ? tgtNode.data.entity : null;
+    if (!srcEntity || !tgtEntity) return;
+    const pairs = getEdgeColumnPairs(edge.data).filter((p) => p.sourceColumn && p.targetColumn);
+    if (pairs.length === 0) {
+      toast.warning('请先在下方字段映射中选择源列与目标列，再创建真实外键');
+      return;
+    }
+    const spec = dialectsQuery.data?.find((d) => d.id === tab.driver) ?? null;
+    const qInfo = resolveQuoteDialectInfo(tab.driver, null, spec);
+    const q = (ident: string) => quoteIdentifierAuto(ident, qInfo);
+    const fmtTable = (ent: ERNode) =>
+      qInfo.supportsSchema && ent.schema ? `${q(ent.schema)}.${q(ent.table)}` : q(ent.table);
+
+    const fkName =
+      edge.data?.fkName ||
+      `fk_${srcEntity.table}_${pairs.map((p) => p.sourceColumn).join('_')}`.slice(0, 60);
+    setApplyFkModal({
+      open: true,
+      edgeId: edge.id,
+      fkName,
+      srcTableExpr: fmtTable(srcEntity),
+      tgtTableExpr: fmtTable(tgtEntity),
+      srcColsExpr: pairs.map((p) => q(p.sourceColumn)).join(', '),
+      tgtColsExpr: pairs.map((p) => q(p.targetColumn)).join(', '),
+      onDelete: 'NO ACTION',
+      onUpdate: 'NO ACTION',
+    });
+  };
+
+  const buildApplyForeignKeySQL = () => {
+    const spec = dialectsQuery.data?.find((d) => d.id === tab.driver) ?? null;
+    const qInfo = resolveQuoteDialectInfo(tab.driver, null, spec);
+    const q = (ident: string) => quoteIdentifierAuto(ident, qInfo);
+    const fkIdent = q(applyFkModal.fkName.trim() || 'fk_relation');
+    let sql = `ALTER TABLE ${applyFkModal.srcTableExpr}\n  ADD CONSTRAINT ${fkIdent}\n  FOREIGN KEY (${applyFkModal.srcColsExpr})\n  REFERENCES ${applyFkModal.tgtTableExpr} (${applyFkModal.tgtColsExpr})`;
+    if (applyFkModal.onDelete && applyFkModal.onDelete !== 'NO ACTION') {
+      sql += `\n  ON DELETE ${applyFkModal.onDelete}`;
+    }
+    if (applyFkModal.onUpdate && applyFkModal.onUpdate !== 'NO ACTION') {
+      sql += `\n  ON UPDATE ${applyFkModal.onUpdate}`;
+    }
+    return sql;
+  };
+
+  /** 执行物理外键创建并自动将自定义虚线升级为真实蓝色实线外键 */
+  const handleConfirmApplyForeignKey = async () => {
+    if (!applyFkModal.fkName.trim()) {
+      toast.warning('请填写外键约束名');
+      return;
+    }
+    setApplyingFk(true);
+    try {
+      const sid = await ensureTabSession(tab.id);
+      if (!sid) return;
+      const ddl = buildApplyForeignKeySQL();
+      const { error } = await apiClient.POST('/api/v1/schema/ddl/apply', {
+        body: {
+          session_id: sid,
+          statements: [ddl],
+        },
+      });
+      if (error) {
+        toast.error('创建物理外键失败', extractApiError(error));
+        return;
+      }
+      // 移除已落地的自定义虚线，再同步数据库最新结构以呈现真实外键蓝线
+      setEdges((prev) => prev.filter((e) => e.id !== applyFkModal.edgeId));
+      setSelectedEdgeId(null);
+      setApplyFkModal((prev) => ({ ...prev, open: false }));
+      bumpCatalogRefresh();
+      toast.success(`物理外键「${applyFkModal.fkName.trim()}」创建成功`, '正在刷新 ER 关系图');
+      await handleSyncFromDB();
+    } finally {
+      setApplyingFk(false);
+    }
+  };
+
   const deleteSelectedCustomEdge = () => {
     if (!selectedEdgeId) return;
     const target = edges.find((e) => e.id === selectedEdgeId);
@@ -2795,6 +2939,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             />
             仅关联表
           </label>
+
+          {currentConn && (
+            <button
+              type="button"
+              onClick={() => openTableDesignerTab(currentConn, tab.database, tab.schema, '', 'create')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="在当前库/模式下打开可视化新建表（保存后点击「同步结构」即可出现在 ER 图中）"
+            >
+              <Plus className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              新建表
+            </button>
+          )}
 
           {supportsSchema && tab.connId && (
             <button
@@ -3645,6 +3801,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                     复制外键 DDL
                   </button>
 
+                  {selectedEdge.data?.origin === 'custom' && tab.connId && (
+                    <button
+                      type="button"
+                      onClick={() => openApplyForeignKeyModal(selectedEdge)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium cursor-pointer"
+                      title="预览并直接在数据库中创建该物理外键，成功后自动升级为实线外键"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      创建真实外键
+                    </button>
+                  )}
+
                   {samePairCustomEdgeCount > 1 && (
                     <button
                       type="button"
@@ -4226,6 +4394,83 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             </div>
           );
         })()}
+      </Modal>
+
+      {/* 从自定义连线一键创建真实物理外键确认弹窗 */}
+      <Modal
+        open={applyFkModal.open}
+        onOpenChange={(open) => setApplyFkModal((prev) => ({ ...prev, open }))}
+        title="从连线创建真实物理外键"
+        description="确认以下 DDL 后将直接在数据库执行，成功后此自定义虚线会自动升级为物理外键实线。"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label className="sm:col-span-3 space-y-1">
+              <span className="block text-[var(--text-secondary)]">外键约束名</span>
+              <input
+                type="text"
+                value={applyFkModal.fkName}
+                onChange={(e) => setApplyFkModal((prev) => ({ ...prev, fkName: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[var(--text-secondary)]">ON DELETE</span>
+              <select
+                value={applyFkModal.onDelete}
+                onChange={(e) => setApplyFkModal((prev) => ({ ...prev, onDelete: e.target.value }))}
+                className="w-full px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)]"
+              >
+                {['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL'].map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[var(--text-secondary)]">ON UPDATE</span>
+              <select
+                value={applyFkModal.onUpdate}
+                onChange={(e) => setApplyFkModal((prev) => ({ ...prev, onUpdate: e.target.value }))}
+                className="w-full px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)]"
+              >
+                {['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL'].map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-[var(--text-secondary)]">待执行 DDL 预览</span>
+            <pre className="p-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[11px] whitespace-pre-wrap select-text">
+              {buildApplyForeignKeySQL()};
+            </pre>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={applyingFk}
+              onClick={() => setApplyFkModal((prev) => ({ ...prev, open: false }))}
+              className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={applyingFk}
+              onClick={() => void handleConfirmApplyForeignKey()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--accent-success)] hover:opacity-90 text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {applyingFk ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+              确认创建外键
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

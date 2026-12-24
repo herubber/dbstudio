@@ -361,3 +361,58 @@ func TestPGPartitionAndStorageParsers(t *testing.T) {
 		t.Fatalf("DEFAULT 解析不符: kind=%q", kind)
 	}
 }
+
+func TestSQLiteGeneratedColumnIntrospection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	reg := driver.NewDefaultRegistry()
+	mgr := session.NewManager(reg, nil, 0)
+	svc := NewService(mgr)
+
+	opened, err := mgr.Open(ctx, session.OpenOptions{
+		Profile: &core.ConnectionProfile{Name: "mem-gen", Driver: core.DialectSQLite, FilePath: ":memory:"},
+		Mode:    session.ModePersistent,
+	})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer mgr.Close(ctx, opened.SessionID)
+
+	err = mgr.WithConn(ctx, opened.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		_, e := conn.ExecPlain(ctx, `CREATE TABLE orders (
+			id INTEGER PRIMARY KEY,
+			price REAL NOT NULL,
+			qty INTEGER NOT NULL,
+			total REAL GENERATED ALWAYS AS (price * qty) STORED,
+			tag TEXT GENERATED ALWAYS AS ('#' || CAST(id AS TEXT)) VIRTUAL
+		)`)
+		return e
+	})
+	if err != nil {
+		t.Fatalf("创建 SQLite 生成列表失败: %v", err)
+	}
+
+	ts, err := svc.IntrospectTable(ctx, opened.SessionID, "", "orders")
+	if err != nil {
+		t.Fatalf("IntrospectTable 失败: %v", err)
+	}
+	var foundTotal, foundTag bool
+	for _, c := range ts.Columns {
+		if c.Name == "total" {
+			foundTotal = true
+			if c.GeneratedExpr != "price * qty" || !c.GeneratedStored {
+				t.Fatalf("STORED 生成列自省不符: %+v", c)
+			}
+		}
+		if c.Name == "tag" {
+			foundTag = true
+			if c.GeneratedExpr != "'#' || CAST(id AS TEXT)" || c.GeneratedStored {
+				t.Fatalf("VIRTUAL 生成列自省不符: %+v", c)
+			}
+		}
+	}
+	if !foundTotal || !foundTag {
+		t.Fatalf("未完整自省出生成列: %+v", ts.Columns)
+	}
+}
