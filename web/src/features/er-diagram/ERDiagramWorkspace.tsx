@@ -193,6 +193,30 @@ const CARDINALITIES: EdgeCardinality[] = ['1:1', '1:N', 'N:1', 'N:M'];
 const DEFAULT_CARD_WIDTH_COMMENTS = 308;
 const DEFAULT_CARD_WIDTH_COMPACT = 256;
 
+/** 智能简写 PG/Kingbase/ANSI 等冗长类型名（悬停仍保留原始完整数据库类型名） */
+function formatCompactDataType(rawType: string): string {
+  const s = (rawType || '').trim();
+  if (!s) return '';
+  return s
+    .replace(/^character\s+varying\b/i, 'varchar')
+    .replace(/^character\b/i, 'char')
+    .replace(/^timestamp(\s*\(\d+\))?\s+without\s+time\s+zone\b/i, (_m, prec) => `timestamp${prec ?? ''}`)
+    .replace(/^timestamp(\s*\(\d+\))?\s+with\s+time\s+zone\b/i, (_m, prec) => `timestamptz${prec ?? ''}`)
+    .replace(/^time(\s*\(\d+\))?\s+without\s+time\s+zone\b/i, (_m, prec) => `time${prec ?? ''}`)
+    .replace(/^time(\s*\(\d+\))?\s+with\s+time\s+zone\b/i, (_m, prec) => `timetz${prec ?? ''}`)
+    .replace(/^double\s+precision\b/i, 'double');
+}
+
+const ER_PLACEMENT_MODE_KEY = 'dbstudio.er.placement_mode.v1';
+type PalettePlacementMode = 'drag' | 'draw';
+
+const PRESET_LABELS: Record<PalettePresetKind, string> = {
+  group: '业务分组框',
+  text: '文字说明',
+  note: '批注便签',
+  shape: '标注图形',
+};
+
 function colHandleId(side: 'l' | 'r', colName: string): string {
   return `col-${side}:${colName}`;
 }
@@ -500,7 +524,7 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
                   position={Position.Right}
                   className="!w-2 !h-2 !bg-purple-400 !border-[var(--bg-surface)] opacity-35 group-hover/card:opacity-80 group-hover/col:!opacity-100 group-hover/col:!scale-125 transition-all"
                 />
-                <div className="flex items-center gap-1.5 text-[11px] font-mono-code">
+                <div className="flex items-center gap-2 text-[11px] font-mono-code min-w-0">
                   <span className="w-3.5 shrink-0 inline-flex justify-center">
                     {col.is_primary_key ? (
                       <KeyRound className="w-3 h-3 text-[var(--accent-warning)]" />
@@ -509,14 +533,17 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
                     ) : null}
                   </span>
                   <span
-                    className={`truncate flex-1 ${
+                    className={`truncate flex-1 min-w-[68px] ${
                       isActiveEdgeCol ? 'text-purple-200 font-semibold' : 'text-[var(--text-primary)]'
                     }`}
                   >
                     {col.name}
                   </span>
-                  <span className="text-[10px] text-[var(--text-muted)] shrink-0 max-w-[120px] truncate">
-                    {col.data_type}
+                  <span
+                    className="text-[10px] text-[var(--text-muted)] shrink-0 max-w-[62%] truncate text-right"
+                    title={col.data_type}
+                  >
+                    {formatCompactDataType(col.data_type)}
                   </span>
                 </div>
                 {showComments && col.comment && (
@@ -787,11 +814,13 @@ function buildDiagramSVG(
       g.visibleCols.forEach((c) => {
         const rowH = showComments && c.comment ? 34 : 21;
         const prefix = c.is_primary_key ? 'PK ' : c.is_foreign_key ? 'FK ' : '';
+        const compactType = formatCompactDataType(c.data_type);
+        const typeMaxChars = Math.max(16, Math.floor((g.w * 0.52) / 6.2));
         lines.push(
           `<text x="12" y="${cy + 14}" fill="#c9d1d9" font-size="11" font-family="monospace">${esc(clip(prefix + c.name, maxChars - 8))}</text>`,
         );
         lines.push(
-          `<text x="${g.w - 10}" y="${cy + 14}" text-anchor="end" fill="#8b949e" font-size="10" font-family="monospace">${esc(clip(c.data_type, 18))}</text>`,
+          `<text x="${g.w - 10}" y="${cy + 14}" text-anchor="end" fill="#8b949e" font-size="10" font-family="monospace">${esc(clip(compactType, typeMaxChars))}</text>`,
         );
         if (showComments && c.comment) {
           lines.push(
@@ -849,6 +878,50 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [paletteExpanded, setPaletteExpanded] = useState(true);
+  /** 元件放置方式：drag（默认，拖入画布即放）| draw（点选元件后在画布点击放置或拉框绘制大小） */
+  const [placementMode, setPlacementMode] = useState<PalettePlacementMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(ER_PLACEMENT_MODE_KEY);
+      return saved === 'draw' ? 'draw' : 'drag';
+    } catch {
+      return 'drag';
+    }
+  });
+  const [activeDrawPreset, setActiveDrawPreset] = useState<PalettePresetKind | null>(null);
+  const [isDraggingPaletteOver, setIsDraggingPaletteOver] = useState(false);
+  const [drawDraftRect, setDrawDraftRect] = useState<{
+    startClientX: number;
+    startClientY: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  } | null>(null);
+
+  const switchPlacementMode = (mode: PalettePlacementMode) => {
+    setPlacementMode(mode);
+    if (mode === 'drag') {
+      setActiveDrawPreset(null);
+      setDrawDraftRect(null);
+    }
+    try {
+      window.localStorage.setItem(ER_PLACEMENT_MODE_KEY, mode);
+    } catch {
+      // 忽略存储限制
+    }
+  };
+
+  useEffect(() => {
+    if (!activeDrawPreset) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveDrawPreset(null);
+        setDrawDraftRect(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDrawPreset]);
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const rfInstanceRef = useRef<ReactFlowInstance<ERCanvasNode, ERFlowEdge> | null>(null);
@@ -970,18 +1043,28 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     [],
   );
 
-  /** 按预设类型在指定画布坐标创建新的标注元件（分组框 / 文字 / 便签 / 图形） */
+  /** 按预设类型在指定画布坐标创建新的标注元件（支持中心落点或拉框精确左上角+自定义宽高） */
   const createAnnotationAt = useCallback(
-    (preset: PalettePresetKind, pos: { x: number; y: number }) => {
+    (
+      preset: PalettePresetKind,
+      pos: { x: number; y: number },
+      box?: { width: number; height: number; anchor?: 'center' | 'top-left' },
+    ) => {
       const id = `anno-${preset}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const isTopLeft = box?.anchor === 'top-left';
       let node: ERAnnotationNode;
       if (preset === 'group') {
+        const w = Math.max(180, Math.round(box?.width ?? 440));
+        const h = Math.max(120, Math.round(box?.height ?? 300));
         node = {
           id,
           type: 'groupZone',
           dragHandle: '.er-group-drag-handle',
-          position: { x: Math.round(pos.x - 220), y: Math.round(pos.y - 150) },
-          style: { width: 440, height: 300, pointerEvents: 'none' },
+          position: {
+            x: Math.round(isTopLeft ? pos.x : pos.x - w / 2),
+            y: Math.round(isTopLeft ? pos.y : pos.y - h / 2),
+          },
+          style: { width: w, height: h, pointerEvents: 'none' },
           zIndex: -10,
           deletable: true,
           selected: true,
@@ -994,11 +1077,16 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           },
         };
       } else if (preset === 'text') {
+        const w = Math.max(120, Math.round(box?.width ?? 220));
+        const h = Math.max(44, Math.round(box?.height ?? 64));
         node = {
           id,
           type: 'textNote',
-          position: { x: Math.round(pos.x - 110), y: Math.round(pos.y - 30) },
-          style: { width: 220, height: 64 },
+          position: {
+            x: Math.round(isTopLeft ? pos.x : pos.x - w / 2),
+            y: Math.round(isTopLeft ? pos.y : pos.y - h / 2),
+          },
+          style: { width: w, height: h },
           zIndex: 10,
           deletable: true,
           selected: true,
@@ -1012,11 +1100,16 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           },
         };
       } else if (preset === 'note') {
+        const w = Math.max(140, Math.round(box?.width ?? 220));
+        const h = Math.max(68, Math.round(box?.height ?? 108));
         node = {
           id,
           type: 'textNote',
-          position: { x: Math.round(pos.x - 110), y: Math.round(pos.y - 54) },
-          style: { width: 220, height: 108 },
+          position: {
+            x: Math.round(isTopLeft ? pos.x : pos.x - w / 2),
+            y: Math.round(isTopLeft ? pos.y : pos.y - h / 2),
+          },
+          style: { width: w, height: h },
           zIndex: 10,
           deletable: true,
           selected: true,
@@ -1030,11 +1123,16 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           },
         };
       } else {
+        const w = Math.max(100, Math.round(box?.width ?? 160));
+        const h = Math.max(44, Math.round(box?.height ?? 56));
         node = {
           id,
           type: 'shapeBadge',
-          position: { x: Math.round(pos.x - 80), y: Math.round(pos.y - 28) },
-          style: { width: 160, height: 56 },
+          position: {
+            x: Math.round(isTopLeft ? pos.x : pos.x - w / 2),
+            y: Math.round(isTopLeft ? pos.y : pos.y - h / 2),
+          },
+          style: { width: w, height: h },
           zIndex: 8,
           deletable: true,
           selected: true,
@@ -1056,24 +1154,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     [setNodes],
   );
 
-  /** 点击左侧元件条按钮时，自动放置到当前画布视口中央 */
-  const handleInsertPresetAtCenter = useCallback(
-    (preset: PalettePresetKind) => {
-      const wrap = canvasWrapRef.current;
-      const rf = rfInstanceRef.current;
-      if (wrap && rf) {
-        const rect = wrap.getBoundingClientRect();
-        const pos = rf.screenToFlowPosition({
-          x: rect.left + rect.width * 0.5,
-          y: rect.top + rect.height * 0.45,
-        });
-        createAnnotationAt(preset, pos);
-      } else {
-        createAnnotationAt(preset, { x: 260, y: 200 });
-      }
-    },
-    [createAnnotationAt],
-  );
+  /** 点击元件按钮：拖放模式下不凭空往屏幕中央丢元件，仅引导拖入或切到点画模式；点画模式下激活十字准星放置/拉框绘制 */
+  const handlePaletteButtonClick = (preset: PalettePresetKind) => {
+    if (placementMode === 'drag') {
+      toast.info(
+        `请按住「${PRESET_LABELS[preset]}」直接拖入右侧画布放置`,
+        '也可在元件条底部切换为「点画」模式，在画布上点击或拉框绘制',
+      );
+      return;
+    }
+    setActiveDrawPreset((cur) => (cur === preset ? null : preset));
+    setDrawDraftRect(null);
+  };
 
   /** 估算任意画布节点宽高（用于软包容判定与一键框选建组） */
   const getAnyNodeBox = useCallback(
@@ -2778,17 +2870,26 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         </div>
       </div>
 
-      {/* 画布主体（支持从左上角元件条直接拖放至鼠标精确落点） */}
+      {/* 画布主体（支持方式 A 直接拖放 + 方式 B 准星点击/拉框绘制） */}
       <div
         ref={canvasWrapRef}
-        className="flex-1 min-h-0 relative"
+        className={`flex-1 min-h-0 relative ${
+          isDraggingPaletteOver ? 'ring-2 ring-inset ring-[var(--accent-primary)]/70' : ''
+        }`}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes(ER_ANNOTATION_DRAG_MIME)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
+            if (!isDraggingPaletteOver) setIsDraggingPaletteOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+            setIsDraggingPaletteOver(false);
           }
         }}
         onDrop={(e) => {
+          setIsDraggingPaletteOver(false);
           const preset = e.dataTransfer.getData(ER_ANNOTATION_DRAG_MIME) as PalettePresetKind | '';
           if (!preset) return;
           e.preventDefault();
@@ -2797,6 +2898,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             ? rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
             : { x: 240, y: 180 };
           createAnnotationAt(preset, pos);
+          setActiveDrawPreset(null);
         }}
       >
         {loading ? (
@@ -2897,16 +2999,106 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           </ReactFlow>
         )}
 
-        {/* 左上角悬浮可折叠竖排迷你元件条（拖入画布在鼠标落点创建，单击放视口中央） */}
+        {/* 方式 B「点画」模式绘制覆盖层：十字准星定点放置，或按住鼠标直接拉出精确尺寸预览框 */}
+        {!loading && nodes.length > 0 && activeDrawPreset && (
+          <div
+            className="absolute inset-0 z-[15] cursor-crosshair select-none"
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              const wrap = canvasWrapRef.current;
+              if (!wrap) return;
+              const rect = wrap.getBoundingClientRect();
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              setDrawDraftRect({
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+              });
+            }}
+            onMouseMove={(e) => {
+              if (!drawDraftRect) return;
+              const wrap = canvasWrapRef.current;
+              if (!wrap) return;
+              const rect = wrap.getBoundingClientRect();
+              setDrawDraftRect((prev) =>
+                prev ? { ...prev, x1: e.clientX - rect.left, y1: e.clientY - rect.top } : null,
+              );
+            }}
+            onMouseUp={(e) => {
+              if (!drawDraftRect) return;
+              const rf = rfInstanceRef.current;
+              const dist = Math.hypot(
+                e.clientX - drawDraftRect.startClientX,
+                e.clientY - drawDraftRect.startClientY,
+              );
+              if (rf) {
+                if (dist < 14) {
+                  const pt = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                  createAnnotationAt(activeDrawPreset, pt);
+                } else {
+                  const p1 = rf.screenToFlowPosition({
+                    x: drawDraftRect.startClientX,
+                    y: drawDraftRect.startClientY,
+                  });
+                  const p2 = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                  createAnnotationAt(
+                    activeDrawPreset,
+                    { x: Math.min(p1.x, p2.x), y: Math.min(p1.y, p2.y) },
+                    {
+                      width: Math.abs(p2.x - p1.x),
+                      height: Math.abs(p2.y - p1.y),
+                      anchor: 'top-left',
+                    },
+                  );
+                }
+              }
+              setDrawDraftRect(null);
+              setActiveDrawPreset(null);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setDrawDraftRect(null);
+              setActiveDrawPreset(null);
+            }}
+          >
+            {/* 顶部中央绘制模式轻提示 */}
+            <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[var(--accent-primary)] text-white text-[11px] font-medium shadow-lg">
+              点画模式：在画布点击放置「{PRESET_LABELS[activeDrawPreset]}」，或按住拉出精确范围（Esc / 右键取消）
+            </div>
+
+            {/* 实时半透明虚线拉框预览 */}
+            {drawDraftRect &&
+              Math.hypot(drawDraftRect.x1 - drawDraftRect.x0, drawDraftRect.y1 - drawDraftRect.y0) >= 6 && (
+                <div
+                  className="pointer-events-none absolute rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--accent-primary)]/12"
+                  style={{
+                    left: Math.min(drawDraftRect.x0, drawDraftRect.x1),
+                    top: Math.min(drawDraftRect.y0, drawDraftRect.y1),
+                    width: Math.abs(drawDraftRect.x1 - drawDraftRect.x0),
+                    height: Math.abs(drawDraftRect.y1 - drawDraftRect.y0),
+                  }}
+                />
+              )}
+          </div>
+        )}
+
+        {/* 左上角悬浮可折叠竖排迷你元件条（支持方式 A 拖放[默认] / 方式 B 点画自由切换） */}
         {!loading && nodes.length > 0 && (
           <div className="absolute top-2.5 left-2.5 z-20 select-none">
             {paletteExpanded ? (
-              <div className="w-[74px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-lg backdrop-blur-[3px] p-1.5 flex flex-col gap-1">
+              <div className="w-[80px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-lg backdrop-blur-[3px] p-1.5 flex flex-col gap-1">
                 <div className="flex items-center justify-between px-1 pb-1 border-b border-[var(--border-subtle)]">
                   <span className="text-[10px] font-semibold text-[var(--text-secondary)]">元件</span>
                   <button
                     type="button"
-                    onClick={() => setPaletteExpanded(false)}
+                    onClick={() => {
+                      setPaletteExpanded(false);
+                      setActiveDrawPreset(null);
+                    }}
                     className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                     title="收起元件条"
                   >
@@ -2920,52 +3112,93 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                       label: '分组框',
                       icon: SquareDashed,
                       colorCls: 'text-sky-400',
-                      tip: '拖入画布或点击添加业务域分组框（拖动框自动带动框内表，按住 Alt 仅移框）',
+                      tipDrag: '按住拖入画布放置业务域分组框（框内表可直接拖动，拖标题栏联动整组）',
+                      tipDraw: '点击激活后，在画布点选或按住拉框绘制业务域分组框',
                     },
                     {
                       preset: 'text',
                       label: '文字',
                       icon: Type,
                       colorCls: 'text-[var(--text-primary)]',
-                      tip: '拖入画布或点击添加无边框标题 / 说明文字（双击编辑）',
+                      tipDrag: '按住拖入画布放置无边框标题 / 说明文字',
+                      tipDraw: '点击激活后，在画布指定位置点击或拉框放置文字说明',
                     },
                     {
                       preset: 'note',
                       label: '便签',
                       icon: StickyNote,
                       colorCls: 'text-amber-400',
-                      tip: '拖入画布或点击添加批注便签（悬停四周圆点可拉线指向数据表）',
+                      tipDrag: '按住拖入画布放置批注便签（悬停圆点可拉线指向表）',
+                      tipDraw: '点击激活后，在画布指定位置点击或拉框放置批注便签',
                     },
                     {
                       preset: 'shape',
                       label: '图形',
                       icon: Shapes,
                       colorCls: 'text-cyan-400',
-                      tip: '拖入画布或点击添加标注图形（支持圆角/胶囊/菱形切换与自由连线）',
+                      tipDrag: '按住拖入画布放置标注图形（支持圆角/胶囊/菱形与连线）',
+                      tipDraw: '点击激活后，在画布指定位置点击或拉框放置标注图形',
                     },
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
+                  const isActiveDraw = activeDrawPreset === item.preset;
                   return (
                     <button
                       key={item.preset}
                       type="button"
                       draggable
                       onDragStart={(e) => {
+                        setActiveDrawPreset(null);
                         e.dataTransfer.setData(ER_ANNOTATION_DRAG_MIME, item.preset);
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
-                      onClick={() => handleInsertPresetAtCenter(item.preset)}
-                      title={item.tip}
-                      className="flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg hover:bg-[var(--bg-hover)] active:scale-95 transition-all cursor-grab active:cursor-grabbing text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      onDragEnd={() => setIsDraggingPaletteOver(false)}
+                      onClick={() => handlePaletteButtonClick(item.preset)}
+                      title={placementMode === 'drag' ? item.tipDrag : item.tipDraw}
+                      className={`flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg transition-all text-[10.5px] ${
+                        isActiveDraw
+                          ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)] font-medium cursor-crosshair'
+                          : placementMode === 'drag'
+                            ? 'hover:bg-[var(--bg-hover)] active:scale-95 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing'
+                            : 'hover:bg-[var(--bg-hover)] active:scale-95 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer'
+                      }`}
                     >
-                      <Icon className={`w-4 h-4 ${item.colorCls}`} />
+                      <Icon className={`w-4 h-4 ${isActiveDraw ? 'text-[var(--accent-primary)]' : item.colorCls}`} />
                       <span>{item.label}</span>
                     </button>
                   );
                 })}
-                <div className="pt-1 border-t border-[var(--border-subtle)] text-[9px] text-center text-[var(--text-muted)] leading-tight">
-                  拖入或点击
+
+                {/* 方式 A（拖放，默认） / 方式 B（点画）切换开关 */}
+                <div className="pt-1 border-t border-[var(--border-subtle)]">
+                  <div
+                    className="grid grid-cols-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-0.5 text-[9.5px]"
+                    title="切换元件放置方式：拖放（按住拖进画布落点）/ 点画（点击后在画布点选或拉框绘制）"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => switchPlacementMode('drag')}
+                      className={`py-0.5 rounded cursor-pointer transition-colors ${
+                        placementMode === 'drag'
+                          ? 'bg-[var(--accent-primary)] text-white font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      拖放
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchPlacementMode('draw')}
+                      className={`py-0.5 rounded cursor-pointer transition-colors ${
+                        placementMode === 'draw'
+                          ? 'bg-[var(--accent-primary)] text-white font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      点画
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
