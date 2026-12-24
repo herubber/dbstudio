@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Capabilities, TxSnapshot } from '@/shared/api/types';
+import type { Capabilities, ConnectionDraft, TxSnapshot } from '@/shared/api/types';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
@@ -171,6 +171,8 @@ interface WorkbenchState {
   /** 弹窗统一开关状态 */
   connDialogOpen: boolean;
   editingConnId: string | null;
+  connDraftPrefill: ConnectionDraft | null;
+  securityModalOpen: boolean;
   historyDrawerOpen: boolean;
   jobDrawerOpen: boolean;
   aiDrawerOpen: boolean;
@@ -232,7 +234,9 @@ interface WorkbenchState {
   clearConnectionTreeState: (connId: string) => void;
 
   openConnectionDialog: (connId?: string | null) => void;
+  openConnectionDialogWithDraft: (draft: ConnectionDraft) => void;
   closeConnectionDialog: () => void;
+  setSecurityModalOpen: (open: boolean) => void;
   openSourceViewer: (title: string, dialect: string, sql: string) => void;
   closeSourceViewer: () => void;
 
@@ -262,6 +266,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   connDialogOpen: false,
   editingConnId: null,
+  connDraftPrefill: null,
+  securityModalOpen: false,
   historyDrawerOpen: false,
   jobDrawerOpen: false,
   aiDrawerOpen: false,
@@ -374,8 +380,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return { connMaintSessions: maint, openedDatabases: dbs };
     }),
 
-  openConnectionDialog: (connId = null) => set({ connDialogOpen: true, editingConnId: connId }),
-  closeConnectionDialog: () => set({ connDialogOpen: false, editingConnId: null }),
+  openConnectionDialog: (connId = null) =>
+    set({ connDialogOpen: true, editingConnId: connId, connDraftPrefill: null }),
+  openConnectionDialogWithDraft: (draft) =>
+    set({ connDialogOpen: true, editingConnId: null, connDraftPrefill: draft }),
+  closeConnectionDialog: () =>
+    set({ connDialogOpen: false, editingConnId: null, connDraftPrefill: null }),
+  setSecurityModalOpen: (open) => set({ securityModalOpen: open }),
 
   openSourceViewer: (title, dialect, sql) =>
     set({ sourceViewer: { open: true, title, dialect, sql } }),

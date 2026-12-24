@@ -23,6 +23,7 @@ export class StreamWSClient {
   private timer: number | null = null;
   private lastMessageAt = 0;
   private disposed = false;
+  private paused = false;
   private statusListeners = new Set<StatusListener>();
   private messageListeners = new Set<MessageListener>();
 
@@ -38,9 +39,35 @@ export class StreamWSClient {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
+  /** 暂停 WS 连接与自动重连（用于未通过单密码验证或主动锁屏时） */
+  public pause(): void {
+    this.paused = true;
+    if (this.timer !== null) {
+      window.clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // 忽略关闭异常
+      }
+      this.ws = null;
+    }
+    this.clientID = null;
+    this.setStatus('closed');
+  }
+
+  /** 解除暂停并立即建立实时连接（用于单密码登录成功后恢复） */
+  public resume(): void {
+    this.paused = false;
+    this.reconnectDelay = 1000;
+    this.connect();
+  }
+
   /** 主动关闭当前可能已僵死的底层连接并立即重连（用于心跳超时或切回前台唤醒） */
   public forceReconnect(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) return;
     if (this.timer !== null) {
       window.clearTimeout(this.timer);
       this.timer = null;
@@ -59,7 +86,7 @@ export class StreamWSClient {
   }
 
   public connect(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -100,7 +127,7 @@ export class StreamWSClient {
       this.ws = null;
       this.clientID = null;
       this.setStatus('closed');
-      if (!this.disposed) {
+      if (!this.disposed && !this.paused) {
         this.scheduleReconnect();
       }
     };

@@ -111,6 +111,18 @@ func (s *Server) registerSessionRoutes() {
 		if s.sessions == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "会话管理器未初始化", nil))
 		}
+		actor := principalFromContext(ctx)
+		if req.Body.Profile != nil {
+			if err := s.validateConnectionLocalPaths(actor, *req.Body.Profile); err != nil {
+				return nil, mapHumaError(err)
+			}
+		} else if req.Body.ConnID != "" && s.store != nil && !actor.IsAdmin() {
+			if stored, gErr := s.store.GetConnection(ctx, req.Body.ConnID); gErr == nil {
+				if stored.Visibility == "private" && stored.OwnerUserID != actor.UserID {
+					return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权连接他人的个人私有连接", nil))
+				}
+			}
+		}
 		res, err := s.sessions.Open(ctx, session.OpenOptions{
 			SessionID:     req.Body.SessionID,
 			ConnID:        req.Body.ConnID,

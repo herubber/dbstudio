@@ -6,16 +6,19 @@ import "fmt"
 type ErrorCode string
 
 const (
-	CodeBadRequest  ErrorCode = "BAD_REQUEST"
-	CodeNotFound    ErrorCode = "NOT_FOUND"
-	CodeConflict    ErrorCode = "CONFLICT"
-	CodeUnsupported ErrorCode = "UNSUPPORTED"
-	CodeConnFailed  ErrorCode = "CONN_FAILED"
-	CodeDBServer    ErrorCode = "DB_SERVER"
-	CodeTxAborted   ErrorCode = "TX_ABORTED"
-	CodeCancelled   ErrorCode = "QRY_CANCELLED"
-	CodeTimeout     ErrorCode = "TIMEOUT"
-	CodeInternal    ErrorCode = "INTERNAL_ERROR"
+	CodeBadRequest   ErrorCode = "BAD_REQUEST"
+	CodeUnauthorized ErrorCode = "UNAUTHORIZED"
+	CodeForbidden    ErrorCode = "FORBIDDEN"
+	CodeTooManyReqs  ErrorCode = "TOO_MANY_REQUESTS"
+	CodeNotFound     ErrorCode = "NOT_FOUND"
+	CodeConflict     ErrorCode = "CONFLICT"
+	CodeUnsupported  ErrorCode = "UNSUPPORTED"
+	CodeConnFailed   ErrorCode = "CONN_FAILED"
+	CodeDBServer     ErrorCode = "DB_SERVER"
+	CodeTxAborted    ErrorCode = "TX_ABORTED"
+	CodeCancelled    ErrorCode = "QRY_CANCELLED"
+	CodeTimeout      ErrorCode = "TIMEOUT"
+	CodeInternal     ErrorCode = "INTERNAL_ERROR"
 )
 
 // CompileDiagnostic 存储过程/函数编译或执行期精准定位诊断条目（行/列/严重级别/消息）

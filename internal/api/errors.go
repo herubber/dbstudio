@@ -23,6 +23,12 @@ func mapHumaError(err error) error {
 	switch dbErr.Code {
 	case core.CodeBadRequest:
 		status = http.StatusBadRequest
+	case core.CodeUnauthorized:
+		status = http.StatusUnauthorized
+	case core.CodeForbidden:
+		status = http.StatusForbidden
+	case core.CodeTooManyReqs:
+		status = http.StatusTooManyRequests
 	case core.CodeNotFound:
 		status = http.StatusNotFound
 	case core.CodeConflict:

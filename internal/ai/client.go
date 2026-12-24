@@ -69,6 +69,8 @@ func completeOnce(
 	client := &http.Client{Timeout: timeout}
 
 	switch prof.Vendor {
+	case "antigravity_cli":
+		return callAntigravityCLI(ctx, prof, messages, tools)
 	case "anthropic":
 		return callAnthropic(ctx, client, prof, messages, tools)
 	case "gemini":

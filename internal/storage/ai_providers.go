@@ -15,11 +15,11 @@ import (
 type AIProviderProfile struct {
 	ID           string  `json:"id,omitempty"`
 	Name         string  `json:"name"`
-	Vendor       string  `json:"vendor" enum:"openai_compatible,anthropic,gemini,ollama"`
+	Vendor       string  `json:"vendor" enum:"openai_compatible,anthropic,gemini,ollama,antigravity_cli"`
 	BaseURL      string  `json:"base_url"`
 	Model        string  `json:"model"`
-	APIKey       string  `json:"api_key,omitempty"`       // 仅在保存/测试请求中传入，查询列表永远为空
-	HasAPIKey    bool    `json:"has_api_key,omitempty"`   // 是否已在本地安全存储 API Key
+	APIKey       string  `json:"api_key,omitempty"`     // 仅在保存/测试请求中传入，查询列表永远为空
+	HasAPIKey    bool    `json:"has_api_key,omitempty"` // 是否已在本地安全存储 API Key
 	APIKeyMasked string  `json:"api_key_masked,omitempty"`
 	PrivacyMode  string  `json:"privacy_mode" enum:"schema_only,masked_sample,full"`
 	Temperature  float64 `json:"temperature,omitempty"`
@@ -114,7 +114,7 @@ func (s *Store) SaveAIProvider(ctx context.Context, p AIProviderProfile) (AIProv
 	if strings.TrimSpace(p.Name) == "" {
 		return AIProviderProfile{}, core.NewError(core.CodeBadRequest, "供应商配置名称不能为空", nil)
 	}
-	if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.Model) == "" {
+	if p.Vendor != "antigravity_cli" && (strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.Model) == "") {
 		return AIProviderProfile{}, core.NewError(core.CodeBadRequest, "Base URL 与模型名称不能为空", nil)
 	}
 	if p.PrivacyMode == "" {

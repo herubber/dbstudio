@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileUp,
   FolderSearch,
+  HardDrive,
   Loader2,
   RefreshCw,
   Search,
@@ -263,6 +264,16 @@ export function LocalUploadPicker({
   const [pasteFormat, setPasteFormat] = useState<PasteFormatChoice>('auto');
   const [pasteResultIdx, setPasteResultIdx] = useState(0);
 
+  const storageQuery = useQuery({
+    queryKey: ['system-storage'],
+    staleTime: 15_000,
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/system/storage');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data;
+    },
+  });
+
   const localQuery = useQuery({
     queryKey: ['pipeline-local-uploads', kind],
     enabled: sourceTab === 'local',
@@ -307,8 +318,49 @@ export function LocalUploadPicker({
     onUploadFile(file);
   };
 
+  const diskInfo = storageQuery.data?.disk;
+  const formatDiskSize = (b: number) => {
+    if (!Number.isFinite(b) || b <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = b;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i += 1;
+    }
+    return `${v.toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+  };
+
   return (
     <div className="space-y-2">
+      {diskInfo?.available && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-secondary)]">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>
+              服务端硬盘剩余：
+              <strong
+                className={
+                  diskInfo.used_percent >= 90
+                    ? 'text-red-400'
+                    : diskInfo.used_percent >= 75
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }
+              >
+                {formatDiskSize(diskInfo.free_bytes)}
+              </strong>{' '}
+              / {formatDiskSize(diskInfo.total_bytes)}（已用 {diskInfo.used_percent.toFixed(0)}%）
+            </span>
+          </span>
+          <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+            单次上限：
+            {(storageQuery.data?.max_upload_mb ?? 512) > 0
+              ? `${storageQuery.data?.max_upload_mb} MB`
+              : '不限（按磁盘水位保护）'}
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
           <button

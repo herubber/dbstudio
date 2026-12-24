@@ -10,17 +10,24 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/herubber/dbstudio/internal/api"
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/compare"
+	"github.com/herubber/dbstudio/internal/config"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dba"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/mcp"
 	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/routine"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -49,6 +56,8 @@ func main() {
 		exitCode = runTaskTrigger(args)
 	case "sync":
 		exitCode = runSync(args)
+	case "mcp":
+		exitCode = runMCP(args)
 	case "version", "--version", "-v":
 		info := core.GetBuildInfo()
 		fmt.Printf("%s %s (%s, %s, %s/%s, %s)\n",
@@ -74,26 +83,99 @@ func initLogger() {
 
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	defaultAddr := envOr("DBSTUDIO_ADDR", "127.0.0.1:8520")
-	defaultBase := os.Getenv("DBSTUDIO_BASE_PATH")
-	defaultDataDir := storage.DefaultDataDir()
-	addr := fs.String("addr", defaultAddr, "HTTP 监听地址")
-	basePath := fs.String("base-path", defaultBase, "反向代理虚拟路径前缀（如 /dbstudio）")
-	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	defaultConfigPath := os.Getenv("DBSTUDIO_CONFIG")
+	configPath := fs.String("config", defaultConfigPath, "可选：YAML 配置文件路径（优先级：CLI 参数 > 环境变量 > YAML 配置 > 默认值）")
+	addr := fs.String("addr", "", "HTTP 监听地址（默认 127.0.0.1:8520）")
+	basePath := fs.String("base-path", "", "反向代理虚拟路径前缀（如 /dbstudio）")
+	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
+	trustedProxies := fs.String("trusted-proxies", "", "可信反向代理网段/IP（逗号分隔，默认 127.0.0.1/8,::1/128）")
+	adminUsername := fs.String("admin-username", "", "内置默认管理员用户名（默认 admin）")
+	authPassword := fs.String("auth-password", "", "可选：启用内置管理员密码（高优先级锁定）")
+	authPasswordHash := fs.String("auth-password-hash", "", "可选：预生成的 scrypt 管理员密码哈希")
+	authSessionTTL := fs.String("auth-session-ttl", "", "登录会话有效期（如 24h、7d、30d）")
+	maxUploadMB := fs.Int64("max-upload-mb", -999, "单次上传文件上限 MB（默认 512；设为 0 表示仅按磁盘安全水位保护）")
+	minFreeDiskMB := fs.Int64("min-free-disk-mb", -999, "允许上传的最低剩余磁盘空间安全线 MB（默认 200）")
+	enableMCPHTTP := fs.Bool("enable-mcp-http", false, "可选：在 /mcp 挂载 Streamable HTTP MCP 服务端点")
+	mcpAllowWrite := fs.Bool("mcp-allow-write", false, "可选：允许 HTTP MCP 端点执行写工具（默认只读）")
 	_ = fs.Parse(args)
-	if *addr == "" {
-		*addr = defaultAddr
-	}
-	if *dataDir == "" {
-		*dataDir = defaultDataDir
+
+	// 追踪用户是否显式传了 CLI Flag（以支持严格三层覆盖：CLI > Env > YAML > Default）
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	fileCfg, err := config.Load(*configPath)
+	if err != nil {
+		slog.Error("加载配置文件失败", "error", err)
+		return 2
 	}
 
-	store, err := storage.Open(*dataDir, nil)
+	effAddr := pickStr(setFlags["addr"], *addr, os.Getenv("DBSTUDIO_ADDR"), fileCfg.Server.Addr, "127.0.0.1:8520")
+	effBasePath := pickStr(setFlags["base-path"], *basePath, os.Getenv("DBSTUDIO_BASE_PATH"), fileCfg.Server.BasePath, "")
+	effDataDir := pickStr(setFlags["data-dir"], *dataDir, os.Getenv("DBSTUDIO_DATA_DIR"), fileCfg.Server.DataDir, storage.DefaultDataDir())
+	effAdminUser := pickStr(setFlags["admin-username"], *adminUsername, os.Getenv("DBSTUDIO_ADMIN_USERNAME"), fileCfg.Auth.AdminUsername, "admin")
+	effAuthPwd := pickStr(setFlags["auth-password"], *authPassword, os.Getenv("DBSTUDIO_AUTH_PASSWORD"), fileCfg.Auth.Password, "")
+	effAuthHash := pickStr(setFlags["auth-password-hash"], *authPasswordHash, os.Getenv("DBSTUDIO_AUTH_PASSWORD_HASH"), fileCfg.Auth.PasswordHash, "")
+	effAuthTTL := pickStr(setFlags["auth-session-ttl"], *authSessionTTL, os.Getenv("DBSTUDIO_AUTH_SESSION_TTL"), fileCfg.Auth.SessionTTL, "7d")
+
+	effTrusted := fileCfg.Server.TrustedProxies
+	if rawProxy := pickStr(setFlags["trusted-proxies"], *trustedProxies, os.Getenv("DBSTUDIO_TRUSTED_PROXIES"), "", ""); rawProxy != "" {
+		effTrusted = splitCSV(rawProxy)
+	}
+
+	effMaxUpload := fileCfg.Upload.MaxUploadMB
+	if envV := strings.TrimSpace(os.Getenv("DBSTUDIO_MAX_UPLOAD_MB")); envV != "" {
+		if parsed, pErr := strconv.ParseInt(envV, 10, 64); pErr == nil && parsed >= 0 {
+			effMaxUpload = parsed
+		}
+	}
+	if setFlags["max-upload-mb"] && *maxUploadMB >= 0 {
+		effMaxUpload = *maxUploadMB
+	}
+	// ServerConfig 中 <=0 默认 512，显式 -1 表示无大小限制
+	cfgMaxUpload := effMaxUpload
+	if effMaxUpload == 0 {
+		cfgMaxUpload = -1
+	}
+
+	effMinFreeDisk := fileCfg.Upload.MinFreeDiskMB
+	if envV := strings.TrimSpace(os.Getenv("DBSTUDIO_MIN_FREE_DISK_MB")); envV != "" {
+		if parsed, pErr := strconv.ParseInt(envV, 10, 64); pErr == nil && parsed > 0 {
+			effMinFreeDisk = parsed
+		}
+	}
+	if setFlags["min-free-disk-mb"] && *minFreeDiskMB > 0 {
+		effMinFreeDisk = *minFreeDiskMB
+	}
+
+	effMCPHTTP := fileCfg.MCP.HTTPEnabled || parseEnvBool("DBSTUDIO_ENABLE_MCP_HTTP") || (setFlags["enable-mcp-http"] && *enableMCPHTTP)
+	effMCPWrite := fileCfg.MCP.AllowWrite || parseEnvBool("DBSTUDIO_MCP_ALLOW_WRITE") || (setFlags["mcp-allow-write"] && *mcpAllowWrite)
+
+	store, err := storage.Open(effDataDir, nil)
 	if err != nil {
 		slog.Error("初始化本地配置库失败", "error", err)
 		return 1
 	}
 	defer func() { _ = store.Close() }()
+
+	ttlDur, err := parseFriendlyDuration(effAuthTTL)
+	if err != nil {
+		slog.Error("解析会话有效期失败", "value", effAuthTTL, "error", err)
+		return 2
+	}
+	authSvc, err := auth.NewService(store, auth.Config{
+		EnvPassword:     effAuthPwd,
+		EnvPasswordHash: effAuthHash,
+		AdminUsername:   effAdminUser,
+		SessionTTL:      ttlDur,
+		TrustedProxies:  effTrusted,
+		MaxFailSoft:     fileCfg.Auth.MaxFailSoft,
+		MaxFailMedium:   fileCfg.Auth.MaxFailMedium,
+		MaxFailHard:     fileCfg.Auth.MaxFailHard,
+	})
+	if err != nil {
+		slog.Error("初始化统一认证服务失败", "error", err)
+		return 1
+	}
 
 	drivers := driver.NewDefaultRegistry()
 	sessions := session.NewManager(drivers, store, -1)
@@ -104,10 +186,16 @@ func runServe(args []string) int {
 	sessions.StartSweeper(ctx)
 
 	srv := api.NewServer(api.ServerConfig{
-		BasePath: *basePath,
-		Store:    store,
-		Drivers:  drivers,
-		Sessions: sessions,
+		BasePath:        effBasePath,
+		Store:           store,
+		Drivers:         drivers,
+		Sessions:        sessions,
+		Auth:            authSvc,
+		EnableMCPHTTP:   effMCPHTTP,
+		MCPAllowWrite:   effMCPWrite,
+		MaxUploadMB:     cfgMaxUpload,
+		MinFreeDiskMB:   effMinFreeDisk,
+		AllowLocalPaths: fileCfg.Auth.AllowLocalPaths,
 	})
 	if dbaSvc := srv.DBAService(); dbaSvc != nil {
 		dbaSvc.StartScheduler(ctx)
@@ -116,7 +204,7 @@ func runServe(args []string) int {
 		dbgSvc.StartSweeper(ctx)
 	}
 	httpServer := &http.Server{
-		Addr:              *addr,
+		Addr:              effAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
@@ -130,13 +218,19 @@ func runServe(args []string) int {
 		sessions.CloseAll(shutdownCtx)
 	}()
 
-	normalized := api.NormalizeBasePath(*basePath)
+	normalized := api.NormalizeBasePath(effBasePath)
 	if normalized != "" {
-		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s%s/", *addr, normalized), "base_path", normalized)
+		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s%s/", effAddr, normalized), "base_path", normalized, "config", *configPath)
 	} else {
-		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s/", *addr))
+		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s/", effAddr), "config", *configPath)
 	}
 
+	if authSvc.IsEnabled(ctx) {
+		slog.Info("已启用访问认证与防爆破保护", "mode", authSvc.Status(ctx, "").Mode, "trusted_proxies", strings.Join(effTrusted, ","), "session_ttl", ttlDur.String())
+	}
+	if effMCPHTTP {
+		slog.Info("已挂载 Streamable HTTP MCP 端点", "path", normalized+"/mcp", "allow_write", effMCPWrite)
+	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("HTTP 服务异常退出", "error", err)
 		return 1
@@ -242,6 +336,111 @@ func runTaskTrigger(args []string) int {
 	return 0
 }
 
+func runMCP(args []string) int {
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	defaultDataDir := storage.DefaultDataDir()
+	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	allowWrite := fs.Bool("allow-write", false, "显式允许写工具（save_connection / execute_sql），默认只读安全模式")
+	connsCSV := fs.String("connections", "", "可选：仅暴露逗号分隔的连接 ID 白名单（留空暴露全部）")
+	_ = fs.Parse(args)
+	if *dataDir == "" {
+		*dataDir = defaultDataDir
+	}
+
+	store, err := storage.Open(*dataDir, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "打开本地配置库失败: %v\n", err)
+		return 1
+	}
+	defer func() { _ = store.Close() }()
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, -1)
+	defer sessions.CloseAll(context.Background())
+
+	catSvc := catalog.NewService(sessions)
+	compSvc := query.NewCompleter(sessions, catSvc)
+	jobMgr := job.NewManager(*dataDir)
+	defer jobMgr.Shutdown()
+	pipeSvc := pipeline.NewService(sessions, catSvc, jobMgr, *dataDir)
+	dbaSvc := dba.NewService(store, sessions, jobMgr, pipeSvc, *dataDir)
+	rtSvc := routine.NewService(sessions, catSvc, compSvc)
+
+	var allowed []string
+	if strings.TrimSpace(*connsCSV) != "" {
+		for _, part := range strings.Split(*connsCSV, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				allowed = append(allowed, t)
+			}
+		}
+	}
+
+	mcpSrv := mcp.NewServer(store, sessions, catSvc, dbaSvc, rtSvc, mcp.Options{
+		AllowWrite:         *allowWrite,
+		AllowedConnections: allowed,
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := mcpSrv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(os.Stderr, "MCP stdio 服务异常退出: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func parseEnvBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseFriendlyDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 7 * 24 * time.Hour, nil
+	}
+	if strings.HasSuffix(s, "d") {
+		days, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("无效的天数时长: %s", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("无效的时长格式: %s", raw)
+	}
+	return d, nil
+}
+
+func pickStr(flagSet bool, flagVal, envVal, fileVal, fallback string) string {
+	if flagSet {
+		return strings.TrimSpace(flagVal)
+	}
+	if strings.TrimSpace(envVal) != "" {
+		return strings.TrimSpace(envVal)
+	}
+	if strings.TrimSpace(fileVal) != "" {
+		return strings.TrimSpace(fileVal)
+	}
+	return fallback
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -256,7 +455,8 @@ func printUsage() {
   dbstudio [子命令] [参数]
 
 子命令:
-  serve         启动 Web 服务端（默认，监听 127.0.0.1:8520）
+  serve         启动 Web 服务端（默认，监听 127.0.0.1:8520；支持 --auth-password 与 --enable-mcp-http）
+  mcp           启动内置 MCP Server（stdio 模式，供 Antigravity / Claude Code / Cursor 直接接入）
   sync          增量数据比对与同步触发器（默认 --dry-run 只读，显式 --apply 写入，适配 Crontab）
   task-trigger  定期任务单次触发器（供系统 crontab / systemd timer 无常驻调用）
   tui           启动终端 TUI 客户端（Phase 10 接入）

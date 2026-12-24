@@ -13,6 +13,7 @@ import (
 type ListHistoryRequest struct {
 	Keyword string `query:"q" doc:"按 SQL 文本、连接名或库名过滤"`
 	Limit   int    `query:"limit" default:"100"`
+	All     bool   `query:"all" doc:"仅管理员有效：是否查看全员 SQL 执行历史"`
 }
 
 type ListHistoryResponse struct {
@@ -68,7 +69,10 @@ func (s *Server) registerHistoryRoutes() {
 			resp.Body.Items = []storage.SQLHistoryEntry{}
 			return resp, nil
 		}
-		items, err := s.store.ListSQLHistory(ctx, req.Keyword, req.Limit)
+		actor := principalFromContext(ctx)
+		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+		includeAll := !authOn || (actor.IsAdmin() && req.All)
+		items, err := s.store.ListSQLHistoryForUser(ctx, req.Keyword, req.Limit, actor.UserID, includeAll)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -80,11 +84,13 @@ func (s *Server) registerHistoryRoutes() {
 		OperationID: "clearSQLHistory",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/history",
-		Summary:     "清空全部 SQL 执行历史",
+		Summary:     "清空当前用户的 SQL 执行历史",
 		Tags:        []string{"History"},
 	}, func(ctx context.Context, _ *struct{}) (*ClearHistoryResponse, error) {
 		if s.store != nil {
-			if err := s.store.ClearSQLHistory(ctx); err != nil {
+			actor := principalFromContext(ctx)
+			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+			if err := s.store.ClearSQLHistoryForUser(ctx, actor.UserID, !authOn); err != nil {
 				return nil, mapHumaError(err)
 			}
 		}
@@ -97,7 +103,7 @@ func (s *Server) registerHistoryRoutes() {
 		OperationID: "listSnippets",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/snippets",
-		Summary:     "列出已收藏的常用 SQL 片段",
+		Summary:     "列出当前用户已收藏的常用 SQL 片段",
 		Tags:        []string{"Snippets"},
 	}, func(ctx context.Context, req *ListSnippetsRequest) (*ListSnippetsResponse, error) {
 		resp := &ListSnippetsResponse{}
@@ -105,7 +111,9 @@ func (s *Server) registerHistoryRoutes() {
 			resp.Body.Items = []storage.SQLSnippet{}
 			return resp, nil
 		}
-		items, err := s.store.ListSnippets(ctx, req.Keyword)
+		actor := principalFromContext(ctx)
+		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+		items, err := s.store.ListSnippetsForUser(ctx, req.Keyword, actor.UserID, !authOn)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -117,13 +125,17 @@ func (s *Server) registerHistoryRoutes() {
 		OperationID: "saveSnippet",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/snippets",
-		Summary:     "新建或更新 SQL 收藏片段",
+		Summary:     "新建或更新当前用户的 SQL 收藏片段",
 		Tags:        []string{"Snippets"},
 	}, func(ctx context.Context, req *SaveSnippetRequest) (*SaveSnippetResponse, error) {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
-		saved, err := s.store.SaveSnippet(ctx, req.Body)
+		actor := principalFromContext(ctx)
+		item := req.Body
+		item.OwnerUserID = actor.UserID
+		item.OwnerUsername = actor.Username
+		saved, err := s.store.SaveSnippet(ctx, item)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -138,7 +150,8 @@ func (s *Server) registerHistoryRoutes() {
 		Tags:        []string{"Snippets"},
 	}, func(ctx context.Context, req *SnippetIDPath) (*DeleteSnippetResponse, error) {
 		if s.store != nil {
-			if err := s.store.DeleteSnippet(ctx, req.SnippetID); err != nil {
+			actor := principalFromContext(ctx)
+			if err := s.store.DeleteSnippetForUser(ctx, req.SnippetID, actor.UserID, actor.IsAdmin()); err != nil {
 				return nil, mapHumaError(err)
 			}
 		}

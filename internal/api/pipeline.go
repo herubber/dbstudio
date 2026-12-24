@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/job"
 	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/sysinfo"
 )
 
 type JobIDPath struct {
@@ -126,10 +129,12 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/jobs",
 		Summary:     "列出所有运行中与历史后台数据搬运任务",
 		Tags:        []string{"Jobs"},
-	}, func(_ context.Context, _ *struct{}) (*JobsListResponse, error) {
+	}, func(ctx context.Context, _ *struct{}) (*JobsListResponse, error) {
 		resp := &JobsListResponse{}
 		if s.jobs != nil {
-			resp.Body.Jobs = s.jobs.List()
+			actor := principalFromContext(ctx)
+			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+			resp.Body.Jobs = s.jobs.ListForUser(actor.UserID, !authOn || actor.IsAdmin())
 		} else {
 			resp.Body.Jobs = []job.Record{}
 		}
@@ -142,9 +147,14 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/jobs/{job_id}",
 		Summary:     "获取单个任务进度、日志与产物详情",
 		Tags:        []string{"Jobs"},
-	}, func(_ context.Context, req *JobIDPath) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *JobIDPath) (*JobRecordResponse, error) {
 		if s.jobs == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "任务中心未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+		if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
+			return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权查看他人的后台任务", nil))
 		}
 		rec, ok := s.jobs.Get(req.JobID)
 		if !ok {
@@ -159,9 +169,14 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/jobs/{job_id}/cancel",
 		Summary:     "中止正在运行的后台任务",
 		Tags:        []string{"Jobs"},
-	}, func(_ context.Context, req *JobIDPath) (*JobCancelResponse, error) {
+	}, func(ctx context.Context, req *JobIDPath) (*JobCancelResponse, error) {
 		resp := &JobCancelResponse{}
 		if s.jobs != nil {
+			actor := principalFromContext(ctx)
+			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+			if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权取消他人的后台任务", nil))
+			}
 			resp.Body.Cancelled = s.jobs.Cancel(req.JobID)
 		}
 		return resp, nil
@@ -173,9 +188,14 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/jobs/{job_id}",
 		Summary:     "删除任务记录并自动清理关联磁盘产物",
 		Tags:        []string{"Jobs"},
-	}, func(_ context.Context, req *JobIDPath) (*JobDeleteResponse, error) {
+	}, func(ctx context.Context, req *JobIDPath) (*JobDeleteResponse, error) {
 		resp := &JobDeleteResponse{}
 		if s.jobs != nil {
+			actor := principalFromContext(ctx)
+			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+			if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权删除他人的后台任务", nil))
+			}
 			resp.Body.Deleted = s.jobs.Delete(req.JobID)
 		}
 		return resp, nil
@@ -189,7 +209,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/export",
 		Summary:     "提交大表或查询流式导出任务（CSV / JSON / NDJSON / SQL / Excel XLSX）",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *ExportHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *ExportHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -197,6 +217,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -256,7 +277,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/import",
 		Summary:     "提交流式文件导入任务（支持 CSV/TSV/JSON/NDJSON/Excel XLSX、行范围与条件筛选及高级列映射）",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *ImportHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *ImportHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -264,6 +285,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -273,7 +295,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/import/batch",
 		Summary:     "提交多表/多 Sheet 批量流式导入任务（自动按目标库外键依赖拓扑排序，逆序清空、正序灌入）",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *BatchImportHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *BatchImportHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -281,6 +303,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -290,7 +313,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/copy",
 		Summary:     "提交同/异构表复制任务（仅结构或结构+数据）",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *TableCopyHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *TableCopyHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -298,6 +321,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -307,7 +331,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/backup",
 		Summary:     "提交 .dbbak 强语义一致性快照备份任务",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *BackupHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *BackupHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -315,6 +339,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -341,7 +366,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/restore",
 		Summary:     "提交 .dbbak 同/异构恢复任务（自动外键拓扑排序与类型翻译）",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *RestoreHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *RestoreHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -349,6 +374,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -358,7 +384,7 @@ func (s *Server) registerPipelineRoutes() {
 		Path:        "/api/v1/pipeline/transfer",
 		Summary:     "提交跨库/跨方言多表在线流式直传任务",
 		Tags:        []string{"Pipeline"},
-	}, func(_ context.Context, req *TransferHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, req *TransferHTTPRequest) (*JobRecordResponse, error) {
 		if s.pipeline == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "搬运引擎未初始化", nil))
 		}
@@ -366,6 +392,7 @@ func (s *Server) registerPipelineRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -375,41 +402,104 @@ func (s *Server) registerPipelineRoutes() {
 	s.mux.HandleFunc("GET /api/v1/jobs/{job_id}/artifact", s.handleJobArtifactDownload)
 }
 
+func (s *Server) bindJobOwner(ctx context.Context, rec *job.Record) {
+	if s.jobs == nil || rec == nil {
+		return
+	}
+	actor := principalFromContext(ctx)
+	if actor.UserID != "" {
+		rec.OwnerUserID = actor.UserID
+		rec.OwnerUsername = actor.Username
+		s.jobs.SetOwner(rec.ID, actor.UserID, actor.Username)
+	}
+}
+
 func (s *Server) handlePipelineUpload(w http.ResponseWriter, r *http.Request) {
 	if s.pipeline == nil {
 		http.Error(w, "pipeline service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	// 单次上传最大 512 MiB，流式落盘不占过多内存
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"detail": "解析 multipart 上传失败: " + err.Error()})
-		return
+	// 1. 磁盘安全水位校验（含 Content-Length 预检，防止大文件上传打爆磁盘）
+	dataDir := "."
+	if s.store != nil && s.store.DataDir() != "" {
+		dataDir = s.store.DataDir()
 	}
-	file, header, err := r.FormFile("file")
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"detail": "缺少 file 上传字段"})
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	upID, _, size, err := s.pipeline.SaveUpload(header.Filename, file)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"detail": err.Error()})
-		return
+	minFreeBytes := uint64(s.minFreeDiskMB()) << 20
+	if du := sysinfo.GetDiskUsage(dataDir); du.Available {
+		if du.FreeBytes < minFreeBytes {
+			writeUploadJSONError(w, http.StatusInsufficientStorage, fmt.Sprintf(
+				"服务端可用磁盘空间不足（当前剩余 %.1f MB，低于安全水位 %d MB），已中止上传，请清理旧产物或扩容后重试",
+				float64(du.FreeBytes)/(1024*1024), s.minFreeDiskMB()))
+			return
+		}
+		if r.ContentLength > 0 && uint64(r.ContentLength)+minFreeBytes > du.FreeBytes {
+			writeUploadJSONError(w, http.StatusInsufficientStorage, fmt.Sprintf(
+				"待上传文件约 %.1f MB，将触及磁盘剩余安全水位（当前可用 %.1f MB，预留 %d MB），请清理旧产物或扩容后重试",
+				float64(r.ContentLength)/(1024*1024), float64(du.FreeBytes)/(1024*1024), s.minFreeDiskMB()))
+			return
+		}
 	}
 
+	// 2. 按配置的上传上限施加硬限制（maxUploadMB == 0 表示不做大小限制，仅按磁盘水位保护；预留 1MB 给 multipart 边界头）
+	maxMB := s.maxUploadMB()
+	if maxMB > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, (maxMB<<20)+(1<<20))
+	}
+
+	// 3. 使用 MultipartReader 纯流式直写落盘（零 /tmp 临时文件中转，内存恒定数十 KB，避免双倍磁盘占用）
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeUploadJSONError(w, http.StatusBadRequest, "解析 multipart 流失败: "+err.Error())
+		return
+	}
+
+	for {
+		part, nextErr := mr.NextPart()
+		if errors.Is(nextErr, io.EOF) {
+			writeUploadJSONError(w, http.StatusBadRequest, "缺少 file 上传字段")
+			return
+		}
+		if nextErr != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(nextErr, &maxBytesErr) || strings.Contains(strings.ToLower(nextErr.Error()), "request body too large") {
+				writeUploadJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("上传文件超过当前单次上限（%d MB）", maxMB))
+				return
+			}
+			writeUploadJSONError(w, http.StatusBadRequest, "读取上传流失败: "+nextErr.Error())
+			return
+		}
+		if part.FormName() != "file" {
+			_ = part.Close()
+			continue
+		}
+
+		filename := part.FileName()
+		upID, _, size, saveErr := s.pipeline.SaveUpload(filename, part)
+		_ = part.Close()
+		if saveErr != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(saveErr, &maxBytesErr) || strings.Contains(strings.ToLower(saveErr.Error()), "request body too large") {
+				writeUploadJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("上传文件超过当前单次上限（%d MB）", maxMB))
+				return
+			}
+			writeUploadJSONError(w, http.StatusInternalServerError, saveErr.Error())
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"upload_id": upID,
+			"filename":  filename,
+			"size":      size,
+		})
+		return
+	}
+}
+
+func writeUploadJSONError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"upload_id": upID,
-		"filename":  header.Filename,
-		"size":      size,
-	})
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"detail": detail})
 }
 
 func (s *Server) handleJobArtifactDownload(w http.ResponseWriter, r *http.Request) {
@@ -418,6 +508,12 @@ func (s *Server) handleJobArtifactDownload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jobID := r.PathValue("job_id")
+	actor := principalFromContext(r.Context())
+	authOn := s.auth != nil && s.auth.IsEnabled(r.Context())
+	if authOn && !s.jobs.CanAccess(jobID, actor.UserID, actor.IsAdmin()) {
+		writeJSONUnauthorized(w, http.StatusForbidden, string(core.CodeForbidden), "无权下载他人的任务产物文件")
+		return
+	}
 	reqName := strings.TrimSpace(r.URL.Query().Get("name"))
 	filePath, downloadName, ok := s.jobs.ArtifactInfoByName(jobID, reqName)
 	if !ok {
@@ -427,7 +523,9 @@ func (s *Server) handleJobArtifactDownload(w http.ResponseWriter, r *http.Reques
 	if downloadName == "" {
 		downloadName = jobID + ".dat"
 	}
-	encoded := url.PathEscape(downloadName)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, downloadName, encoded))
+	// 净化下载文件名防止 Content-Disposition Header 注入
+	safeName := strings.NewReplacer("\"", "_", "\r", "", "\n", "", "\\", "_").Replace(downloadName)
+	encoded := url.PathEscape(safeName)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeName, encoded))
 	http.ServeFile(w, r, filePath)
 }

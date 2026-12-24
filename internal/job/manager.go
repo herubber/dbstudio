@@ -91,27 +91,29 @@ type ArtifactRef struct {
 
 // Record 对外暴露的统一任务快照（OpenAPI 与 WS 推送共用唯一模型）
 type Record struct {
-	ID           string        `json:"id"`
-	Kind         Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync,data_compare,patch_replay,patch_rollback"`
-	Title        string        `json:"title"`
-	Status       Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
-	ProgressPct  int           `json:"progress_pct"`
-	RowsDone     int64         `json:"rows_done"`
-	RowsTotal    int64         `json:"rows_total"`
-	RowsPerSec   int64         `json:"rows_per_sec"`
-	TablesDone   int           `json:"tables_done"`
-	TablesTotal  int           `json:"tables_total"`
-	CurrentStage string        `json:"current_stage,omitempty"`
-	ArtifactName string        `json:"artifact_name,omitempty"`
-	ArtifactSize int64         `json:"artifact_size,omitempty"`
-	Artifacts    []ArtifactRef `json:"artifacts,omitempty"`
-	ErrorMessage string        `json:"error_message,omitempty"`
-	Warnings     []string      `json:"warnings" nullable:"false"`
-	Logs         []string      `json:"logs" nullable:"false"`
-	AuditSummary *AuditSummary `json:"audit_summary,omitempty"`
-	CreatedAtMs  int64         `json:"created_at_ms"`
-	StartedAtMs  int64         `json:"started_at_ms,omitempty"`
-	FinishedAtMs int64         `json:"finished_at_ms,omitempty"`
+	ID            string        `json:"id"`
+	Kind          Kind          `json:"kind" enum:"export,import,copy,backup,restore,transfer,data_sync,data_compare,patch_replay,patch_rollback"`
+	Title         string        `json:"title"`
+	OwnerUserID   string        `json:"owner_user_id,omitempty"`
+	OwnerUsername string        `json:"owner_username,omitempty"`
+	Status        Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
+	ProgressPct   int           `json:"progress_pct"`
+	RowsDone      int64         `json:"rows_done"`
+	RowsTotal     int64         `json:"rows_total"`
+	RowsPerSec    int64         `json:"rows_per_sec"`
+	TablesDone    int           `json:"tables_done"`
+	TablesTotal   int           `json:"tables_total"`
+	CurrentStage  string        `json:"current_stage,omitempty"`
+	ArtifactName  string        `json:"artifact_name,omitempty"`
+	ArtifactSize  int64         `json:"artifact_size,omitempty"`
+	Artifacts     []ArtifactRef `json:"artifacts,omitempty"`
+	ErrorMessage  string        `json:"error_message,omitempty"`
+	Warnings      []string      `json:"warnings" nullable:"false"`
+	Logs          []string      `json:"logs" nullable:"false"`
+	AuditSummary  *AuditSummary `json:"audit_summary,omitempty"`
+	CreatedAtMs   int64         `json:"created_at_ms"`
+	StartedAtMs   int64         `json:"started_at_ms,omitempty"`
+	FinishedAtMs  int64         `json:"finished_at_ms,omitempty"`
 }
 
 // Reporter 传递给业务执行函数的进度与日志上报句柄（内建 180ms 广播节流且并发安全，防高频事件淹没 WS）
@@ -539,6 +541,44 @@ func (m *Manager) ArtifactInfoByName(jobID, name string) (filePath, downloadName
 		return ent.artifactPath, ent.rec.ArtifactName, true
 	}
 	return "", "", false
+}
+
+// SetOwner 为刚提交的任务绑定发起用户归属（用于多账号隔离与审计）
+func (m *Manager) SetOwner(jobID, userID, username string) {
+	if strings.TrimSpace(jobID) == "" || strings.TrimSpace(userID) == "" {
+		return
+	}
+	m.mutate(jobID, true, func(r *Record) {
+		r.OwnerUserID = strings.TrimSpace(userID)
+		r.OwnerUsername = strings.TrimSpace(username)
+	})
+}
+
+// ListForUser 按多账号权限过滤列出任务（管理员或免登录场景看全员，普通成员仅看本人任务）
+func (m *Manager) ListForUser(userID string, isAdmin bool) []Record {
+	all := m.List()
+	if isAdmin || strings.TrimSpace(userID) == "" {
+		return all
+	}
+	out := make([]Record, 0, len(all))
+	for _, r := range all {
+		if r.OwnerUserID == userID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// CanAccess 判断指定用户是否有权查看、取消或下载该任务产物
+func (m *Manager) CanAccess(jobID, userID string, isAdmin bool) bool {
+	if isAdmin || strings.TrimSpace(userID) == "" {
+		return true
+	}
+	rec, ok := m.Get(jobID)
+	if !ok {
+		return false
+	}
+	return rec.OwnerUserID == userID
 }
 
 // Shutdown 服务优雅退出时取消所有运行中任务

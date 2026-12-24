@@ -59,8 +59,8 @@ func TestRoutineAndDebugHTTPContractsWithSQLite(t *testing.T) {
 		}
 	}
 
-	// 2. 打开真实 SQLite 文件会话
-	dbFile := filepath.Join(tmpDir, "demo.sqlite")
+	// 2. 打开真实 SQLite 文件会话（放在独立于 DBStudio 内部配置目录之外的业务库目录）
+	dbFile := filepath.Join(t.TempDir(), "demo.sqlite")
 	openRes, err := mgr.Open(context.Background(), session.OpenOptions{
 		Profile: &core.ConnectionProfile{
 			Name:     "test-sqlite",

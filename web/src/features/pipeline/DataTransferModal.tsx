@@ -415,6 +415,7 @@ export function DataTransferModal() {
     fd.append('file', file);
     const res = await fetch(`${resolveBasePath()}/api/v1/pipeline/upload`, {
       method: 'POST',
+      credentials: 'same-origin',
       body: fd,
     });
     const json = await res.json();

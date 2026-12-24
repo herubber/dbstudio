@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -33,17 +34,18 @@ type ChatAgentRequest struct {
 	EnableTools bool               `json:"enable_tools,omitempty"`
 }
 
-// ChatAgentResponse AI 助手综合回复（附工具轨迹、提取 SQL 与写操作审批标记）
+// ChatAgentResponse AI 助手综合回复（附工具轨迹、提取 SQL、连接草稿与写操作审批标记）
 type ChatAgentResponse struct {
-	Reply            string      `json:"reply"`
-	ExtractedSQL     string      `json:"extracted_sql,omitempty"`
-	RequiresApproval bool        `json:"requires_approval"`
-	ToolTraces       []ToolTrace `json:"tool_traces" nullable:"false"`
-	Model            string      `json:"model"`
-	PrivacyMode      string      `json:"privacy_mode"`
-	PromptTokens     int         `json:"prompt_tokens"`
-	OutputTokens     int         `json:"output_tokens"`
-	DurationMs       int64       `json:"duration_ms"`
+	Reply            string           `json:"reply"`
+	ExtractedSQL     string           `json:"extracted_sql,omitempty"`
+	ConnectionDraft  *ConnectionDraft `json:"connection_draft,omitempty"`
+	RequiresApproval bool             `json:"requires_approval"`
+	ToolTraces       []ToolTrace      `json:"tool_traces" nullable:"false"`
+	Model            string           `json:"model"`
+	PrivacyMode      string           `json:"privacy_mode"`
+	PromptTokens     int              `json:"prompt_tokens"`
+	OutputTokens     int              `json:"output_tokens"`
+	DurationMs       int64            `json:"duration_ms"`
 }
 
 // NL2SQLRequest 自然语言生成 SQL 请求
@@ -123,6 +125,11 @@ func (s *Service) DeleteProvider(ctx context.Context, id string) error {
 		return core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
 	}
 	return s.store.DeleteAIProvider(ctx, id)
+}
+
+// CheckAgyCLI 探测宿主机 Antigravity CLI 可用性与版本
+func (s *Service) CheckAgyCLI(ctx context.Context, binPath string) AgyCLIStatus {
+	return CheckAgyCLI(ctx, binPath)
 }
 
 // TestProvider 发送最小探活请求验证供应商 Base URL / Model / Key 连通性（编辑未重输 Key 时自动复用已保存加密 Key）
@@ -259,6 +266,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	}
 	sysPrompt.WriteString(fmt.Sprintf("- 隐私保护模式：%s（禁止要求用户提供明文密码或绕过脱敏策略）\n", prof.PrivacyMode))
 	sysPrompt.WriteString("- 给出可执行 SQL 时请放入 ```sql ... ``` 代码块中，确保符合目标方言语法与标识符引号规则。\n")
+	sysPrompt.WriteString("- 当用户希望新建/添加数据库连接（提供主机、端口、库名或连接串）时，请优先调用 propose_connection 工具生成结构化连接草稿，切勿索要或回传明文密码。\n")
 	sysPrompt.WriteString("- 如涉及写操作（INSERT/UPDATE/DELETE/DDL），仅给出建议 SQL 等待用户人工审批，绝不要尝试自动修改数据。\n")
 	if schemaDigest != "" {
 		sysPrompt.WriteString("\n" + schemaDigest)
@@ -274,13 +282,25 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	}
 
 	var tools []ToolDef
-	if req.EnableTools && sessID != "" {
-		tools = buildDatabaseTools(prof.PrivacyMode)
+	if req.EnableTools && prof.Vendor != "antigravity_cli" {
+		tools = append(tools, buildConnectionAssistTools()...)
+		if sessID != "" {
+			tools = append(tools, buildDatabaseTools(prof.PrivacyMode)...)
+		}
 	}
 
 	traces := make([]ToolTrace, 0)
 	var finalResp *LLMResponse
+	var proposedDraft *ConnectionDraft
 	totalIn, totalOut := 0, 0
+
+	// 若用户最后一句直接贴了标准 JDBC/DSN 连接串，零成本先生成本地草稿备用
+	if lastUser := lastUserMessageContent(req.Messages); lastUser != "" {
+		if ruleDraft, ok := parseConnectionByRule(lastUser); ok {
+			finalizeDraftDefaults(ruleDraft)
+			proposedDraft = ruleDraft
+		}
+	}
 
 	// 最多 4 轮工具闭环，防止模型无限调用死循环
 	for round := 0; round < 4; round++ {
@@ -292,7 +312,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 		totalIn += resp.PromptTokens
 		totalOut += resp.OutputTokens
 
-		if len(resp.ToolCalls) == 0 || sessID == "" {
+		if len(resp.ToolCalls) == 0 {
 			break
 		}
 
@@ -304,6 +324,11 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 		})
 
 		for _, tc := range resp.ToolCalls {
+			if tc.Name == "propose_connection" {
+				var rawArgs map[string]any
+				_ = json.Unmarshal([]byte(tc.Arguments), &rawArgs)
+				proposedDraft = draftFromToolArgs(rawArgs)
+			}
 			resJSON, tr := s.executeTool(ctx, tc, sessID, req.Schema, prof.PrivacyMode)
 			traces = append(traces, tr)
 			msgs = append(msgs, LLMMessage{
@@ -330,6 +355,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	return &ChatAgentResponse{
 		Reply:            replyText,
 		ExtractedSQL:     extracted,
+		ConnectionDraft:  proposedDraft,
 		RequiresApproval: needsApproval,
 		ToolTraces:       traces,
 		Model:            prof.Model,
@@ -353,7 +379,7 @@ func (s *Service) GenerateSQL(ctx context.Context, req NL2SQLRequest) (*ChatAgen
 		Dialect:     req.Dialect,
 		EnableTools: true,
 		Messages: []ChatMessageInput{{
-			Role: "user",
+			Role:    "user",
 			Content: "请根据当前数据库结构，用严格符合目标方言的语法生成如下需求对应的 SQL（放入 ```sql 代码块，并简要说明关键逻辑）：\n" + req.Prompt,
 		}},
 	})

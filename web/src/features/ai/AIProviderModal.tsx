@@ -8,12 +8,18 @@ import {
   Plus,
   ShieldCheck,
   Star,
+  Terminal,
   Trash2,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { extractApiError, type AIProviderProfile, type ProviderTestResult } from '@/shared/api/types';
+import {
+  extractApiError,
+  type AIProviderProfile,
+  type AgyCLIStatus,
+  type ProviderTestResult,
+} from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
@@ -35,6 +41,7 @@ const VENDOR_PRESETS: VendorPreset[] = [
   { label: '内网 vLLM / OneAPI', vendor: 'openai_compatible', baseURL: 'http://127.0.0.1:8000/v1', model: 'Qwen2.5-Coder-32B', needKey: false },
   { label: 'Anthropic Claude', vendor: 'anthropic', baseURL: 'https://api.anthropic.com', model: 'claude-3-7-sonnet-latest', needKey: true },
   { label: 'Google Gemini', vendor: 'gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', needKey: true },
+  { label: 'Antigravity CLI (本机订阅)', vendor: 'antigravity_cli', baseURL: '', model: '', needKey: false },
 ];
 
 /** 多供应商与内网大模型管理弹窗（API Key AES-256-GCM 加密存储 + 隐私脱敏分级 + 一键连通测试） */
@@ -46,6 +53,8 @@ export function AIProviderModal() {
   const [editing, setEditing] = useState<Partial<AIProviderProfile> | null>(null);
   const [testing, setTesting] = useState(false);
   const [testRes, setTestRes] = useState<ProviderTestResult | null>(null);
+  const [agyStatus, setAgyStatus] = useState<AgyCLIStatus | null>(null);
+  const [checkingAgy, setCheckingAgy] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const providersQuery = useQuery({
@@ -60,6 +69,7 @@ export function AIProviderModal() {
 
   const applyPreset = (p: VendorPreset) => {
     setTestRes(null);
+    setAgyStatus(null);
     setEditing({
       name: p.label,
       vendor: p.vendor,
@@ -69,13 +79,32 @@ export function AIProviderModal() {
       privacy_mode: 'schema_only',
       temperature: 0.2,
       max_tokens: 2048,
-      timeout_sec: 60,
+      timeout_sec: p.vendor === 'antigravity_cli' ? 90 : 60,
       is_default: (providersQuery.data?.length ?? 0) === 0,
     });
   };
 
+  const handleCheckAgy = async () => {
+    setCheckingAgy(true);
+    try {
+      const { data, error } = await apiClient.GET('/api/v1/ai/agy/status', {
+        params: {
+          query: editing?.base_url?.trim() ? { bin_path: editing.base_url.trim() } : {},
+        },
+      });
+      if (error || !data) {
+        toast.error('检测 Antigravity CLI 失败', extractApiError(error));
+        return;
+      }
+      setAgyStatus(data);
+    } finally {
+      setCheckingAgy(false);
+    }
+  };
+
   const handleTest = async () => {
-    if (!editing?.base_url || !editing?.model) {
+    const isAgy = editing?.vendor === 'antigravity_cli';
+    if (!isAgy && (!editing?.base_url || !editing?.model)) {
       toast.warning('请先填写 Base URL 与模型名称');
       return;
     }
@@ -84,14 +113,14 @@ export function AIProviderModal() {
     try {
       const { data, error } = await apiClient.POST('/api/v1/ai/providers/test', {
         body: {
-          id: editing.id || undefined,
-          name: editing.name || '测试配置',
-          vendor: (editing.vendor ?? 'openai_compatible') as AIProviderProfile['vendor'],
-          base_url: editing.base_url,
-          model: editing.model,
-          api_key: editing.api_key || undefined,
-          privacy_mode: (editing.privacy_mode ?? 'schema_only') as AIProviderProfile['privacy_mode'],
-          is_default: Boolean(editing.is_default),
+          id: editing?.id || undefined,
+          name: editing?.name || '测试配置',
+          vendor: (editing?.vendor ?? 'openai_compatible') as AIProviderProfile['vendor'],
+          base_url: editing?.base_url ?? '',
+          model: editing?.model ?? '',
+          api_key: editing?.api_key || undefined,
+          privacy_mode: (editing?.privacy_mode ?? 'schema_only') as AIProviderProfile['privacy_mode'],
+          is_default: Boolean(editing?.is_default),
         },
       });
       if (error || !data) {
@@ -105,8 +134,9 @@ export function AIProviderModal() {
   };
 
   const handleSave = async () => {
-    if (!editing?.name?.trim() || !editing.base_url?.trim() || !editing.model?.trim()) {
-      toast.warning('请填写配置名称、Base URL 与模型名');
+    const isAgy = editing?.vendor === 'antigravity_cli';
+    if (!editing?.name?.trim() || (!isAgy && (!editing.base_url?.trim() || !editing.model?.trim()))) {
+      toast.warning(isAgy ? '请填写配置名称' : '请填写配置名称、Base URL 与模型名');
       return;
     }
     setSaving(true);
@@ -116,13 +146,13 @@ export function AIProviderModal() {
           id: editing.id || undefined,
           name: editing.name.trim(),
           vendor: (editing.vendor ?? 'openai_compatible') as AIProviderProfile['vendor'],
-          base_url: editing.base_url.trim(),
-          model: editing.model.trim(),
-          api_key: editing.api_key || undefined,
+          base_url: (editing.base_url ?? '').trim(),
+          model: (editing.model ?? '').trim(),
+          api_key: isAgy ? undefined : editing.api_key || undefined,
           privacy_mode: (editing.privacy_mode ?? 'schema_only') as AIProviderProfile['privacy_mode'],
           temperature: editing.temperature ?? 0.2,
           max_tokens: editing.max_tokens ?? 2048,
-          timeout_sec: editing.timeout_sec ?? 60,
+          timeout_sec: editing.timeout_sec ?? (isAgy ? 90 : 60),
           is_default: Boolean(editing.is_default),
         },
       });
@@ -217,45 +247,90 @@ export function AIProviderModal() {
                   <option value="ollama">本地 / 内网 Ollama</option>
                   <option value="anthropic">Anthropic Claude</option>
                   <option value="gemini">Google Gemini</option>
+                  <option value="antigravity_cli">Antigravity CLI（本机订阅，免 API Key）</option>
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[var(--text-secondary)]">模型名 (Model) *</span>
+                <span className="text-[var(--text-secondary)]">
+                  {editing.vendor === 'antigravity_cli' ? '模型名（留空用订阅默认）' : '模型名 (Model) *'}
+                </span>
                 <input
                   aria-label="模型名称"
                   value={editing.model ?? ''}
                   onChange={(e) => setEditing({ ...editing, model: e.target.value })}
-                  placeholder="如 deepseek-chat / qwen2.5-coder"
+                  placeholder={editing.vendor === 'antigravity_cli' ? '留空沿用 agy 默认订阅模型' : '如 deepseek-chat / qwen2.5-coder'}
                   className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
                 />
               </label>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1">
-                <span className="text-[var(--text-secondary)]">Base URL *</span>
-                <input
-                  aria-label="AI Base URL"
-                  value={editing.base_url ?? ''}
-                  onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
-                  placeholder="https://api.openai.com/v1"
-                  className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--text-secondary)] flex items-center gap-1">
-                  <KeyRound className="w-3 h-3" /> API Key（内网 Ollama 可留空；编辑留空保持原密钥）
-                </span>
-                <input
-                  aria-label="AI API Key"
-                  type="password"
-                  value={editing.api_key ?? ''}
-                  onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
-                  placeholder={editing.has_api_key ? `已加密保存 (${editing.api_key_masked})` : 'sk-...'}
-                  className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-              </label>
-            </div>
+            {editing.vendor === 'antigravity_cli' ? (
+              <div className="space-y-2">
+                <div className="flex items-end gap-2">
+                  <label className="flex-1 space-y-1">
+                    <span className="text-[var(--text-secondary)] flex items-center gap-1">
+                      <Terminal className="w-3 h-3" /> agy 可执行路径（留空自动从宿主机 PATH 查找）
+                    </span>
+                    <input
+                      aria-label="agy 可执行路径"
+                      value={editing.base_url ?? ''}
+                      onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
+                      placeholder="留空自动查找 agy，或填写 /usr/local/bin/agy"
+                      className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={checkingAgy}
+                    onClick={() => void handleCheckAgy()}
+                    className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer shrink-0"
+                  >
+                    {checkingAgy ? '检测中...' : '检测本机 agy'}
+                  </button>
+                </div>
+                {agyStatus && (
+                  <div
+                    className={`p-2 rounded border text-[11px] ${
+                      agyStatus.installed
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    }`}
+                  >
+                    <div className="font-medium">
+                      {agyStatus.installed ? `已检测到：${agyStatus.resolved_path}` : '未检测到 agy 命令'}
+                      {agyStatus.version ? ` (${agyStatus.version})` : ''}
+                    </div>
+                    {agyStatus.hint && <div className="mt-0.5 opacity-90">{agyStatus.hint}</div>}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="text-[var(--text-secondary)]">Base URL *</span>
+                  <input
+                    aria-label="AI Base URL"
+                    value={editing.base_url ?? ''}
+                    onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
+                    placeholder="https://api.openai.com/v1"
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--text-secondary)] flex items-center gap-1">
+                    <KeyRound className="w-3 h-3" /> API Key（内网 Ollama 可留空；编辑留空保持原密钥）
+                  </span>
+                  <input
+                    aria-label="AI API Key"
+                    type="password"
+                    value={editing.api_key ?? ''}
+                    onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
+                    placeholder={editing.has_api_key ? `已加密保存 (${editing.api_key_masked})` : 'sk-...'}
+                    className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                  />
+                </label>
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-2.5 items-center">
               <label className="space-y-1 col-span-2">
@@ -359,14 +434,16 @@ export function AIProviderModal() {
                         </span>
                       )}
                       <span className="px-1.5 py-0.2 rounded bg-[var(--bg-elevated)] font-mono-code text-[10px]">
-                        {p.model}
+                        {p.model || (p.vendor === 'antigravity_cli' ? '订阅默认模型' : '-')}
                       </span>
                       <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-400 text-[10px]">
                         {p.privacy_mode}
                       </span>
                     </div>
                     <div className="text-[11px] font-mono-code text-[var(--text-muted)] truncate">
-                      {p.base_url} {p.has_api_key ? `· Key: ${p.api_key_masked}` : '· 无需 Key'}
+                      {p.vendor === 'antigravity_cli'
+                        ? `${p.base_url || 'agy (PATH 自动查找)'} · 复用本机订阅`
+                        : `${p.base_url} ${p.has_api_key ? `· Key: ${p.api_key_masked}` : '· 无需 Key'}`}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">

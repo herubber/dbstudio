@@ -57,7 +57,8 @@
               "openai_compatible",
               "anthropic",
               "gemini",
-              "ollama"
+              "ollama",
+              "antigravity_cli"
             ],
             "type": "string"
           }
@@ -161,6 +162,31 @@
           "sessions",
           "locks",
           "collected_at_ms"
+        ],
+        "type": "object"
+      },
+      "AgyCLIStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "hint": {
+            "description": "安装或登录状态提示",
+            "type": "string"
+          },
+          "installed": {
+            "description": "本机是否检测到可执行 agy 二进制",
+            "type": "boolean"
+          },
+          "resolved_path": {
+            "description": "解析到的可执行文件绝对路径",
+            "type": "string"
+          },
+          "version": {
+            "description": "agy --version 输出",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installed"
         ],
         "type": "object"
       },
@@ -338,6 +364,198 @@
           "duration_ms",
           "tables",
           "post_sql"
+        ],
+        "type": "object"
+      },
+      "AuthAuditEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "client_ip": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "AuthAuditsHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "audits": {
+            "items": {
+              "$ref": "#/components/schemas/AuthAuditEntry"
+            },
+            "type": "array"
+          },
+          "lockouts": {
+            "items": {
+              "$ref": "#/components/schemas/LockoutEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "audits",
+          "lockouts"
+        ],
+        "type": "object"
+      },
+      "AuthDisablePasswordHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "description": "当前访问密码",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password"
+        ],
+        "type": "object"
+      },
+      "AuthIssueTokenHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ttl_days": {
+            "description": "令牌有效天数（默认 30 天，最大 365 天）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AuthIssueTokenHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expires_at_ms"
+        ],
+        "type": "object"
+      },
+      "AuthLoginHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "description": "访问密码",
+            "type": "string"
+          },
+          "username": {
+            "description": "登录用户名（单密码模式下可留空）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "AuthLoginHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Principal"
+          }
+        },
+        "required": [
+          "authenticated",
+          "expires_at_ms"
+        ],
+        "type": "object"
+      },
+      "AuthLogoutHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "AuthUnlockHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "要解除的锁定键（如 ip:1.2.3.4 或 user:admin；留空解除全部）",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AuthUpdatePasswordHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "description": "当前密码（首次开启时可留空）",
+            "type": "string"
+          },
+          "new_password": {
+            "description": "新密码（至少 4 位）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "AuthUsersListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin_admin": {
+            "type": "string"
+          },
+          "managed_by_env": {
+            "type": "boolean"
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/UserRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "users",
+          "builtin_admin",
+          "managed_by_env"
         ],
         "type": "object"
       },
@@ -958,6 +1176,9 @@
       "ChatAgentResponse": {
         "additionalProperties": false,
         "properties": {
+          "connection_draft": {
+            "$ref": "#/components/schemas/ConnectionDraft"
+          },
           "duration_ms": {
             "format": "int64",
             "type": "integer"
@@ -1727,6 +1948,93 @@
         ],
         "type": "object"
       },
+      "ConnectionDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "建议颜色标签",
+            "type": "string"
+          },
+          "database": {
+            "description": "默认数据库 / 服务名",
+            "type": "string"
+          },
+          "driver": {
+            "description": "识别出的 DBStudio 方言/驱动 ID",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "SQLite 等嵌入式库文件路径",
+            "type": "string"
+          },
+          "group": {
+            "description": "建议分组名称",
+            "type": "string"
+          },
+          "host": {
+            "description": "数据库主机地址",
+            "type": "string"
+          },
+          "name": {
+            "description": "建议连接名称",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "附加驱动参数",
+            "type": "object"
+          },
+          "password": {
+            "description": "仅本地规则解析时可直接填入；云端 AI 模式永不外发或回传密码",
+            "type": "string"
+          },
+          "port": {
+            "description": "数据库端口",
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "description": "解析来源：rule 本地零网络规则 / llm AI 自然语言理解",
+            "enum": [
+              "rule",
+              "llm"
+            ],
+            "type": "string"
+          },
+          "ssh": {
+            "$ref": "#/components/schemas/SSHConfig",
+            "description": "识别出的 SSH 跳板机隧道配置"
+          },
+          "ssl_mode": {
+            "description": "建议 SSL 模式（disable/prefer/require/verify-ca/verify-full）",
+            "type": "string"
+          },
+          "summary": {
+            "description": "解析摘要说明",
+            "type": "string"
+          },
+          "username": {
+            "description": "登录用户名",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "需要人工核对或补填的提示",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "driver",
+          "source",
+          "warnings"
+        ],
+        "type": "object"
+      },
       "ConnectionProfile": {
         "additionalProperties": false,
         "properties": {
@@ -1780,6 +2088,14 @@
             "description": "连接显示名称（不可重名）",
             "type": "string"
           },
+          "owner_user_id": {
+            "description": "所属用户 ID（私有连接及审计归属）",
+            "type": "string"
+          },
+          "owner_username": {
+            "description": "所属用户名",
+            "type": "string"
+          },
           "params": {
             "additionalProperties": {
               "type": "string"
@@ -1811,6 +2127,14 @@
           },
           "username": {
             "description": "登录用户名",
+            "type": "string"
+          },
+          "visibility": {
+            "description": "可见性：shared 团队共享 / private 个人私有",
+            "enum": [
+              "shared",
+              "private"
+            ],
             "type": "string"
           }
         },
@@ -1867,6 +2191,33 @@
           "source_dialect",
           "target_dialect",
           "source_sql"
+        ],
+        "type": "object"
+      },
+      "CreateUserInput": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password",
+          "role"
         ],
         "type": "object"
       },
@@ -3175,6 +3526,51 @@
           "filename",
           "table_count",
           "content"
+        ],
+        "type": "object"
+      },
+      "DiskUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "是否成功采集到磁盘容量",
+            "type": "boolean"
+          },
+          "free_bytes": {
+            "description": "普通用户可用剩余空间（字节）",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "探测目录路径（非管理员展示为脱敏标识）",
+            "type": "string"
+          },
+          "total_bytes": {
+            "description": "文件系统总容量（字节）",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used_bytes": {
+            "description": "已使用空间（字节）",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used_percent": {
+            "description": "磁盘使用率（0~100）",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path",
+          "total_bytes",
+          "free_bytes",
+          "used_bytes",
+          "used_percent",
+          "available"
         ],
         "type": "object"
       },
@@ -4963,6 +5359,84 @@
         ],
         "type": "object"
       },
+      "LockoutEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "fail_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "key": {
+            "description": "锁定键（ip:\u003c地址\u003e 或 user:\u003c账号\u003e）",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ip",
+              "user"
+            ],
+            "type": "string"
+          },
+          "locked_until_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "remaining_secs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "target",
+          "fail_count",
+          "remaining_secs",
+          "locked_until_ms"
+        ],
+        "type": "object"
+      },
+      "MCPInfoHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_write": {
+            "description": "当前 HTTP MCP 是否放行写工具",
+            "type": "boolean"
+          },
+          "auth_enabled": {
+            "description": "是否已启用访问认证",
+            "type": "boolean"
+          },
+          "data_dir": {
+            "description": "当前本地加密配置库目录",
+            "type": "string"
+          },
+          "executable_path": {
+            "description": "当前 dbstudio 二进制绝对路径",
+            "type": "string"
+          },
+          "http_enabled": {
+            "description": "当前 serve 实例是否启用了 Streamable HTTP /mcp",
+            "type": "boolean"
+          },
+          "http_endpoint": {
+            "description": "相对站点根的 MCP HTTP 端点路径",
+            "type": "string"
+          }
+        },
+        "required": [
+          "executable_path",
+          "data_dir",
+          "http_enabled",
+          "http_endpoint",
+          "allow_write",
+          "auth_enabled"
+        ],
+        "type": "object"
+      },
       "NL2SQLRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5289,6 +5763,38 @@
           "name",
           "mode",
           "value"
+        ],
+        "type": "object"
+      },
+      "ParseConnectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "JDBC/DSN 连接串或自然语言描述",
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "use_ai": {
+            "description": "本地规则无法识别时是否调用已配置 AI 模型解析（默认 true）",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "ParseConnectionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/ConnectionDraft"
+          }
+        },
+        "required": [
+          "draft"
         ],
         "type": "object"
       },
@@ -5644,6 +6150,34 @@
         ],
         "type": "object"
       },
+      "Principal": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "display_name",
+          "role"
+        ],
+        "type": "object"
+      },
       "ProbeResult": {
         "additionalProperties": false,
         "properties": {
@@ -5838,6 +6372,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
           },
           "progress_pct": {
             "format": "int64",
@@ -6305,6 +6845,12 @@
           "id": {
             "type": "string"
           },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
           "rows_affected": {
             "format": "int64",
             "type": "integer"
@@ -6339,6 +6885,12 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
             "type": "string"
           },
           "sql": {
@@ -7236,6 +7788,79 @@
         ],
         "type": "object"
       },
+      "Status": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "description": "当前请求是否已通过认证",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "是否已启用访问认证",
+            "type": "boolean"
+          },
+          "managed_by_env": {
+            "description": "内置管理员密码是否由启动参数/环境变量锁定",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "当前认证模式",
+            "enum": [
+              "disabled",
+              "env",
+              "web",
+              "multi_user"
+            ],
+            "type": "string"
+          },
+          "require_username": {
+            "description": "登录页是否需要输入用户名（仅内置单密码时为 false，存在多账号时自动为 true）",
+            "type": "boolean"
+          },
+          "session_ttl_seconds": {
+            "description": "单次登录会话有效期（秒）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Principal",
+            "description": "当前已登录用户身份摘要"
+          }
+        },
+        "required": [
+          "enabled",
+          "authenticated",
+          "managed_by_env",
+          "require_username",
+          "mode",
+          "session_ttl_seconds"
+        ],
+        "type": "object"
+      },
+      "StorageStatusResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "disk": {
+            "$ref": "#/components/schemas/DiskUsage"
+          },
+          "max_upload_mb": {
+            "description": "单次上传上限（MB，0 表示仅按磁盘安全水位保护）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "min_free_disk_mb": {
+            "description": "允许上传的最低磁盘剩余安全线（MB）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "disk",
+          "max_upload_mb",
+          "min_free_disk_mb"
+        ],
+        "type": "object"
+      },
       "SyncProfileDeleteResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -8103,6 +8728,28 @@
         ],
         "type": "object"
       },
+      "UpdateUserInput": {
+        "additionalProperties": false,
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UserPrivilegeMatrix": {
         "additionalProperties": false,
         "properties": {
@@ -8122,6 +8769,56 @@
         "required": [
           "dialect",
           "users"
+        ],
+        "type": "object"
+      },
+      "UserRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_login_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "type": "string"
+          },
+          "token_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role",
+          "disabled",
+          "token_version",
+          "created_at_ms",
+          "updated_at_ms"
         ],
         "type": "object"
       },
@@ -8400,6 +9097,49 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/ai/agy/status": {
+      "get": {
+        "operationId": "ai-agy-status",
+        "parameters": [
+          {
+            "description": "可选自定义 agy 可执行文件绝对路径",
+            "explode": false,
+            "in": "query",
+            "name": "bin_path",
+            "schema": {
+              "description": "可选自定义 agy 可执行文件绝对路径",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyCLIStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "探测服务端宿主机 Antigravity CLI (agy) 安装与版本状态（仅管理员）",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/assist": {
       "post": {
         "operationId": "ai-assist-sql",
@@ -8605,6 +9345,47 @@
         ]
       }
     },
+    "/api/v1/ai/parse-connection": {
+      "post": {
+        "operationId": "ai-parse-connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParseConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParseConnectionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "智能解析 JDBC/DSN 连接串或自然语言描述，输出结构化连接草稿",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/providers": {
       "get": {
         "operationId": "ai-providers-list",
@@ -8710,7 +9491,7 @@
             "description": "Error"
           }
         },
-        "summary": "测试 AI 模型供应商 Base URL / Key / 模型连通性",
+        "summary": "测试 AI 模型供应商 Base URL / Key / 模型连通性（仅管理员）",
         "tags": [
           "ai"
         ]
@@ -8744,9 +9525,493 @@
             "description": "Error"
           }
         },
-        "summary": "删除 AI 供应商配置",
+        "summary": "删除 AI 供应商配置（仅管理员）",
         "tags": [
           "ai"
+        ]
+      }
+    },
+    "/api/v1/auth/api-token": {
+      "post": {
+        "operationId": "auth-issue-api-token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthIssueTokenHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthIssueTokenHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "签发用于 CLI 或远程 Streamable HTTP MCP 客户端的 Bearer Token",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/audits": {
+      "get": {
+        "operationId": "auth-list-audits",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 80,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthAuditsHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询登录安全审计日志与当前防爆破锁定条目（仅管理员）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/disable": {
+      "post": {
+        "operationId": "auth-disable-password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthDisablePasswordHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLogoutHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "关闭 Web 端单密码验证（仅限管理员且无其他启用成员时）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "operationId": "auth-login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthLoginHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLoginHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "统一登录（兼容单密码省略用户名与多账号登录，带四维防爆破保护）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "auth-logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLogoutHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "退出登录并清除浏览器会话 Cookie",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password": {
+      "post": {
+        "operationId": "auth-update-password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthUpdatePasswordHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLoginHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "修改当前账号登录密码或首次开启单密码保护",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/status": {
+      "get": {
+        "operationId": "auth-status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询当前认证模式（关闭/单密码/多账号）与已登录用户身份",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/unlock": {
+      "post": {
+        "operationId": "auth-unlock",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthUnlockHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "手动解除指定 IP/账号（或全部）的防爆破锁定（仅管理员）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/users": {
+      "get": {
+        "operationId": "auth-list-users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthUsersListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出全部多账号用户（仅管理员）",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "auth-create-user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "创建新的成员或管理员账号（仅管理员）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/users/{user_id}": {
+      "delete": {
+        "operationId": "auth-delete-user",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定成员账号（仅管理员）",
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "auth-update-user",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "更新用户角色、展示名、禁用态或重置密码（仅管理员）",
+        "tags": [
+          "auth"
         ]
       }
     },
@@ -9667,7 +10932,7 @@
             "description": "Error"
           }
         },
-        "summary": "新建或更新数据库连接配置（AES-256-GCM 加密凭据）",
+        "summary": "新建或更新数据库连接配置（AES-256-GCM 加密凭据，支持团队共享与个人私有隔离）",
         "tags": [
           "Connections"
         ]
@@ -10499,7 +11764,7 @@
             "description": "Error"
           }
         },
-        "summary": "清空全部 SQL 执行历史",
+        "summary": "清空当前用户的 SQL 执行历史",
         "tags": [
           "History"
         ]
@@ -10525,6 +11790,16 @@
               "default": 100,
               "format": "int64",
               "type": "integer"
+            }
+          },
+          {
+            "description": "仅管理员有效：是否查看全员 SQL 执行历史",
+            "explode": false,
+            "in": "query",
+            "name": "all",
+            "schema": {
+              "description": "仅管理员有效：是否查看全员 SQL 执行历史",
+              "type": "boolean"
             }
           }
         ],
@@ -10705,6 +11980,37 @@
         "summary": "中止正在运行的后台任务",
         "tags": [
           "Jobs"
+        ]
+      }
+    },
+    "/api/v1/mcp/info": {
+      "get": {
+        "operationId": "mcp-info",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPInfoHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取 DBStudio 内置 MCP Server 接入配置元信息（仅管理员）",
+        "tags": [
+          "mcp"
         ]
       }
     },
@@ -13031,7 +14337,7 @@
             "description": "Error"
           }
         },
-        "summary": "列出已收藏的常用 SQL 片段",
+        "summary": "列出当前用户已收藏的常用 SQL 片段",
         "tags": [
           "Snippets"
         ]
@@ -13070,7 +14376,7 @@
             "description": "Error"
           }
         },
-        "summary": "新建或更新 SQL 收藏片段",
+        "summary": "新建或更新当前用户的 SQL 收藏片段",
         "tags": [
           "Snippets"
         ]
@@ -13143,6 +14449,37 @@
           }
         },
         "summary": "获取系统版本、平台架构与能力清单",
+        "tags": [
+          "System"
+        ]
+      }
+    },
+    "/api/v1/system/storage": {
+      "get": {
+        "operationId": "getSystemStorage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageStatusResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询服务端数据与上传目录所在磁盘剩余空间及单次上传限额",
         "tags": [
           "System"
         ]

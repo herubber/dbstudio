@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dialect"
 )
@@ -94,7 +96,9 @@ func (s *Server) registerConnectionRoutes() {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
-		list, err := s.store.ListConnections(ctx)
+		actor := principalFromContext(ctx)
+		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+		list, err := s.store.ListConnectionsForUser(ctx, actor.UserID, !authOn)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -107,13 +111,18 @@ func (s *Server) registerConnectionRoutes() {
 		OperationID: "saveConnection",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/connections",
-		Summary:     "新建或更新数据库连接配置（AES-256-GCM 加密凭据）",
+		Summary:     "新建或更新数据库连接配置（AES-256-GCM 加密凭据，支持团队共享与个人私有隔离）",
 		Tags:        []string{"Connections"},
 	}, func(ctx context.Context, req *SaveConnectionRequest) (*ConnectionResponse, error) {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
-		saved, err := s.store.SaveConnection(ctx, req.Body)
+		actor := principalFromContext(ctx)
+		prof := req.Body.Clone()
+		if err := s.validateConnectionWritePermission(ctx, actor, &prof); err != nil {
+			return nil, mapHumaError(err)
+		}
+		saved, err := s.store.SaveConnection(ctx, prof)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -129,6 +138,16 @@ func (s *Server) registerConnectionRoutes() {
 	}, func(ctx context.Context, req *ConnIDPath) (*DeleteConnectionResponse, error) {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		if !actor.IsAdmin() {
+			existing, gErr := s.store.GetConnection(ctx, req.ConnID)
+			if gErr != nil {
+				return nil, mapHumaError(gErr)
+			}
+			if existing.Visibility != "private" || existing.OwnerUserID != actor.UserID {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "普通成员仅可删除自己的个人私有连接，团队共享连接需管理员操作", nil))
+			}
 		}
 		if err := s.store.DeleteConnection(ctx, req.ConnID); err != nil {
 			return nil, mapHumaError(err)
@@ -156,6 +175,16 @@ func (s *Server) registerConnectionRoutes() {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
+		actor := principalFromContext(ctx)
+		if !actor.IsAdmin() {
+			existing, gErr := s.store.GetConnection(ctx, req.ConnID)
+			if gErr != nil {
+				return nil, mapHumaError(gErr)
+			}
+			if existing.Visibility != "private" || existing.OwnerUserID != actor.UserID {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "普通成员仅可克隆自己的私有连接（禁止克隆团队共享凭据）", nil))
+			}
+		}
 		cloned, err := s.store.CloneConnection(ctx, req.ConnID, req.Body.Name)
 		if err != nil {
 			return nil, mapHumaError(err)
@@ -173,10 +202,17 @@ func (s *Server) registerConnectionRoutes() {
 		if s.drivers == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "驱动注册表未初始化", nil))
 		}
+		actor := principalFromContext(ctx)
 		profile := req.Body.Clone()
-		// 编辑已有连接测试时，若密码或私钥留空，自动补齐已加密保存的凭据
+		if err := s.validateConnectionLocalPaths(actor, profile); err != nil {
+			return nil, mapHumaError(err)
+		}
+		// 编辑已有连接测试时，若密码或私钥留空，自动补齐已加密保存的凭据（严格校验归属防止借壳探测他人凭据）
 		if profile.ConnID != "" && s.store != nil {
 			if stored, err := s.store.GetConnectionWithSecrets(ctx, profile.ConnID); err == nil {
+				if !actor.IsAdmin() && stored.Visibility == "private" && stored.OwnerUserID != actor.UserID {
+					return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权访问他人的私有连接", nil))
+				}
 				if profile.Password == "" {
 					profile.Password = stored.Password
 				}
@@ -213,7 +249,25 @@ func (s *Server) registerConnectionRoutes() {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
-		imported, skipped, err := s.store.ImportConnections(ctx, req.Body.Connections, req.Body.RenameOnConflict)
+		actor := principalFromContext(ctx)
+		conns := make([]core.ConnectionProfile, 0, len(req.Body.Connections))
+		for _, item := range req.Body.Connections {
+			cp := item.Clone()
+			if err := s.validateConnectionLocalPaths(actor, cp); err != nil {
+				return nil, mapHumaError(err)
+			}
+			if !actor.IsAdmin() {
+				cp.Visibility = "private"
+				cp.OwnerUserID = actor.UserID
+				cp.OwnerUsername = actor.Username
+			} else if cp.Visibility == "" {
+				cp.Visibility = "shared"
+				cp.OwnerUserID = actor.UserID
+				cp.OwnerUsername = actor.Username
+			}
+			conns = append(conns, cp)
+		}
+		imported, skipped, err := s.store.ImportConnections(ctx, conns, req.Body.RenameOnConflict)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -228,4 +282,86 @@ func (s *Server) registerConnectionRoutes() {
 		resp.Body.Skipped = skipped
 		return resp, nil
 	})
+}
+
+// validateConnectionWritePermission 校验新建/编辑连接的可见性归属与本地路径安全限制
+func (s *Server) validateConnectionWritePermission(ctx context.Context, actor auth.Principal, prof *core.ConnectionProfile) error {
+	if err := s.validateConnectionLocalPaths(actor, *prof); err != nil {
+		return err
+	}
+	isUpdate := strings.TrimSpace(prof.ConnID) != ""
+	if isUpdate {
+		existing, err := s.store.GetConnection(ctx, prof.ConnID)
+		if err == nil {
+			if !actor.IsAdmin() && (existing.Visibility != "private" || existing.OwnerUserID != actor.UserID) {
+				return core.NewError(core.CodeForbidden, "普通成员仅可编辑自己的个人私有连接，团队共享连接需管理员修改", nil)
+			}
+			// 保留原归属，非管理员强制保持私有
+			if !actor.IsAdmin() {
+				prof.Visibility = "private"
+				prof.OwnerUserID = actor.UserID
+				prof.OwnerUsername = actor.Username
+			} else {
+				if prof.Visibility == "" {
+					prof.Visibility = existing.Visibility
+				}
+				if prof.OwnerUserID == "" {
+					prof.OwnerUserID = existing.OwnerUserID
+					prof.OwnerUsername = existing.OwnerUsername
+				}
+			}
+			return nil
+		}
+	}
+
+	// 新建连接
+	if !actor.IsAdmin() {
+		prof.Visibility = "private"
+		prof.OwnerUserID = actor.UserID
+		prof.OwnerUsername = actor.Username
+		return nil
+	}
+	if prof.Visibility != "private" {
+		prof.Visibility = "shared"
+	}
+	if prof.OwnerUserID == "" {
+		prof.OwnerUserID = actor.UserID
+		prof.OwnerUsername = actor.Username
+	}
+	return nil
+}
+
+// validateConnectionLocalPaths 在启用多用户认证时禁止普通成员使用宿主机本地文件路径（防本机文件探测/越权读库）
+func (s *Server) validateConnectionLocalPaths(actor auth.Principal, prof core.ConnectionProfile) error {
+	if actor.IsAdmin() || s.cfg.AllowLocalPaths {
+		return nil
+	}
+	authOn := s.auth != nil && s.auth.IsEnabled(context.Background())
+	if !authOn {
+		return nil
+	}
+	if prof.Driver == core.DialectSQLite {
+		fp := strings.TrimSpace(prof.FilePath)
+		if fp == "" {
+			fp = strings.TrimSpace(prof.Database)
+		}
+		if fp != "" && fp != ":memory:" {
+			return core.NewError(core.CodeForbidden, "出于安全策略，普通成员不允许直接连接服务端本地 SQLite 文件路径（仅管理员可配置）", nil)
+		}
+	}
+	isLocalFileRef := func(v string) bool {
+		t := strings.TrimSpace(v)
+		return t != "" && !strings.Contains(t, "-----BEGIN ")
+	}
+	if prof.SSL != nil {
+		if isLocalFileRef(prof.SSL.CA) || isLocalFileRef(prof.SSL.ClientCert) || isLocalFileRef(prof.SSL.ClientKey) {
+			return core.NewError(core.CodeForbidden, "出于安全策略，普通成员配置 SSL 证书/私钥时请直接粘贴 PEM 内容，禁止填写服务端本地文件路径", nil)
+		}
+	}
+	if prof.SSH != nil && prof.SSH.Enabled && prof.SSH.Auth == core.SSHAuthKey {
+		if isLocalFileRef(prof.SSH.Secret) {
+			return core.NewError(core.CodeForbidden, "出于安全策略，普通成员配置 SSH 私钥时请直接粘贴 PEM 私钥内容，禁止填写服务端本地文件路径", nil)
+		}
+	}
+	return nil
 }

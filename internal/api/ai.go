@@ -57,6 +57,22 @@ type AIAssistSQLHTTPRequest struct {
 	Body ai.AssistSQLRequest
 }
 
+type AIParseConnectionHTTPRequest struct {
+	Body ai.ParseConnectionRequest
+}
+
+type AIParseConnectionHTTPResponse struct {
+	Body ai.ParseConnectionResponse
+}
+
+type AgyCLIStatusHTTPRequest struct {
+	BinPath string `query:"bin_path" doc:"可选自定义 agy 可执行文件绝对路径"`
+}
+
+type AgyCLIStatusHTTPResponse struct {
+	Body ai.AgyCLIStatus
+}
+
 func (s *Server) registerAIRoutes() {
 	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "ai-providers-list",
@@ -84,6 +100,9 @@ func (s *Server) registerAIRoutes() {
 		Summary:     "新增或更新 AI 供应商配置（API Key 经 AES-256-GCM 加密落盘）",
 		Tags:        []string{"ai"},
 	}, func(ctx context.Context, input *SaveAIProviderHTTPRequest) (*AIProviderHTTPResponse, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
 		if s.ai == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "AI 网关未初始化", nil))
 		}
@@ -98,9 +117,12 @@ func (s *Server) registerAIRoutes() {
 		OperationID: "ai-providers-delete",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/ai/providers/{provider_id}",
-		Summary:     "删除 AI 供应商配置",
+		Summary:     "删除 AI 供应商配置（仅管理员）",
 		Tags:        []string{"ai"},
 	}, func(ctx context.Context, req *AIProviderIDPath) (*struct{}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
 		if s.ai == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "AI 网关未初始化", nil))
 		}
@@ -114,9 +136,12 @@ func (s *Server) registerAIRoutes() {
 		OperationID: "ai-providers-test",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/ai/providers/test",
-		Summary:     "测试 AI 模型供应商 Base URL / Key / 模型连通性",
+		Summary:     "测试 AI 模型供应商 Base URL / Key / 模型连通性（仅管理员）",
 		Tags:        []string{"ai"},
 	}, func(ctx context.Context, input *SaveAIProviderHTTPRequest) (*AIProviderTestHTTPResponse, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
 		if s.ai == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "AI 网关未初始化", nil))
 		}
@@ -206,5 +231,35 @@ func (s *Server) registerAIRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &AIChatHTTPResponse{Body: *rep}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "ai-parse-connection",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ai/parse-connection",
+		Summary:     "智能解析 JDBC/DSN 连接串或自然语言描述，输出结构化连接草稿",
+		Tags:        []string{"ai"},
+	}, func(ctx context.Context, input *AIParseConnectionHTTPRequest) (*AIParseConnectionHTTPResponse, error) {
+		if s.ai == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "AI 网关未初始化", nil))
+		}
+		rep, err := s.ai.ParseConnection(ctx, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &AIParseConnectionHTTPResponse{Body: *rep}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "ai-agy-status",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ai/agy/status",
+		Summary:     "探测服务端宿主机 Antigravity CLI (agy) 安装与版本状态（仅管理员）",
+		Tags:        []string{"ai"},
+	}, func(ctx context.Context, input *AgyCLIStatusHTTPRequest) (*AgyCLIStatusHTTPResponse, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		return &AgyCLIStatusHTTPResponse{Body: ai.CheckAgyCLI(ctx, input.BinPath)}, nil
 	})
 }

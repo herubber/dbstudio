@@ -22,7 +22,37 @@ type ToolTrace struct {
 	Blocked   bool   `json:"blocked,omitempty"`
 }
 
-// buildDatabaseTools 声明暴露给 LLM 的 4 个受控只读 Function Calling 工具
+// buildConnectionAssistTools 声明无需绑定已有数据库会话即可使用的建连提案工具
+func buildConnectionAssistTools() []ToolDef {
+	return []ToolDef{
+		{
+			Name:        "propose_connection",
+			Description: "当用户希望新建或添加数据库连接时调用此工具，生成结构化连接草稿供前端弹窗预填并由用户人工确认保存（禁止包含密码）",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":      map[string]any{"type": "string", "description": "建议的连接显示名称"},
+					"driver":    map[string]any{"type": "string", "description": "驱动方言 ID，如 postgres/mysql/mariadb/mssql/oracle/sqlite/dm/kingbase/opengauss/clickhouse"},
+					"host":      map[string]any{"type": "string", "description": "数据库主机 IP 或域名"},
+					"port":      map[string]any{"type": "integer", "description": "数据库端口"},
+					"username":  map[string]any{"type": "string", "description": "数据库用户名"},
+					"database":  map[string]any{"type": "string", "description": "默认数据库名或服务名"},
+					"file_path": map[string]any{"type": "string", "description": "SQLite 文件路径"},
+					"ssl_mode":  map[string]any{"type": "string", "description": "SSL 模式：disable/prefer/require/verify-ca/verify-full"},
+					"group":     map[string]any{"type": "string", "description": "分组名称（如 生产/测试/开发）"},
+					"ssh_host":  map[string]any{"type": "string", "description": "可选 SSH 跳板机地址"},
+					"ssh_port":  map[string]any{"type": "integer", "description": "可选 SSH 端口（默认 22）"},
+					"ssh_user":  map[string]any{"type": "string", "description": "可选 SSH 用户名"},
+					"ssh_auth":  map[string]any{"type": "string", "description": "可选 SSH 认证方式：password 或 key"},
+					"summary":   map[string]any{"type": "string", "description": "一句中文摘要"},
+				},
+				"required": []string{"driver"},
+			},
+		},
+	}
+}
+
+// buildDatabaseTools 声明暴露给 LLM 的受控只读 Function Calling 工具
 func buildDatabaseTools(privacyMode string) []ToolDef {
 	tools := []ToolDef{
 		{
@@ -75,6 +105,11 @@ func buildDatabaseTools(privacyMode string) []ToolDef {
 		})
 	}
 	return tools
+}
+
+// IsReadOnlySQL 词法级严格只读安全闸门：拦截任何写操作、DDL、多语句分号注入与写锁子句（供 AI 与 MCP 共享复用）
+func IsReadOnlySQL(raw string) (bool, string) {
+	return isReadOnlySQL(raw)
 }
 
 // isReadOnlySQL 词法级严格只读安全闸门：拦截任何写操作、DDL、多语句分号注入与写锁子句
@@ -157,6 +192,18 @@ func (s *Service) executeTool(
 	trace = ToolTrace{
 		ToolName:  tc.Name,
 		Arguments: tc.Arguments,
+	}
+	if tc.Name == "propose_connection" {
+		var rawArgs map[string]any
+		_ = json.Unmarshal([]byte(tc.Arguments), &rawArgs)
+		draft := draftFromToolArgs(rawArgs)
+		trace.Summary = fmt.Sprintf("已生成连接草稿：%s (%s://%s:%d/%s)，等待用户在表单确认保存",
+			draft.Name, draft.Driver, draft.Host, draft.Port, draft.Database)
+		return toJSONString(map[string]any{
+			"status": "draft_ready",
+			"draft":  draft,
+			"note":   "已将连接草稿卡片发送给前端，请提示用户点击「填入并创建连接」补填密码并保存。",
+		}), trace
 	}
 	if sessID == "" {
 		trace.Blocked = true

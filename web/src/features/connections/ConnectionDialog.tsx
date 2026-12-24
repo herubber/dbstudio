@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Loader2, Plug, Plus, Search, Shield, Terminal, Trash2 } from 'lucide-react';
+import { CheckCircle2, Loader2, Plug, Plus, Search, Shield, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { extractApiError, type ConnectionProfile, type DialectSpec } from '@/shared/api/types';
+import {
+  extractApiError,
+  type ConnectionDraft,
+  type ConnectionProfile,
+  type DialectSpec,
+} from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
+import { useAuthStore } from '@/features/auth/AuthGate';
 
 const COLOR_PRESETS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', ''];
 const CATEGORIES = ['全部', '主流', '国产信创', '分布式/分析', '传统商业/ODBC'] as const;
@@ -21,7 +27,10 @@ interface ParamRow {
 export function ConnectionDialog() {
   const open = useWorkbenchStore((s) => s.connDialogOpen);
   const editingConnId = useWorkbenchStore((s) => s.editingConnId);
+  const draftPrefill = useWorkbenchStore((s) => s.connDraftPrefill);
   const closeDialog = useWorkbenchStore((s) => s.closeConnectionDialog);
+  const authStatus = useAuthStore((s) => s.status);
+  const isAdmin = !authStatus.enabled || authStatus.user?.role === 'admin';
   const queryClient = useQueryClient();
 
   const dialectsQuery = useQuery({
@@ -51,6 +60,9 @@ export function ConnectionDialog() {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testInfo, setTestInfo] = useState<string | null>(null);
+  const [smartInput, setSmartInput] = useState('');
+  const [parsingSmart, setParsingSmart] = useState(false);
+  const [draftNotice, setDraftNotice] = useState<{ summary?: string; warnings: string[] } | null>(null);
 
   // 表单字段
   const [driver, setDriver] = useState('mysql');
@@ -64,6 +76,7 @@ export function ConnectionDialog() {
   const [filePath, setFilePath] = useState('');
   const [group, setGroup] = useState('');
   const [color, setColor] = useState('');
+  const [visibility, setVisibility] = useState<'shared' | 'private'>('shared');
   const [quoteMode, setQuoteMode] = useState<'auto' | 'always' | 'never'>('auto');
 
   const [sslMode, setSslMode] = useState<'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full'>('disable');
@@ -84,11 +97,77 @@ export function ConnectionDialog() {
     [dialects, driver],
   );
 
-  // 打开弹窗时初始化新建或回填编辑态
+  const applyDraftToForm = (d: ConnectionDraft) => {
+    setDriver(d.driver || 'postgres');
+    setName(d.name || '');
+    setHost(d.host || '127.0.0.1');
+    setPort(d.port || 0);
+    setUsername(d.username || '');
+    setPassword(d.password || '');
+    setHasSavedPwd(false);
+    setDatabase(d.database || '');
+    setFilePath(d.file_path || '');
+    setGroup(d.group || '');
+    setColor(d.color || '');
+    setQuoteMode('auto');
+    const validSSL = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'] as const;
+    setSslMode(
+      validSSL.includes(d.ssl_mode as (typeof validSSL)[number])
+        ? (d.ssl_mode as (typeof validSSL)[number])
+        : 'disable',
+    );
+    setSslCA('');
+    if (d.ssh?.enabled || d.ssh?.host) {
+      setSshEnabled(true);
+      setSshHost(d.ssh.host || '');
+      setSshPort(d.ssh.port || 22);
+      setSshUser(d.ssh.username || 'root');
+      setSshAuth(d.ssh.auth === 'key' ? 'key' : 'password');
+      setSshSecret('');
+      setSshPassphrase('');
+    } else {
+      setSshEnabled(false);
+      setSshHost('');
+      setSshPort(22);
+      setSshUser('root');
+      setSshAuth('password');
+      setSshSecret('');
+      setSshPassphrase('');
+    }
+    const entries = Object.entries(d.params ?? {});
+    setParamRows(entries.map(([key, value]) => ({ key, value })));
+    setDraftNotice({
+      summary: d.summary || (d.source === 'rule' ? '已通过本地规则解析连接串' : '已由 AI 生成连接草稿'),
+      warnings: d.warnings ?? [],
+    });
+  };
+
+  const handleSmartParse = async () => {
+    const raw = smartInput.trim();
+    if (!raw || parsingSmart) return;
+    setParsingSmart(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/ai/parse-connection', {
+        body: { input: raw, use_ai: true },
+      });
+      if (error || !data) {
+        toast.error('智能识别连接失败', extractApiError(error));
+        return;
+      }
+      applyDraftToForm(data.draft);
+      toast.success(data.draft.source === 'rule' ? '已通过本地规则填充连接表单' : '已通过 AI 填充连接草稿，请核对并补填密码');
+    } finally {
+      setParsingSmart(false);
+    }
+  };
+
+  // 打开弹窗时初始化新建、草稿预填或回填编辑态
   useEffect(() => {
     if (!open) return;
     setTestInfo(null);
     setActiveTab('general');
+    setSmartInput('');
+    setDraftNotice(null);
 
     const existing = editingConnId
       ? connsQuery.data?.find((c) => c.conn_id === editingConnId)
@@ -106,6 +185,7 @@ export function ConnectionDialog() {
       setFilePath(existing.file_path ?? '');
       setGroup(existing.group ?? '');
       setColor(existing.color ?? '');
+      setVisibility(existing.visibility === 'private' ? 'private' : 'shared');
       setQuoteMode(existing.identifier_quote_mode ?? 'auto');
       setSslMode(existing.ssl?.mode ?? 'disable');
       setSslCA(existing.ssl?.ca ?? '');
@@ -118,6 +198,8 @@ export function ConnectionDialog() {
       setSshPassphrase('');
       const entries = Object.entries(existing.params ?? {});
       setParamRows(entries.map(([key, value]) => ({ key, value })));
+    } else if (draftPrefill) {
+      applyDraftToForm(draftPrefill);
     } else {
       setDriver('mysql');
       setName('');
@@ -130,6 +212,7 @@ export function ConnectionDialog() {
       setFilePath('');
       setGroup('');
       setColor('');
+      setVisibility(isAdmin ? 'shared' : 'private');
       setQuoteMode('auto');
       setSslMode('disable');
       setSslCA('');
@@ -142,7 +225,7 @@ export function ConnectionDialog() {
       setSshPassphrase('');
       setParamRows([]);
     }
-  }, [open, editingConnId, connsQuery.data]);
+  }, [open, editingConnId, draftPrefill, connsQuery.data]);
 
   const filteredDialects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -186,6 +269,7 @@ export function ConnectionDialog() {
       file_path: selectedSpec?.form === 'sqlite' ? filePath.trim() : undefined,
       group: group.trim() || undefined,
       color: color || undefined,
+      visibility: isAdmin ? visibility : 'private',
       identifier_quote_mode: quoteMode,
       params: Object.keys(params).length > 0 ? params : undefined,
       ssl: sslMode !== 'disable' ? { mode: sslMode, ca: sslCA.trim() || undefined } : { mode: 'disable' },
@@ -256,6 +340,46 @@ export function ConnectionDialog() {
       title={editingConnId ? '编辑数据库连接' : '新建数据库连接（支持 47 种主流与国产库）'}
       widthClass="max-w-4xl"
     >
+      {/* 智能粘贴连接串 / 自然语言 AI 识别快捷条（新建态显示） */}
+      {!editingConnId && (
+        <div className="mb-3 p-2.5 rounded-lg border border-purple-500/30 bg-purple-500/5 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            <input
+              value={smartInput}
+              onChange={(e) => setSmartInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSmartParse();
+                }
+              }}
+              placeholder="粘贴 JDBC/DSN 连接串，或自然语言描述（如：10.0.1.5 端口 5236 达梦库 ERP 用户 SYSDBA 经跳板机 192.168.1.2）"
+              className="flex-1 px-2.5 py-1 text-xs rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] focus:outline-none focus:border-purple-400"
+            />
+            <button
+              type="button"
+              disabled={!smartInput.trim() || parsingSmart}
+              onClick={() => void handleSmartParse()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer shrink-0"
+            >
+              {parsingSmart ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              智能解析
+            </button>
+          </div>
+          {draftNotice && (
+            <div className="text-[11px] text-[var(--text-secondary)] space-y-0.5 pl-5">
+              <div className="text-emerald-400 font-medium">{draftNotice.summary}</div>
+              {draftNotice.warnings.map((w, idx) => (
+                <div key={idx} className="text-amber-300">
+                  • {w}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-4 min-h-[430px]">
         {/* 左侧：47 方言分类选择器 */}
         <div className="flex flex-col border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-canvas)] overflow-hidden">
@@ -361,6 +485,40 @@ export function ConnectionDialog() {
                     />
                   </Field>
                 </div>
+
+                {authStatus.enabled && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]">
+                    <span className="text-[var(--text-secondary)]">连接可见范围</span>
+                    {isAdmin ? (
+                      <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => setVisibility('shared')}
+                          className={`px-2 py-0.5 cursor-pointer ${
+                            visibility === 'shared'
+                              ? 'bg-[var(--accent-primary)] text-white font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          团队共享
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisibility('private')}
+                          className={`px-2 py-0.5 border-l border-[var(--border-subtle)] cursor-pointer ${
+                            visibility === 'private'
+                              ? 'bg-[var(--accent-primary)] text-white font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          仅我私有
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-sky-400">个人私有（仅您自己可见与管理）</span>
+                    )}
+                  </div>
+                )}
 
                 {selectedSpec?.form === 'sqlite' ? (
                   <Field label="SQLite 文件路径（支持 :memory:）*">

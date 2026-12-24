@@ -205,7 +205,7 @@ func (s *Server) registerCompareRoutes() {
 		Path:        "/api/v1/compare/data/start",
 		Summary:     "第 1 步（异步可取消版）：提交后台并发数据比对任务至 Job Center，实时推流进度并产出完整差异报告 JSON",
 		Tags:        []string{"compare"},
-	}, func(_ context.Context, input *DataCompareHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, input *DataCompareHTTPRequest) (*JobRecordResponse, error) {
 		if s.compare == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
 		}
@@ -213,6 +213,7 @@ func (s *Server) registerCompareRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -264,6 +265,7 @@ func (s *Server) registerCompareRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 

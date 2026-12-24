@@ -8,7 +8,17 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/sysinfo"
 )
+
+// StorageStatusResponse 服务端数据/上传目录磁盘剩余空间与上传限额状态
+type StorageStatusResponse struct {
+	Body struct {
+		Disk          sysinfo.DiskUsage `json:"disk"`
+		MaxUploadMB   int64             `json:"max_upload_mb" doc:"单次上传上限（MB，0 表示仅按磁盘安全水位保护）"`
+		MinFreeDiskMB int64             `json:"min_free_disk_mb" doc:"允许上传的最低磁盘剩余安全线（MB）"`
+	}
+}
 
 // HealthResponse 健康检查响应体
 type HealthResponse struct {
@@ -69,6 +79,32 @@ func (s *Server) registerSystemRoutes() {
 			"dialect-completion",
 			"optimistic-grid-edit",
 		}
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "getSystemStorage",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/system/storage",
+		Summary:     "查询服务端数据与上传目录所在磁盘剩余空间及单次上传限额",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, _ *struct{}) (*StorageStatusResponse, error) {
+		dataDir := ""
+		if s.store != nil {
+			dataDir = s.store.DataDir()
+		}
+		if dataDir == "" {
+			dataDir = "."
+		}
+		usage := sysinfo.GetDiskUsage(dataDir)
+		// 非管理员隐藏宿主机真实绝对路径，仅保留容量与使用率数据
+		if !principalFromContext(ctx).IsAdmin() {
+			usage.Path = "数据与上传暂存盘"
+		}
+		resp := &StorageStatusResponse{}
+		resp.Body.Disk = usage
+		resp.Body.MaxUploadMB = s.maxUploadMB()
+		resp.Body.MinFreeDiskMB = s.minFreeDiskMB()
 		return resp, nil
 	})
 }

@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/ai/agy/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 探测服务端宿主机 Antigravity CLI (agy) 安装与版本状态（仅管理员） */
+        get: operations["ai-agy-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ai/assist": {
         parameters: {
             query?: never;
@@ -89,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ai/parse-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 智能解析 JDBC/DSN 连接串或自然语言描述，输出结构化连接草稿 */
+        post: operations["ai-parse-connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ai/providers": {
         parameters: {
             query?: never;
@@ -116,7 +150,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 测试 AI 模型供应商 Base URL / Key / 模型连通性 */
+        /** 测试 AI 模型供应商 Base URL / Key / 模型连通性（仅管理员） */
         post: operations["ai-providers-test"];
         delete?: never;
         options?: never;
@@ -134,8 +168,180 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** 删除 AI 供应商配置 */
+        /** 删除 AI 供应商配置（仅管理员） */
         delete: operations["ai-providers-delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/api-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 签发用于 CLI 或远程 Streamable HTTP MCP 客户端的 Bearer Token */
+        post: operations["auth-issue-api-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/audits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询登录安全审计日志与当前防爆破锁定条目（仅管理员） */
+        get: operations["auth-list-audits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 关闭 Web 端单密码验证（仅限管理员且无其他启用成员时） */
+        post: operations["auth-disable-password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 统一登录（兼容单密码省略用户名与多账号登录，带四维防爆破保护） */
+        post: operations["auth-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 退出登录并清除浏览器会话 Cookie */
+        post: operations["auth-logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 修改当前账号登录密码或首次开启单密码保护 */
+        post: operations["auth-update-password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前认证模式（关闭/单密码/多账号）与已登录用户身份 */
+        get: operations["auth-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 手动解除指定 IP/账号（或全部）的防爆破锁定（仅管理员） */
+        post: operations["auth-unlock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出全部多账号用户（仅管理员） */
+        get: operations["auth-list-users"];
+        put?: never;
+        /** 创建新的成员或管理员账号（仅管理员） */
+        post: operations["auth-create-user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 更新用户角色、展示名、禁用态或重置密码（仅管理员） */
+        put: operations["auth-update-user"];
+        post?: never;
+        /** 删除指定成员账号（仅管理员） */
+        delete: operations["auth-delete-user"];
         options?: never;
         head?: never;
         patch?: never;
@@ -492,7 +698,7 @@ export interface paths {
         /** 列出所有已保存的数据库连接（自动脱敏） */
         get: operations["listConnections"];
         put?: never;
-        /** 新建或更新数据库连接配置（AES-256-GCM 加密凭据） */
+        /** 新建或更新数据库连接配置（AES-256-GCM 加密凭据，支持团队共享与个人私有隔离） */
         post: operations["saveConnection"];
         delete?: never;
         options?: never;
@@ -801,7 +1007,7 @@ export interface paths {
         get: operations["listSQLHistory"];
         put?: never;
         post?: never;
-        /** 清空全部 SQL 执行历史 */
+        /** 清空当前用户的 SQL 执行历史 */
         delete: operations["clearSQLHistory"];
         options?: never;
         head?: never;
@@ -854,6 +1060,23 @@ export interface paths {
         put?: never;
         /** 中止正在运行的后台任务 */
         post: operations["cancelJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取 DBStudio 内置 MCP Server 接入配置元信息（仅管理员） */
+        get: operations["mcp-info"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1700,10 +1923,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 列出已收藏的常用 SQL 片段 */
+        /** 列出当前用户已收藏的常用 SQL 片段 */
         get: operations["listSnippets"];
         put?: never;
-        /** 新建或更新 SQL 收藏片段 */
+        /** 新建或更新当前用户的 SQL 收藏片段 */
         post: operations["saveSnippet"];
         delete?: never;
         options?: never;
@@ -1737,6 +1960,23 @@ export interface paths {
         };
         /** 获取系统版本、平台架构与能力清单 */
         get: operations["getSystemInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询服务端数据与上传目录所在磁盘剩余空间及单次上传限额 */
+        get: operations["getSystemStorage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1855,7 +2095,7 @@ export interface components {
             /** Format: int64 */
             updated_at_ms?: number;
             /** @enum {string} */
-            vendor: "openai_compatible" | "anthropic" | "gemini" | "ollama";
+            vendor: "openai_compatible" | "anthropic" | "gemini" | "ollama" | "antigravity_cli";
         };
         AIProvidersListResponseBody: {
             providers: components["schemas"]["AIProviderProfile"][];
@@ -1879,6 +2119,16 @@ export interface components {
             locks: components["schemas"]["LockEntry"][];
             note?: string;
             sessions: components["schemas"]["ActivitySession"][];
+        };
+        AgyCLIStatus: {
+            /** @description 安装或登录状态提示 */
+            hint?: string;
+            /** @description 本机是否检测到可执行 agy 二进制 */
+            installed: boolean;
+            /** @description 解析到的可执行文件绝对路径 */
+            resolved_path?: string;
+            /** @description agy --version 输出 */
+            version?: string;
         };
         ApplyDDLRequestBody: {
             session_id: string;
@@ -1927,6 +2177,65 @@ export interface components {
             total_retained: number;
             /** Format: int64 */
             total_updated: number;
+        };
+        AuthAuditEntry: {
+            client_ip?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            detail?: string;
+            event: string;
+            id: string;
+            username?: string;
+        };
+        AuthAuditsHTTPResponseBody: {
+            audits: components["schemas"]["AuthAuditEntry"][];
+            lockouts: components["schemas"]["LockoutEntry"][];
+        };
+        AuthDisablePasswordHTTPRequestBody: {
+            /** @description 当前访问密码 */
+            current_password: string;
+        };
+        AuthIssueTokenHTTPRequestBody: {
+            /**
+             * Format: int64
+             * @description 令牌有效天数（默认 30 天，最大 365 天）
+             */
+            ttl_days?: number;
+        };
+        AuthIssueTokenHTTPResponseBody: {
+            /** Format: int64 */
+            expires_at_ms: number;
+            token: string;
+        };
+        AuthLoginHTTPRequestBody: {
+            /** @description 访问密码 */
+            password: string;
+            /** @description 登录用户名（单密码模式下可留空） */
+            username?: string;
+        };
+        AuthLoginHTTPResponseBody: {
+            authenticated: boolean;
+            /** Format: int64 */
+            expires_at_ms: number;
+            user?: components["schemas"]["Principal"];
+        };
+        AuthLogoutHTTPResponseBody: {
+            ok: boolean;
+        };
+        AuthUnlockHTTPRequestBody: {
+            /** @description 要解除的锁定键（如 ip:1.2.3.4 或 user:admin；留空解除全部） */
+            key?: string;
+        };
+        AuthUpdatePasswordHTTPRequestBody: {
+            /** @description 当前密码（首次开启时可留空） */
+            current_password?: string;
+            /** @description 新密码（至少 4 位） */
+            new_password: string;
+        };
+        AuthUsersListResponseBody: {
+            builtin_admin: string;
+            managed_by_env: boolean;
+            users: components["schemas"]["UserRecord"][];
         };
         AutocommitRequestBody: {
             /** @description 是否开启自动提交 */
@@ -2107,6 +2416,7 @@ export interface components {
             schema?: string;
         };
         ChatAgentResponse: {
+            connection_draft?: components["schemas"]["ConnectionDraft"];
             /** Format: int64 */
             duration_ms: number;
             extracted_sql?: string;
@@ -2347,6 +2657,48 @@ export interface components {
             /** @description 数据库服务端版本串 */
             server_version: string;
         };
+        ConnectionDraft: {
+            /** @description 建议颜色标签 */
+            color?: string;
+            /** @description 默认数据库 / 服务名 */
+            database?: string;
+            /** @description 识别出的 DBStudio 方言/驱动 ID */
+            driver: string;
+            /** @description SQLite 等嵌入式库文件路径 */
+            file_path?: string;
+            /** @description 建议分组名称 */
+            group?: string;
+            /** @description 数据库主机地址 */
+            host?: string;
+            /** @description 建议连接名称 */
+            name: string;
+            /** @description 附加驱动参数 */
+            params?: {
+                [key: string]: string;
+            };
+            /** @description 仅本地规则解析时可直接填入；云端 AI 模式永不外发或回传密码 */
+            password?: string;
+            /**
+             * Format: int64
+             * @description 数据库端口
+             */
+            port?: number;
+            /**
+             * @description 解析来源：rule 本地零网络规则 / llm AI 自然语言理解
+             * @enum {string}
+             */
+            source: "rule" | "llm";
+            /** @description 识别出的 SSH 跳板机隧道配置 */
+            ssh?: components["schemas"]["SSHConfig"];
+            /** @description 建议 SSL 模式（disable/prefer/require/verify-ca/verify-full） */
+            ssl_mode?: string;
+            /** @description 解析摘要说明 */
+            summary?: string;
+            /** @description 登录用户名 */
+            username?: string;
+            /** @description 需要人工核对或补填的提示 */
+            warnings: string[];
+        };
         ConnectionProfile: {
             /** @description 颜色标签（如 #ef4444 生产） */
             color?: string;
@@ -2376,6 +2728,10 @@ export interface components {
             identifier_quote_mode?: "auto" | "always" | "never";
             /** @description 连接显示名称（不可重名） */
             name: string;
+            /** @description 所属用户 ID（私有连接及审计归属） */
+            owner_user_id?: string;
+            /** @description 所属用户名 */
+            owner_username?: string;
             /** @description 附加驱动参数键值对 */
             params?: {
                 [key: string]: string;
@@ -2398,6 +2754,11 @@ export interface components {
             updated_at?: number;
             /** @description 登录用户名 */
             username?: string;
+            /**
+             * @description 可见性：shared 团队共享 / private 个人私有
+             * @enum {string}
+             */
+            visibility?: "shared" | "private";
         };
         ConnectionsListResponseBody: {
             /** @description 已保存的连接列表（已脱敏） */
@@ -2410,6 +2771,13 @@ export interface components {
             source_dialect: string;
             source_sql: string;
             target_dialect: string;
+        };
+        CreateUserInput: {
+            display_name?: string;
+            password: string;
+            /** @enum {string} */
+            role: "admin" | "member";
+            username: string;
         };
         CronValidationResult: {
             error?: string;
@@ -2741,6 +3109,32 @@ export interface components {
             format: "markdown" | "html";
             /** Format: int64 */
             table_count: number;
+        };
+        DiskUsage: {
+            /** @description 是否成功采集到磁盘容量 */
+            available: boolean;
+            /**
+             * Format: int64
+             * @description 普通用户可用剩余空间（字节）
+             */
+            free_bytes: number;
+            /** @description 探测目录路径（非管理员展示为脱敏标识） */
+            path: string;
+            /**
+             * Format: int64
+             * @description 文件系统总容量（字节）
+             */
+            total_bytes: number;
+            /**
+             * Format: int64
+             * @description 已使用空间（字节）
+             */
+            used_bytes: number;
+            /**
+             * Format: double
+             * @description 磁盘使用率（0~100）
+             */
+            used_percent: number;
         };
         ERColumn: {
             comment?: string;
@@ -3203,6 +3597,33 @@ export interface components {
             mode?: string;
             relation?: string;
         };
+        LockoutEntry: {
+            /** Format: int64 */
+            fail_count: number;
+            /** @description 锁定键（ip:<地址> 或 user:<账号>） */
+            key: string;
+            /** @enum {string} */
+            kind: "ip" | "user";
+            /** Format: int64 */
+            locked_until_ms: number;
+            /** Format: int64 */
+            remaining_secs: number;
+            target: string;
+        };
+        MCPInfoHTTPResponseBody: {
+            /** @description 当前 HTTP MCP 是否放行写工具 */
+            allow_write: boolean;
+            /** @description 是否已启用访问认证 */
+            auth_enabled: boolean;
+            /** @description 当前本地加密配置库目录 */
+            data_dir: string;
+            /** @description 当前 dbstudio 二进制绝对路径 */
+            executable_path: string;
+            /** @description 当前 serve 实例是否启用了 Streamable HTTP /mcp */
+            http_enabled: boolean;
+            /** @description 相对站点根的 MCP HTTP 端点路径 */
+            http_endpoint: string;
+        };
         NL2SQLRequest: {
             conn_id?: string;
             database?: string;
@@ -3301,6 +3722,16 @@ export interface components {
             name: string;
             type?: string;
             value: unknown;
+        };
+        ParseConnectionRequest: {
+            /** @description JDBC/DSN 连接串或自然语言描述 */
+            input: string;
+            provider_id?: string;
+            /** @description 本地规则无法识别时是否调用已配置 AI 模型解析（默认 true） */
+            use_ai?: boolean;
+        };
+        ParseConnectionResponse: {
+            draft: components["schemas"]["ConnectionDraft"];
         };
         PatchApplyRequest: {
             artifact_name?: string;
@@ -3403,6 +3834,13 @@ export interface components {
             sql: string;
             status: string;
         };
+        Principal: {
+            display_name: string;
+            /** @enum {string} */
+            role: "admin" | "member";
+            user_id: string;
+            username: string;
+        };
         ProbeResult: {
             /** @description pldbgapi / dbe_pldebugger / dbms_debug / mysql_instrumented / none */
             backend?: string;
@@ -3454,6 +3892,8 @@ export interface components {
             /** @enum {string} */
             kind: "export" | "import" | "copy" | "backup" | "restore" | "transfer" | "data_sync" | "data_compare" | "patch_replay" | "patch_rollback";
             logs: string[];
+            owner_user_id?: string;
+            owner_username?: string;
             /** Format: int64 */
             progress_pct: number;
             /** Format: int64 */
@@ -3607,6 +4047,8 @@ export interface components {
             /** Format: int64 */
             executed_at_ms: number;
             id: string;
+            owner_user_id?: string;
+            owner_username?: string;
             /** Format: int64 */
             rows_affected: number;
             sql: string;
@@ -3617,6 +4059,8 @@ export interface components {
             description?: string;
             dialect?: string;
             id?: string;
+            owner_user_id?: string;
+            owner_username?: string;
             sql: string;
             title: string;
             /** Format: int64 */
@@ -3879,6 +4323,41 @@ export interface components {
             /** Format: int64 */
             start_line: number;
         };
+        Status: {
+            /** @description 当前请求是否已通过认证 */
+            authenticated: boolean;
+            /** @description 是否已启用访问认证 */
+            enabled: boolean;
+            /** @description 内置管理员密码是否由启动参数/环境变量锁定 */
+            managed_by_env: boolean;
+            /**
+             * @description 当前认证模式
+             * @enum {string}
+             */
+            mode: "disabled" | "env" | "web" | "multi_user";
+            /** @description 登录页是否需要输入用户名（仅内置单密码时为 false，存在多账号时自动为 true） */
+            require_username: boolean;
+            /**
+             * Format: int64
+             * @description 单次登录会话有效期（秒）
+             */
+            session_ttl_seconds: number;
+            /** @description 当前已登录用户身份摘要 */
+            user?: components["schemas"]["Principal"];
+        };
+        StorageStatusResponseBody: {
+            disk: components["schemas"]["DiskUsage"];
+            /**
+             * Format: int64
+             * @description 单次上传上限（MB，0 表示仅按磁盘安全水位保护）
+             */
+            max_upload_mb: number;
+            /**
+             * Format: int64
+             * @description 允许上传的最低磁盘剩余安全线（MB）
+             */
+            min_free_disk_mb: number;
+        };
         SyncProfileDeleteResponseBody: {
             deleted: boolean;
         };
@@ -4116,10 +4595,33 @@ export interface components {
              */
             state: "idle" | "active" | "aborted";
         };
+        UpdateUserInput: {
+            disabled?: boolean;
+            display_name?: string;
+            new_password?: string;
+            /** @enum {string} */
+            role?: "admin" | "member";
+        };
         UserPrivilegeMatrix: {
             dialect: string;
             note?: string;
             users: components["schemas"]["UserRoleEntry"][];
+        };
+        UserRecord: {
+            /** Format: int64 */
+            created_at_ms: number;
+            disabled: boolean;
+            display_name?: string;
+            id: string;
+            /** Format: int64 */
+            last_login_at_ms?: number;
+            /** @enum {string} */
+            role: "admin" | "member";
+            /** Format: int64 */
+            token_version: number;
+            /** Format: int64 */
+            updated_at_ms: number;
+            username: string;
         };
         UserRoleEntry: {
             can_login: boolean;
@@ -4206,6 +4708,38 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "ai-agy-status": {
+        parameters: {
+            query?: {
+                /** @description 可选自定义 agy 可执行文件绝对路径 */
+                bin_path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgyCLIStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "ai-assist-sql": {
         parameters: {
             query?: never;
@@ -4371,6 +4905,39 @@ export interface operations {
             };
         };
     };
+    "ai-parse-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParseConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParseConnectionResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "ai-providers-list": {
         parameters: {
             query?: never;
@@ -4472,6 +5039,388 @@ export interface operations {
             header?: never;
             path: {
                 provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-issue-api-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthIssueTokenHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthIssueTokenHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-list-audits": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthAuditsHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-disable-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthDisablePasswordHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthLogoutHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthLoginHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthLoginHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthLogoutHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-update-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthUpdatePasswordHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthLoginHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthUnlockHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-list-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthUsersListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-create-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-update-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-delete-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
             };
             cookie?: never;
         };
@@ -5851,6 +6800,8 @@ export interface operations {
                 /** @description 按 SQL 文本、连接名或库名过滤 */
                 q?: string;
                 limit?: number;
+                /** @description 仅管理员有效：是否查看全员 SQL 执行历史 */
+                all?: boolean;
             };
             header?: never;
             path?: never;
@@ -6016,6 +6967,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobCancelResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mcp-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPInfoHTTPResponseBody"];
                 };
             };
             /** @description Error */
@@ -7796,6 +8776,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfoResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSystemStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageStatusResponseBody"];
                 };
             };
             /** @description Error */

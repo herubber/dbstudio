@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/job"
 	"github.com/herubber/dbstudio/internal/query"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -47,19 +52,25 @@ type WSPongPayload struct {
 	ServerTS int64 `json:"server_ts"`
 }
 
-// wsBroadcastHub 轻量 WS 全局事件广播中心（供 Job Center 实时推送进度与日志）
+type wsHubClient struct {
+	userID  string
+	isAdmin bool
+	send    func(msgType, id string, payload any)
+}
+
+// wsBroadcastHub 轻量 WS 全局事件广播中心（支持按多账号身份定向推送 Job 事件，防止越权可见）
 type wsBroadcastHub struct {
 	mu      sync.RWMutex
-	clients map[string]func(msgType, id string, payload any)
+	clients map[string]wsHubClient
 }
 
 func newWSBroadcastHub() *wsBroadcastHub {
-	return &wsBroadcastHub{clients: make(map[string]func(msgType, id string, payload any))}
+	return &wsBroadcastHub{clients: make(map[string]wsHubClient)}
 }
 
-func (h *wsBroadcastHub) register(clientID string, send func(msgType, id string, payload any)) {
+func (h *wsBroadcastHub) register(clientID, userID string, isAdmin bool, send func(msgType, id string, payload any)) {
 	h.mu.Lock()
-	h.clients[clientID] = send
+	h.clients[clientID] = wsHubClient{userID: userID, isAdmin: isAdmin, send: send}
 	h.mu.Unlock()
 }
 
@@ -72,8 +83,8 @@ func (h *wsBroadcastHub) unregister(clientID string) {
 func (h *wsBroadcastHub) broadcast(msgType string, payload any) {
 	h.mu.RLock()
 	fns := make([]func(msgType, id string, payload any), 0, len(h.clients))
-	for _, fn := range h.clients {
-		fns = append(fns, fn)
+	for _, cl := range h.clients {
+		fns = append(fns, cl.send)
 	}
 	h.mu.RUnlock()
 	for _, fn := range fns {
@@ -81,10 +92,75 @@ func (h *wsBroadcastHub) broadcast(msgType string, payload any) {
 	}
 }
 
-// handleWS 处理 /ws/v1 实时流连接，负责握手、心跳与后续流式订阅分发
+// broadcastJob 按任务归属定向推送：管理员接收全员任务，普通成员仅接收本人任务
+func (h *wsBroadcastHub) broadcastJob(rec job.Record) {
+	h.mu.RLock()
+	fns := make([]func(msgType, id string, payload any), 0, len(h.clients))
+	for _, cl := range h.clients {
+		if cl.isAdmin || rec.OwnerUserID == "" || cl.userID == rec.OwnerUserID {
+			fns = append(fns, cl.send)
+		}
+	}
+	h.mu.RUnlock()
+	for _, fn := range fns {
+		fn("job.update", "", rec)
+	}
+}
+
+// isAllowedWSOrigin 同源 Origin 校验（封堵跨站 WebSocket 劫持 CSWSH；兼容反代 X-Forwarded-Host 与本地开发代理）
+func isAllowedWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// CLI / 非浏览器客户端无 Origin 头，放行
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	origHost := strings.ToLower(u.Host)
+	origHostname := strings.ToLower(u.Hostname())
+
+	// 比对请求 Host 与反代透传的 X-Forwarded-Host
+	candidates := []string{r.Host}
+	if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+		if idx := strings.IndexByte(xfh, ','); idx >= 0 {
+			xfh = xfh[:idx]
+		}
+		candidates = append(candidates, strings.TrimSpace(xfh))
+	}
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		if strings.EqualFold(origHost, cand) {
+			return true
+		}
+		candHost := cand
+		if h, _, splitErr := net.SplitHostPort(cand); splitErr == nil {
+			candHost = h
+		}
+		// 仅本机环回开发模式（如 Vite 5173 -> 8520）允许同环回不同端口
+		if isLoopbackHostname(origHostname) && isLoopbackHostname(strings.ToLower(candHost)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackHostname(h string) bool {
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]"
+}
+
+// handleWS 处理 /ws/v1 实时流连接，负责同源校验、握手、心跳与后续流式订阅分发
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	if !isAllowedWSOrigin(r) {
+		slog.Warn("拦截跨站 WebSocket 握手请求", "origin", r.Header.Get("Origin"), "host", r.Host)
+		http.Error(w, "Forbidden Origin", http.StatusForbidden)
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		// 允许本地 Vite 开发代理及任意反代子路径升级连接
+		// 上方已执行严格同源与反代 X-Forwarded-Host 校验，此处关闭库内重复校验避免与反代端口不匹配
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
@@ -165,8 +241,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	principal := principalFromContext(r.Context())
 	if s.wsHub != nil {
-		s.wsHub.register(clientID, send)
+		s.wsHub.register(clientID, principal.UserID, principal.IsAdmin(), send)
 		defer s.wsHub.unregister(clientID)
 	}
 
@@ -259,6 +336,7 @@ func (s *Server) dispatchWSMessage(ctx context.Context, clientID string, req WSE
 type wsQuerySink struct {
 	server    *Server
 	sessionID string
+	principal auth.Principal
 	send      func(msgType, id string, payload any)
 }
 
@@ -287,15 +365,17 @@ func (w wsQuerySink) recordHistory(summary query.ExecSummary) {
 		rowsCount = summary.AffectedRows
 	}
 	_ = w.server.store.AppendSQLHistory(context.Background(), storage.SQLHistoryEntry{
-		ConnID:       connID,
-		ConnName:     connName,
-		Dialect:      dialectStr,
-		Database:     dbName,
-		SQL:          summary.SQL,
-		Status:       summary.Status,
-		DurationMs:   summary.TotalMs,
-		RowsAffected: rowsCount,
-		ErrorMessage: summary.ErrorMessage,
+		ConnID:        connID,
+		ConnName:      connName,
+		Dialect:       dialectStr,
+		Database:      dbName,
+		SQL:           summary.SQL,
+		Status:        summary.Status,
+		DurationMs:    summary.TotalMs,
+		RowsAffected:  rowsCount,
+		ErrorMessage:  summary.ErrorMessage,
+		OwnerUserID:   w.principal.UserID,
+		OwnerUsername: w.principal.Username,
 	})
 }
 
@@ -359,6 +439,7 @@ func (s *Server) handleWSQueryStart(ctx context.Context, req WSEnvelope, send fu
 	s.runner.ExecuteStream(ctx, payload, wsQuerySink{
 		server:    s,
 		sessionID: payload.SessionID,
+		principal: principalFromContext(ctx),
 		send:      send,
 	})
 }

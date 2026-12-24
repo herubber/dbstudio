@@ -67,6 +67,9 @@ type ConnectionProfile struct {
 	IdentifierQuoteMode QuoteMode         `json:"identifier_quote_mode,omitempty" enum:"auto,always,never" doc:"标识符引号策略"`
 	Group               string            `json:"group,omitempty" doc:"连接分组名称"`
 	Color               string            `json:"color,omitempty" doc:"颜色标签（如 #ef4444 生产）"`
+	Visibility          string            `json:"visibility,omitempty" enum:"shared,private" doc:"可见性：shared 团队共享 / private 个人私有"`
+	OwnerUserID         string            `json:"owner_user_id,omitempty" doc:"所属用户 ID（私有连接及审计归属）"`
+	OwnerUsername       string            `json:"owner_username,omitempty" doc:"所属用户名"`
 	CreatedAt           int64             `json:"created_at,omitempty" doc:"创建时间戳（毫秒）"`
 	UpdatedAt           int64             `json:"updated_at,omitempty" doc:"更新时间戳（毫秒）"`
 }

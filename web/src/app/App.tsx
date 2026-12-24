@@ -12,12 +12,15 @@ import {
   FilePlus2,
   GitCompareArrows,
   HelpCircle,
+  Lock,
   Moon,
   Network,
   PanelLeft,
   Plus,
   RefreshCw,
   Server,
+  Shield,
+  ShieldCheck,
   Sparkles,
   Sun,
   Table2,
@@ -54,6 +57,8 @@ import { RoutineStudioWorkspace } from '@/features/routine-studio/RoutineStudioW
 import { AIAssistantDrawer } from '@/features/ai/AIAssistantDrawer';
 import { AIProviderModal } from '@/features/ai/AIProviderModal';
 import { QuickHelpDrawer } from '@/features/help/QuickHelpDrawer';
+import { AuthGate, useAuthStore } from '@/features/auth/AuthGate';
+import { SecurityMcpModal } from '@/features/settings/SecurityMcpModal';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -63,8 +68,22 @@ interface TabContextMenu {
   tabId: string;
 }
 
-/** DBStudio 主工作台壳层（全离线单二进制 IDE 布局） */
+/** DBStudio 主应用入口（外层由单密码访问门禁保护，验证通过后挂载完整工作台） */
 export function App() {
+  const theme = useWorkbenchStore((s) => s.theme);
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  return (
+    <AuthGate>
+      <WorkbenchShell />
+    </AuthGate>
+  );
+}
+
+/** DBStudio 主工作台壳层（全离线单二进制 IDE 布局） */
+function WorkbenchShell() {
   const theme = useWorkbenchStore((s) => s.theme);
   const toggleTheme = useWorkbenchStore((s) => s.toggleTheme);
   const sidebarOpen = useWorkbenchStore((s) => s.sidebarOpen);
@@ -76,8 +95,11 @@ export function App() {
   const setHistoryDrawerOpen = useWorkbenchStore((s) => s.setHistoryDrawerOpen);
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
+  const setSecurityModalOpen = useWorkbenchStore((s) => s.setSecurityModalOpen);
   const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
+  const authStatus = useAuthStore((s) => s.status);
+  const markLocked = useAuthStore((s) => s.markLocked);
   const activeJobCount = useJobStore(
     (s) => s.jobs.filter((j) => j.status === 'pending' || j.status === 'running').length,
   );
@@ -322,6 +344,36 @@ export function App() {
               Ctrl+K
             </kbd>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSecurityModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            title="访问安全（免账号单密码保护）与内置 MCP Server 外部 AI 接入配置"
+          >
+            {authStatus.enabled ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Shield className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            )}
+            <span className="hidden sm:inline">
+              {authStatus.enabled && authStatus.user?.username ? authStatus.user.username : '安全 / MCP'}
+            </span>
+          </button>
+
+          {authStatus.enabled && (
+            <button
+              type="button"
+              onClick={async () => {
+                await apiClient.POST('/api/v1/auth/logout');
+                markLocked();
+              }}
+              className="p-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 cursor-pointer"
+              title="立即锁定工作台（退出登录）"
+            >
+              <Lock className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -674,6 +726,7 @@ export function App() {
       <JobCenterDrawer />
       <AIAssistantDrawer />
       <AIProviderModal />
+      <SecurityMcpModal />
       <QuickHelpDrawer />
       <DataTransferModal />
       <CommandPalette />

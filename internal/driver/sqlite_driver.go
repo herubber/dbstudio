@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -12,6 +13,59 @@ import (
 
 	"github.com/herubber/dbstudio/internal/core"
 )
+
+var (
+	protectedDirMu   sync.RWMutex
+	protectedDataDir string
+)
+
+// SetProtectedDataDir 登记 DBStudio 自身内部配置库目录，禁止通过 SQLite 驱动打开读写内部敏感表
+func SetProtectedDataDir(dir string) {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return
+	}
+	if abs, err := filepath.Abs(d); err == nil {
+		d = abs
+	}
+	if realPath, err := filepath.EvalSymlinks(d); err == nil {
+		d = realPath
+	}
+	protectedDirMu.Lock()
+	protectedDataDir = filepath.Clean(d)
+	protectedDirMu.Unlock()
+}
+
+func isProtectedSQLitePath(rawDSN string) bool {
+	s := strings.TrimSpace(rawDSN)
+	if s == "" || s == ":memory:" {
+		return false
+	}
+	s = strings.TrimPrefix(s, "file:")
+	if q := strings.IndexByte(s, '?'); q >= 0 {
+		s = s[:q]
+	}
+	if s == "" || s == ":memory:" {
+		return false
+	}
+	abs, err := filepath.Abs(s)
+	if err != nil {
+		return false
+	}
+	resolved := filepath.Clean(abs)
+	if realPath, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = filepath.Clean(realPath)
+	}
+	protectedDirMu.RLock()
+	pdir := protectedDataDir
+	protectedDirMu.RUnlock()
+	if pdir != "" {
+		if rel, err := filepath.Rel(pdir, resolved); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
+			return true
+		}
+	}
+	return false
+}
 
 type sqliteConn struct {
 	db      *sql.DB
@@ -27,6 +81,9 @@ func openSQLite(ctx context.Context, profile core.ConnectionProfile) (Conn, erro
 	}
 	if dsn == "" {
 		return nil, core.NewError(core.CodeBadRequest, "SQLite 连接缺少文件路径（file_path）", nil)
+	}
+	if isProtectedSQLitePath(dsn) {
+		return nil, core.NewError(core.CodeForbidden, "安全拦截：禁止通过 SQLite 连接打开 DBStudio 内部配置库目录内的文件", nil)
 	}
 
 	// 追加 busy_timeout 减少并发写入时的立即锁冲突

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Database,
   FilePlus2,
   Loader2,
   Send,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { extractApiError, type ExplainReport, type ToolTrace } from '@/shared/api/types';
+import { extractApiError, type ConnectionDraft, type ExplainReport, type ToolTrace } from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
@@ -28,6 +29,7 @@ interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
   extractedSQL?: string;
+  connectionDraft?: ConnectionDraft;
   requiresApproval?: boolean;
   toolTraces?: ToolTrace[];
   meta?: string;
@@ -45,6 +47,7 @@ export function AIAssistantDrawer() {
   const open = useWorkbenchStore((s) => s.aiDrawerOpen);
   const setOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
   const setProviderModalOpen = useWorkbenchStore((s) => s.setAIProviderModalOpen);
+  const openConnectionDialogWithDraft = useWorkbenchStore((s) => s.openConnectionDialogWithDraft);
   const aiPrefill = useWorkbenchStore((s) => s.aiPrefill);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
@@ -216,9 +219,10 @@ export function AIAssistantDrawer() {
           role: 'assistant',
           content: data.reply,
           extractedSQL: data.extracted_sql,
+          connectionDraft: data.connection_draft,
           requiresApproval: data.requires_approval,
           toolTraces: data.tool_traces,
-          meta: `${data.model} · ${data.privacy_mode} · ${data.duration_ms}ms`,
+          meta: `${data.model || 'default'} · ${data.privacy_mode} · ${data.duration_ms}ms`,
         },
       ]);
     } finally {
@@ -432,6 +436,7 @@ export function AIAssistantDrawer() {
                   {[
                     '列出当前库所有表并分析核心实体关系',
                     '帮我写一条统计各部门员工数的 SQL',
+                    '帮我新建一个 10.0.0.5:5432 PostgreSQL 测试库连接，库名 demo，用户 postgres',
                     '检查当前 SQL 是否存在索引失效风险',
                   ].map((sample) => (
                     <button
@@ -493,6 +498,51 @@ export function AIAssistantDrawer() {
                   )}
 
                   <div className="whitespace-pre-wrap leading-relaxed break-words">{t.content}</div>
+
+                  {/* AI 生成的结构化连接草稿卡片（一键预填连接表单，人工确认补密保存） */}
+                  {t.connectionDraft && (
+                    <div className="p-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/5 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-medium text-emerald-300">
+                          <Database className="w-3.5 h-3.5" />
+                          <span>连接草稿：{t.connectionDraft.name}</span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-code text-[10px]">
+                          {t.connectionDraft.driver}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-[var(--text-secondary)] font-mono-code">
+                        {t.connectionDraft.host && (
+                          <div>
+                            地址：{t.connectionDraft.host}
+                            {t.connectionDraft.port ? `:${t.connectionDraft.port}` : ''}
+                          </div>
+                        )}
+                        {t.connectionDraft.database && <div>库名：{t.connectionDraft.database}</div>}
+                        {t.connectionDraft.username && <div>用户：{t.connectionDraft.username}</div>}
+                        {t.connectionDraft.ssh?.host && (
+                          <div>
+                            SSH 隧道：{t.connectionDraft.ssh.username || 'root'}@{t.connectionDraft.ssh.host}:
+                            {t.connectionDraft.ssh.port || 22}
+                          </div>
+                        )}
+                      </div>
+                      {t.connectionDraft.warnings?.length > 0 && (
+                        <div className="text-[10px] text-amber-300 space-y-0.5">
+                          {t.connectionDraft.warnings.map((w, idx) => (
+                            <div key={idx}>• {w}</div>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openConnectionDialogWithDraft(t.connectionDraft!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        <Database className="w-3 h-3" /> 填入并创建连接
+                      </button>
+                    </div>
+                  )}
 
                   {/* 提取出的可执行 SQL 快捷动作与写操作人工审批提醒 */}
                   {t.extractedSQL && (

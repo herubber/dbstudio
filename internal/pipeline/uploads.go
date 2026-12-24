@@ -209,5 +209,13 @@ func (s *Service) resolveLocalUploadID(uploadID string) (string, error) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", core.NewError(core.CodeNotFound, "文件不存在或不是普通文件: "+string(rawRel), err)
 	}
+	// 二次真实路径校验（解析软链接），防止在 upload 目录内放置符号链接逃逸到受管目录之外
+	if realRoot, err1 := filepath.EvalSymlinks(rootDir); err1 == nil {
+		if realCand, err2 := filepath.EvalSymlinks(candidate); err2 == nil {
+			if realRel, err3 := filepath.Rel(realRoot, realCand); err3 != nil || realRel == "." || strings.HasPrefix(realRel, "..") {
+				return "", core.NewError(core.CodeForbidden, "安全拦截：禁止通过符号链接访问受管 upload 目录之外的文件", nil)
+			}
+		}
+	}
 	return candidate, nil
 }

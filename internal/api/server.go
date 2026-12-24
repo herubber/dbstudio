@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/herubber/dbstudio/internal/ai"
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/compare"
 	"github.com/herubber/dbstudio/internal/core"
@@ -20,6 +21,7 @@ import (
 	"github.com/herubber/dbstudio/internal/dialect"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/job"
+	"github.com/herubber/dbstudio/internal/mcp"
 	"github.com/herubber/dbstudio/internal/pipeline"
 	"github.com/herubber/dbstudio/internal/query"
 	"github.com/herubber/dbstudio/internal/routine"
@@ -31,23 +33,29 @@ import (
 
 // ServerConfig 服务端运行配置与依赖注入
 type ServerConfig struct {
-	BasePath  string           // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
-	WebFS     fs.FS            // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
-	Store     *storage.Store   // 本地加密配置仓库
-	Drivers   *driver.Registry // 数据库驱动注册表
-	Sessions  *session.Manager // 应用侧会话管理器
-	Catalog   *catalog.Service // 可选：为空且 Sessions 非空时自动构造
-	Completer *query.Completer // 可选：为空且 Sessions 非空时自动构造
-	Runner    *query.Runner      // 可选：为空且 Sessions 非空时自动构造
-	Editor    *query.Editor      // 可选：为空且 Sessions 非空时自动构造
-	SchemaOps *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
-	Jobs      *job.Manager       // 可选：统一后台任务中心
-	Pipeline  *pipeline.Service  // 可选：7 合 1 数据搬运引擎
-	Compare   *compare.Service   // 可选：双向结构与数据比对引擎
-	DBA       *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
-	AI        *ai.Service        // 可选：多供应商 AI 网关与智能体服务
-	Routines  *routine.Service   // 可选：存储过程/函数编写、编译诊断与参数试跑引擎
-	Debugger  *debugger.Service  // 可选：双连接存储过程断点调试器服务
+	BasePath        string             // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
+	WebFS           fs.FS              // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+	Store           *storage.Store     // 本地加密配置仓库
+	Drivers         *driver.Registry   // 数据库驱动注册表
+	Sessions        *session.Manager   // 应用侧会话管理器
+	Catalog         *catalog.Service   // 可选：为空且 Sessions 非空时自动构造
+	Completer       *query.Completer   // 可选：为空且 Sessions 非空时自动构造
+	Runner          *query.Runner      // 可选：为空且 Sessions 非空时自动构造
+	Editor          *query.Editor      // 可选：为空且 Sessions 非空时自动构造
+	SchemaOps       *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
+	Jobs            *job.Manager       // 可选：统一后台任务中心
+	Pipeline        *pipeline.Service  // 可选：7 合 1 数据搬运引擎
+	Compare         *compare.Service   // 可选：双向结构与数据比对引擎
+	DBA             *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
+	AI              *ai.Service        // 可选：多供应商 AI 网关与智能体服务
+	Routines        *routine.Service   // 可选：存储过程/函数编写、编译诊断与参数试跑引擎
+	Debugger        *debugger.Service  // 可选：双连接存储过程断点调试器服务
+	Auth            *auth.Service      // 可选：统一认证与多账号服务（为空时按本地设置自动初始化）
+	EnableMCPHTTP   bool               // 是否在 /mcp 挂载 Streamable HTTP MCP 端点
+	MCPAllowWrite   bool               // /mcp 端点是否显式允许写工具（默认只读）
+	MaxUploadMB     int64              // 单次上传大小上限（MB，<=0 默认 512；显式 -1 表示无大小限制仅按磁盘水位保护）
+	MinFreeDiskMB   int64              // 上传前最低磁盘剩余安全线（MB，<=0 默认 200）
+	AllowLocalPaths bool               // 是否允许普通成员使用服务端本地 SQLite/PEM 文件路径（默认 false）
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -68,6 +76,8 @@ type Server struct {
 	ai        *ai.Service
 	routines  *routine.Service
 	debugger  *debugger.Service
+	auth      *auth.Service
+	mcpSrv    *mcp.Server
 	wsHub     *wsBroadcastHub
 	mux       *http.ServeMux
 	humaAPI   huma.API
@@ -115,6 +125,7 @@ func NewServer(cfg ServerConfig) *Server {
 	dataDir := ""
 	if cfg.Store != nil {
 		dataDir = cfg.Store.DataDir()
+		driver.SetProtectedDataDir(dataDir)
 		_ = dialect.LoadExternalKnowledgeDir(filepath.Join(dataDir, "knowledge"))
 	}
 	if jobMgr == nil && cfg.Sessions != nil {
@@ -168,7 +179,7 @@ func NewServer(cfg ServerConfig) *Server {
 	wsHub := newWSBroadcastHub()
 	if jobMgr != nil {
 		jobMgr.Subscribe(func(rec job.Record) {
-			wsHub.broadcast("job.update", rec)
+			wsHub.broadcastJob(rec)
 		})
 	}
 	if dbgSvc != nil {
@@ -179,6 +190,19 @@ func NewServer(cfg ServerConfig) *Server {
 			OnOutput: func(ev debugger.DebugOutputEvent) {
 				wsHub.broadcast("debug.output", ev)
 			},
+		})
+	}
+
+	authSvc := cfg.Auth
+	if authSvc == nil {
+		if autoAuth, err := auth.NewService(cfg.Store, auth.Config{}); err == nil {
+			authSvc = autoAuth
+		}
+	}
+	var mcpSrv *mcp.Server
+	if cfg.EnableMCPHTTP && cfg.Sessions != nil {
+		mcpSrv = mcp.NewServer(cfg.Store, cfg.Sessions, catSvc, dbaSvc, routineSvc, mcp.Options{
+			AllowWrite: cfg.MCPAllowWrite,
 		})
 	}
 
@@ -199,12 +223,15 @@ func NewServer(cfg ServerConfig) *Server {
 		ai:        aiSvc,
 		routines:  routineSvc,
 		debugger:  dbgSvc,
+		auth:      authSvc,
+		mcpSrv:    mcpSrv,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
 	}
 
 	s.registerSystemRoutes()
+	s.registerAuthRoutes()
 	s.registerDialectRoutes()
 	s.registerConnectionRoutes()
 	s.registerSessionRoutes()
@@ -219,15 +246,35 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerDBARoutes()
 	s.registerAIRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
+	if mcpSrv != nil {
+		mux.Handle("/mcp", mcpSrv)
+	}
 	s.registerStaticFallback()
 
-	s.handler = wrapBasePath(cfg.BasePath, mux)
+	s.handler = wrapBasePath(cfg.BasePath, s.withAuth(mux))
 	return s
 }
 
 // Handler 返回可直接交给 http.Server 的最终处理器
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+func (s *Server) maxUploadMB() int64 {
+	if s.cfg.MaxUploadMB < 0 {
+		return 0
+	}
+	if s.cfg.MaxUploadMB == 0 {
+		return 512
+	}
+	return s.cfg.MaxUploadMB
+}
+
+func (s *Server) minFreeDiskMB() int64 {
+	if s.cfg.MinFreeDiskMB <= 0 {
+		return 200
+	}
+	return s.cfg.MinFreeDiskMB
 }
 
 // DBAService 返回内部 DBA 运维与定期任务调度服务（供 serve 启动后台 Cron 调度协程）

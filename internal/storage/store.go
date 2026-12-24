@@ -21,12 +21,12 @@ import (
 
 // Store 本地加密配置与元数据仓库（纯 Go SQLite + AES-256-GCM）
 type Store struct {
-	mu       sync.RWMutex
-	db       *sql.DB
-	box      *SecretBox
-	keyDesc  string
-	dataDir  string
-	dbPath   string
+	mu      sync.RWMutex
+	db      *sql.DB
+	box     *SecretBox
+	keyDesc string
+	dataDir string
+	dbPath  string
 }
 
 // secretBundle 统一打包加密落盘的全部敏感字段，绝不明文写入 SQLite
@@ -195,15 +195,54 @@ func (s *Store) migrate() error {
 			updated_at   INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_sync_profiles_updated ON sync_profiles(updated_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS app_settings (
+			key        TEXT PRIMARY KEY,
+			value_enc  TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS users (
+			id            TEXT PRIMARY KEY,
+			username      TEXT NOT NULL,
+			username_norm TEXT NOT NULL UNIQUE,
+			display_name  TEXT NOT NULL DEFAULT '',
+			role          TEXT NOT NULL DEFAULT 'member',
+			password_hash TEXT NOT NULL,
+			disabled      INTEGER NOT NULL DEFAULT 0,
+			token_version INTEGER NOT NULL DEFAULT 1,
+			created_at    INTEGER NOT NULL,
+			updated_at    INTEGER NOT NULL,
+			last_login_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS auth_audit_logs (
+			id         TEXT PRIMARY KEY,
+			event      TEXT NOT NULL,
+			username   TEXT NOT NULL DEFAULT '',
+			client_ip  TEXT NOT NULL DEFAULT '',
+			detail     TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_audit_time ON auth_audit_logs(created_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return core.NewError(core.CodeInternal, "初始化本地配置表失败", err)
 		}
 	}
-	// 幂等兼容老库升级：补齐 sync_profiles.last_sync_at 高水位线列
-	if err := s.ensureColumn("sync_profiles", "last_sync_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
+	// 幂等兼容老库升级：补齐高水位线列与多账号归属/可见性列
+	migrations := [][3]string{
+		{"sync_profiles", "last_sync_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"connections", "owner_user_id", "TEXT NOT NULL DEFAULT ''"},
+		{"connections", "owner_username", "TEXT NOT NULL DEFAULT ''"},
+		{"connections", "visibility", "TEXT NOT NULL DEFAULT 'shared'"},
+		{"sql_history", "owner_user_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sql_history", "owner_username", "TEXT NOT NULL DEFAULT ''"},
+		{"sql_snippets", "owner_user_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sql_snippets", "owner_username", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, m := range migrations {
+		if err := s.ensureColumn(m[0], m[1], m[2]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -241,14 +280,35 @@ func normalizeConnName(name string) string {
 
 // ListConnections 返回全部已保存连接（已脱敏，不含任何明文密码或私钥）
 func (s *Store) ListConnections(ctx context.Context) ([]core.ConnectionProfile, error) {
+	return s.ListConnectionsForUser(ctx, "", true)
+}
+
+// ListConnectionsForUser 按多账号可见性列出连接：
+// - 所有用户可见团队共享连接 (visibility='shared') + 自己的私有连接 (owner_user_id=userID)；
+// - 任何人（包括未过滤场景外）绝不可看到他人私有连接，单机/全量场景 (userID=="") 返回全部。
+func (s *Store) ListConnectionsForUser(ctx context.Context, userID string, includeAllPrivate bool) ([]core.ConnectionProfile, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at
-		FROM connections
-		ORDER BY group_name ASC, name ASC
-	`)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	uid := strings.TrimSpace(userID)
+	if uid == "" && includeAllPrivate {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at, owner_user_id, owner_username, visibility
+			FROM connections
+			ORDER BY visibility ASC, group_name ASC, name ASC
+		`)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at, owner_user_id, owner_username, visibility
+			FROM connections
+			WHERE visibility != 'private' OR owner_user_id = ?
+			ORDER BY visibility ASC, group_name ASC, name ASC
+		`, uid)
+	}
 	if err != nil {
 		return nil, core.NewError(core.CodeInternal, "读取连接列表失败", err)
 	}
@@ -281,7 +341,7 @@ func (s *Store) getConnectionInternal(ctx context.Context, connID string, includ
 	defer s.mu.RUnlock()
 
 	row := s.db.QueryRowContext(ctx, `
-		SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at
+		SELECT conn_id, name, driver, group_name, color, config_json, secret_enc, created_at, updated_at, owner_user_id, owner_username, visibility
 		FROM connections WHERE conn_id = ?
 	`, connID)
 	p, err := s.scanConnection(row, includeSecrets)
@@ -383,6 +443,9 @@ func (s *Store) SaveConnection(ctx context.Context, input core.ConnectionProfile
 	stored.ConnID = connID
 	stored.Name = name
 	stored.HasPassword = secrets.Password != ""
+	if stored.Visibility != "private" {
+		stored.Visibility = "shared"
+	}
 	if stored.IdentifierQuoteMode == "" {
 		stored.IdentifierQuoteMode = core.QuoteAuto
 	}
@@ -397,14 +460,18 @@ func (s *Store) SaveConnection(ctx context.Context, input core.ConnectionProfile
 	if isUpdate {
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE connections
-			SET name = ?, name_norm = ?, driver = ?, group_name = ?, color = ?, config_json = ?, secret_enc = ?, updated_at = ?
+			SET name = ?, name_norm = ?, driver = ?, group_name = ?, color = ?, config_json = ?, secret_enc = ?, updated_at = ?,
+			    owner_user_id = CASE WHEN ? != '' THEN ? ELSE owner_user_id END,
+			    owner_username = CASE WHEN ? != '' THEN ? ELSE owner_username END,
+			    visibility = ?
 			WHERE conn_id = ?
-		`, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, now, connID)
+		`, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, now,
+			stored.OwnerUserID, stored.OwnerUserID, stored.OwnerUsername, stored.OwnerUsername, stored.Visibility, connID)
 	} else {
 		_, err = s.db.ExecContext(ctx, `
-			INSERT INTO connections (conn_id, name, name_norm, driver, group_name, color, config_json, secret_enc, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, connID, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, createdAt, now)
+			INSERT INTO connections (conn_id, name, name_norm, driver, group_name, color, config_json, secret_enc, created_at, updated_at, owner_user_id, owner_username, visibility)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, connID, name, nameNorm, string(stored.Driver), stored.Group, stored.Color, string(cfgBytes), secretEnc, createdAt, now, stored.OwnerUserID, stored.OwnerUsername, stored.Visibility)
 	}
 	if err != nil {
 		return core.ConnectionProfile{}, core.NewError(core.CodeInternal, "保存连接配置失败", err)
@@ -492,9 +559,10 @@ type rowScanner interface {
 func (s *Store) scanConnection(sc rowScanner, includeSecrets bool) (core.ConnectionProfile, error) {
 	var (
 		connID, name, drv, groupName, color, cfgJSON, secretEnc string
+		ownerUserID, ownerUsername, visibility                  string
 		createdAt, updatedAt                                    int64
 	)
-	if err := sc.Scan(&connID, &name, &drv, &groupName, &color, &cfgJSON, &secretEnc, &createdAt, &updatedAt); err != nil {
+	if err := sc.Scan(&connID, &name, &drv, &groupName, &color, &cfgJSON, &secretEnc, &createdAt, &updatedAt, &ownerUserID, &ownerUsername, &visibility); err != nil {
 		return core.ConnectionProfile{}, err
 	}
 
@@ -507,6 +575,12 @@ func (s *Store) scanConnection(sc rowScanner, includeSecrets bool) (core.Connect
 	p.Driver = core.DialectId(drv)
 	p.Group = groupName
 	p.Color = color
+	p.OwnerUserID = ownerUserID
+	p.OwnerUsername = ownerUsername
+	if visibility != "private" {
+		visibility = "shared"
+	}
+	p.Visibility = visibility
 	p.CreatedAt = createdAt
 	p.UpdatedAt = updatedAt
 
