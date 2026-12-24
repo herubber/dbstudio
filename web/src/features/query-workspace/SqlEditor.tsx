@@ -55,6 +55,7 @@ import {
   resolveQuoteDialectInfo,
 } from './sqlQuote';
 import { buildEditorTheme, buildSqlLanguageExtension } from './sqlDialectExt';
+import { mapCompletionType, renderCompletionIcon } from './sqlCompletionIcons';
 import { buildSqlSignatureTooltip } from './sqlSignatureTooltip';
 import { buildSqlHoverTooltip } from './sqlHoverTooltip';
 import { buildSqlLinter } from './sqlLinter';
@@ -115,30 +116,6 @@ function shouldTriggerCompletionAfterSpace(linePrefix: string): boolean {
   );
 }
 
-function mapCompletionType(kind: string): string {
-  switch (kind) {
-    case 'table':
-      return 'class';
-    case 'view':
-      return 'interface';
-    case 'column':
-      return 'property';
-    case 'function':
-    case 'routine':
-      return 'function';
-    case 'schema':
-      return 'namespace';
-    case 'type':
-      return 'type';
-    case 'snippet':
-      return 'constant';
-    case 'keyword':
-      return 'keyword';
-    default:
-      return 'text';
-  }
-}
-
 /** 后端 sort_score 越小越优（1..200），CodeMirror 6 boost 越大越优（-99..99），必须正确翻转映射 */
 function scoreToCMBoost(sortScore: number, deprecated?: boolean): number {
   if (deprecated) return -95;
@@ -167,7 +144,7 @@ function buildCompletionOptionFromDTO(item: CompletionItemDTO): Completion {
 
   const base: Completion = {
     label: item.label,
-    type: mapCompletionType(item.kind),
+    type: mapCompletionType(item.kind, item.detail),
     detail: item.version_note ? `⚠ ${item.version_note}` : item.detail || item.kind,
     info: infoFn,
     boost: scoreToCMBoost(item.sort_score, item.deprecated),
@@ -208,7 +185,7 @@ function buildOfflineKnowledgeCompletions(pack: EvaluatedDialectPack | null, pre
       out.push(
         snippetCompletion(convertToCMSnippetTemplate(sn.insert_text), {
           label: sn.prefix,
-          type: 'constant',
+          type: 'snippet',
           detail: sn.label,
           info: () => renderRichDocCard({ title: sn.prefix, subtitle: '方言语法模板', summary: sn.doc, example: sn.insert_text }),
           boost: sn.prefix.toLowerCase().startsWith(prefixLower) ? 60 : 40,
@@ -680,6 +657,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
           override: [sqlCompletionSource],
           activateOnTyping: true,
           maxRenderedOptions: 45,
+          icons: false,
+          addToOptions: [{ position: 20, render: renderCompletionIcon }],
           optionClass: (c) => ((c as Completion & { _deprecated?: boolean })._deprecated ? 'cm-completion-deprecated' : ''),
         }),
         buildSqlSignatureTooltip({

@@ -196,6 +196,63 @@ export function buildEditorTheme(mode: ThemeMode): Extension {
         backgroundColor: 'var(--bg-active)',
         color: 'var(--text-primary)',
       },
+      // 智能提示左侧语义矢量图标（统一暗/浅双主题与对象树色彩体系）
+      '.cm-db-completion-icon': {
+        width: '18px',
+        height: '18px',
+        borderRadius: '4px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: '0',
+      },
+      '.cm-db-completion-icon svg': {
+        display: 'block',
+      },
+      '.cm-db-icon-pk': {
+        color: isDark ? '#fbbf24' : '#d97706',
+        backgroundColor: isDark ? 'rgba(245, 158, 11, 0.16)' : 'rgba(217, 119, 6, 0.13)',
+      },
+      '.cm-db-icon-column': {
+        color: isDark ? '#38bdf8' : '#0284c7',
+        backgroundColor: isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(2, 132, 199, 0.12)',
+      },
+      '.cm-db-icon-table': {
+        color: isDark ? '#60a5fa' : '#2563eb',
+        backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : 'rgba(37, 99, 235, 0.12)',
+      },
+      '.cm-db-icon-view': {
+        color: isDark ? '#34d399' : '#059669',
+        backgroundColor: isDark ? 'rgba(16, 185, 129, 0.15)' : 'rgba(5, 150, 105, 0.12)',
+      },
+      '.cm-db-icon-schema': {
+        color: isDark ? '#f59e0b' : '#b45309',
+        backgroundColor: isDark ? 'rgba(245, 158, 11, 0.15)' : 'rgba(180, 83, 9, 0.12)',
+      },
+      '.cm-db-icon-function': {
+        color: isDark ? '#c084fc' : '#7c3aed',
+        backgroundColor: isDark ? 'rgba(168, 85, 247, 0.16)' : 'rgba(124, 58, 237, 0.12)',
+      },
+      '.cm-db-icon-routine': {
+        color: isDark ? '#fb923c' : '#ea580c',
+        backgroundColor: isDark ? 'rgba(249, 115, 22, 0.16)' : 'rgba(234, 88, 12, 0.12)',
+      },
+      '.cm-db-icon-keyword': {
+        color: isDark ? '#f87171' : '#dc2626',
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.15)' : 'rgba(220, 38, 38, 0.11)',
+      },
+      '.cm-db-icon-type': {
+        color: isDark ? '#fdba74' : '#c2410c',
+        backgroundColor: isDark ? 'rgba(251, 146, 60, 0.15)' : 'rgba(194, 65, 12, 0.12)',
+      },
+      '.cm-db-icon-snippet': {
+        color: isDark ? '#2dd4bf' : '#0d9488',
+        backgroundColor: isDark ? 'rgba(45, 212, 191, 0.15)' : 'rgba(13, 148, 136, 0.12)',
+      },
+      '.cm-db-icon-text': {
+        color: isDark ? '#94a3b8' : '#64748b',
+        backgroundColor: isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.12)',
+      },
       '.cm-completionDetail': {
         color: 'var(--text-secondary)',
         fontStyle: 'normal',
@@ -211,6 +268,9 @@ export function buildEditorTheme(mode: ThemeMode): Extension {
       '.cm-completion-deprecated .cm-completionLabel': {
         textDecoration: 'line-through',
         opacity: '0.58',
+      },
+      '.cm-completion-deprecated .cm-db-completion-icon': {
+        opacity: '0.5',
       },
       '.cm-completion-ver-badge': {
         fontSize: '10px',
