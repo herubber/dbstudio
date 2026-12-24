@@ -3688,7 +3688,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                         );
                         updateSelectedCustomEdgePairs(next);
                       }}
-                      className="max-w-[140px] bg-transparent font-mono-code text-[11px] focus:outline-none cursor-pointer"
+                      className="max-w-[140px] rounded bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono-code text-[11px] focus:outline-none cursor-pointer"
                       title={`选择 ${selectedEdgeNodes.src!.table} 的关联列`}
                     >
                       <option value="">{idx === 0 ? '（表级）' : '选择源列...'}</option>
@@ -3708,7 +3708,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                         );
                         updateSelectedCustomEdgePairs(next);
                       }}
-                      className="max-w-[140px] bg-transparent font-mono-code text-[11px] focus:outline-none cursor-pointer"
+                      className="max-w-[140px] rounded bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono-code text-[11px] focus:outline-none cursor-pointer"
                       title={`选择 ${selectedEdgeNodes.tgt!.table} 的对应列`}
                     >
                       <option value="">{idx === 0 ? '（表级）' : '选择目标列...'}</option>

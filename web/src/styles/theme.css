@@ -3,6 +3,7 @@
 /* 专业 IDE 级暗/浅双主题语义 Design Tokens（100% 本地系统字体，零外网 CDN） */
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #0d1117;
   --bg-surface: #161b22;
   --bg-elevated: #1e2530;
@@ -31,6 +32,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg-canvas: #f5f7fa;
   --bg-surface: #ffffff;
   --bg-elevated: #eef2f7;
@@ -73,6 +75,16 @@ body,
 
 .font-mono-code {
   font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+}
+
+/* 强制原生下拉框与选项弹窗跟随暗/浅主题，根治 Windows/Linux Chromium 暗色模式下白底白字问题 */
+select {
+  color: var(--text-primary);
+}
+select option,
+select optgroup {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 /* 细窄统一滚动条 */
