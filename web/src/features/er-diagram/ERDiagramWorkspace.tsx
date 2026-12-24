@@ -12,13 +12,14 @@ import {
   ReactFlow,
   ResizeControlVariant,
   addEdge,
+  reconnectEdge,
   useEdgesState,
   useNodesState,
   type Connection,
-  type Edge,
   type Node,
   type NodeProps,
   type OnNodeDrag,
+  type OnReconnect,
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -26,6 +27,8 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowLeft,
+  ArrowRight,
   BoxSelect,
   ChevronDown,
   ChevronLeft,
@@ -42,6 +45,7 @@ import {
   LayoutGrid,
   Link2,
   Loader2,
+  Merge,
   MessageSquareText,
   MoveHorizontal,
   Network,
@@ -52,9 +56,11 @@ import {
   SaveAll,
   Search,
   Shapes,
+  Spline,
   SquareDashed,
   StickyNote,
   Table2,
+  Tag,
   Trash2,
   Type,
   Wrench,
@@ -83,6 +89,20 @@ import {
   type ShapeBadgeNode,
   type TextNoteNode,
 } from './erAnnotations';
+import {
+  ERRelationEdge,
+  formatEdgeLabel,
+  getEdgeColumnPairs,
+  normalizeEdgePairsData,
+  stripRuntimeEdgeData,
+  type ColumnPair,
+  type EREdgeActionHandlers,
+  type ERFlowEdge,
+  type ERFlowEdgeData,
+  type EdgeCardinality,
+  type EdgeLabelMode,
+  type EdgePathType,
+} from './erEdges';
 import { apiClient } from '@/shared/api/client';
 import {
   extractApiError,
@@ -111,25 +131,6 @@ interface ERDiagramWorkspaceProps {
   tab: WorkbenchTab;
 }
 
-type EdgeCardinality = '1:1' | '1:N' | 'N:1' | 'N:M';
-
-interface ColumnPair {
-  sourceColumn: string;
-  targetColumn: string;
-}
-
-interface ERFlowEdgeData extends Record<string, unknown> {
-  origin: 'fk' | 'custom' | 'annotation';
-  sourceColumn?: string;
-  targetColumn?: string;
-  columnPairs?: ColumnPair[];
-  cardinality?: EdgeCardinality;
-  note?: string;
-  fkName?: string;
-  onDelete?: string;
-  onUpdate?: string;
-}
-
 interface TableNodeActionHandlers {
   onToggleCollapse: (nodeId: string) => void;
   onOpenTableData?: (entity: ERNode) => void;
@@ -145,13 +146,14 @@ type TableFlowNodeData = {
   collapsed: boolean;
   compactColumns: boolean;
   linkedCols: string[];
+  /** 当前选中连线映射到的本表字段名列表（用于在表卡片中联动高亮对应字段） */
+  activeEdgeCols: string[];
   canQuickOpen: boolean;
   handlersRef: React.MutableRefObject<TableNodeActionHandlers>;
 };
 
 type TableFlowNode = Node<TableFlowNodeData, 'tableEntity'>;
 type ERCanvasNode = TableFlowNode | ERAnnotationNode;
-type ERFlowEdge = Edge<ERFlowEdgeData>;
 
 function isTableNode(node: ERCanvasNode | undefined | null): node is TableFlowNode {
   return Boolean(node && node.type === 'tableEntity');
@@ -183,6 +185,7 @@ interface SavedERPayload {
     showComments: boolean;
     hideIsolated: boolean;
     compactColumns?: boolean;
+    edgeLabelMode?: EdgeLabelMode;
   };
 }
 
@@ -199,45 +202,6 @@ function parseHandleColumn(handleId?: string | null): string {
   if (handleId.startsWith('col-l:')) return handleId.slice(6);
   if (handleId.startsWith('col-r:')) return handleId.slice(6);
   return '';
-}
-
-/** 统一解析边上的字段对应关系列表（兼容旧版逗号串与新版 columnPairs） */
-function getEdgeColumnPairs(data?: ERFlowEdgeData): ColumnPair[] {
-  if (!data) return [];
-  if (Array.isArray(data.columnPairs) && data.columnPairs.length > 0) {
-    return data.columnPairs;
-  }
-  const srcList = (data.sourceColumn || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const tgtList = (data.targetColumn || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const maxLen = Math.max(srcList.length, tgtList.length);
-  if (maxLen === 0) return [];
-  const pairs: ColumnPair[] = [];
-  for (let i = 0; i < maxLen; i++) {
-    pairs.push({
-      sourceColumn: srcList[i] ?? '',
-      targetColumn: tgtList[i] ?? '',
-    });
-  }
-  return pairs;
-}
-
-/** 将 columnPairs 规范化并同步回 sourceColumn / targetColumn 字段 */
-function normalizeEdgePairsData(data: ERFlowEdgeData, pairs: ColumnPair[]): ERFlowEdgeData {
-  const cleaned = pairs.filter((p) => p.sourceColumn.trim() || p.targetColumn.trim());
-  const srcJoined = cleaned.map((p) => p.sourceColumn.trim()).filter(Boolean).join(', ');
-  const tgtJoined = cleaned.map((p) => p.targetColumn.trim()).filter(Boolean).join(', ');
-  return {
-    ...data,
-    columnPairs: cleaned,
-    sourceColumn: srcJoined,
-    targetColumn: tgtJoined,
-  };
 }
 
 /** 获取某张表在当前视图模式下的可见列列表 */
@@ -308,31 +272,6 @@ function getNodeActualWidth(node: TableFlowNode, showComments: boolean): number 
   return showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 }
 
-function formatEdgeLabel(data?: ERFlowEdgeData): string {
-  if (!data) return '';
-  if (data.origin === 'annotation') {
-    return data.note?.trim() ?? '';
-  }
-  const pairs = getEdgeColumnPairs(data);
-  const colPart =
-    pairs.length > 0
-      ? pairs
-          .map((p) => `${p.sourceColumn || '*'} → ${p.targetColumn || '*'}`)
-          .join(' & ')
-      : '';
-  if (data.origin === 'custom') {
-    const parts: string[] = [];
-    if (data.cardinality) parts.push(`[${data.cardinality}]`);
-    if (data.note?.trim()) {
-      parts.push(data.note.trim());
-    } else if (colPart) {
-      parts.push(colPart);
-    }
-    return parts.join(' ');
-  }
-  return colPart || data.fkName || '';
-}
-
 function decorateFlowEdge(
   base: {
     id: string;
@@ -349,28 +288,15 @@ function decorateFlowEdge(
   const stroke = isAnnotation ? '#22d3ee' : isCustom ? '#a855f7' : '#60a5fa';
   return {
     id: base.id,
+    type: 'erRelation',
     source: base.source,
     target: base.target,
     sourceHandle: base.sourceHandle || undefined,
     targetHandle: base.targetHandle || undefined,
-    data: base.data,
-    label: formatEdgeLabel(base.data),
-    type: isAnnotation ? 'bezier' : 'smoothstep',
+    data: stripRuntimeEdgeData(base.data),
     animated: false,
     deletable: origin !== 'fk',
-    style: {
-      stroke,
-      strokeWidth: isAnnotation ? 1.5 : isCustom ? 1.8 : 1.6,
-      strokeDasharray: isAnnotation ? '4 3' : isCustom ? '6 3' : undefined,
-    },
-    labelStyle: {
-      fontSize: 10,
-      fill: isAnnotation ? '#67e8f9' : isCustom ? '#c084fc' : '#94a3b8',
-      fontWeight: isCustom || isAnnotation ? 600 : 400,
-    },
-    labelBgStyle: { fill: 'var(--bg-surface)', fillOpacity: 0.92 },
-    labelBgPadding: [4, 2],
-    labelBgBorderRadius: 4,
+    reconnectable: origin !== 'fk',
     markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
   };
 }
@@ -416,6 +342,7 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
     collapsed,
     compactColumns,
     linkedCols,
+    activeEdgeCols,
     canQuickOpen,
     handlersRef,
   } = data;
@@ -426,6 +353,7 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
   );
   const hiddenColCount = Math.max(0, entity.columns.length - visibleCols.length);
   const linkedSet = useMemo(() => new Set(linkedCols.map((c) => c.toLowerCase())), [linkedCols]);
+  const activeEdgeSet = useMemo(() => new Set(activeEdgeCols.map((c) => c.toLowerCase())), [activeEdgeCols]);
 
   return (
     <div
@@ -545,14 +473,19 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
         <div className="divide-y divide-[var(--border-subtle)]/40">
           {visibleCols.map((col) => {
             const isLinked = linkedSet.has(col.name.toLowerCase());
+            const isActiveEdgeCol = activeEdgeSet.has(col.name.toLowerCase());
             return (
               <div
                 key={col.name}
-                className="group/col relative px-2.5 py-1 hover:bg-[var(--bg-hover)]/60 transition-colors"
+                className={`group/col relative px-2.5 py-1 transition-colors ${
+                  isActiveEdgeCol
+                    ? 'bg-purple-500/20 ring-1 ring-inset ring-purple-400/55'
+                    : 'hover:bg-[var(--bg-hover)]/60'
+                }`}
                 title={
                   col.comment
-                    ? `${col.name} (${col.data_type}) — ${col.comment}（拖拽两侧圆点可连线）`
-                    : `${col.name} (${col.data_type})（拖拽两侧圆点可连线）`
+                    ? `${col.name} (${col.data_type}) — ${col.comment}（拖拽两侧圆点可连线，按住 Shift 拖到已有连线的目标表可合并为复合关联）`
+                    : `${col.name} (${col.data_type})（拖拽两侧圆点可连线，按住 Shift 拖到已有连线的目标表可合并为复合关联）`
                 }
               >
                 <Handle
@@ -572,10 +505,16 @@ function TableEntityNode({ id, data, selected }: NodeProps<TableFlowNode>) {
                     {col.is_primary_key ? (
                       <KeyRound className="w-3 h-3 text-[var(--accent-warning)]" />
                     ) : col.is_foreign_key || isLinked ? (
-                      <Link2 className="w-3 h-3 text-purple-400" />
+                      <Link2 className={`w-3 h-3 ${isActiveEdgeCol ? 'text-purple-300' : 'text-purple-400'}`} />
                     ) : null}
                   </span>
-                  <span className="truncate flex-1 text-[var(--text-primary)]">{col.name}</span>
+                  <span
+                    className={`truncate flex-1 ${
+                      isActiveEdgeCol ? 'text-purple-200 font-semibold' : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {col.name}
+                  </span>
                   <span className="text-[10px] text-[var(--text-muted)] shrink-0 max-w-[120px] truncate">
                     {col.data_type}
                   </span>
@@ -604,6 +543,10 @@ const nodeTypes = {
   groupZone: GroupZoneNodeView,
   textNote: TextNoteNodeView,
   shapeBadge: ShapeBadgeNodeView,
+};
+
+const edgeTypes = {
+  erRelation: ERRelationEdge,
 };
 
 function estimateCardHeight(entity: ERNode, showComments: boolean): number {
@@ -664,7 +607,12 @@ function computeAutoLayoutPositions(
 }
 
 /** 导出 100% 本地分层矢量 SVG ER 图（底层业务分组框 → 中层连线与表卡片 → 顶层文字/便签/图形） */
-function buildDiagramSVG(nodes: ERCanvasNode[], edges: ERFlowEdge[], showComments: boolean): string {
+function buildDiagramSVG(
+  nodes: ERCanvasNode[],
+  edges: ERFlowEdge[],
+  showComments: boolean,
+  edgeLabelMode: EdgeLabelMode = 'compact',
+): string {
   const visibleNodes = nodes.filter((n) => !n.hidden);
   if (visibleNodes.length === 0) return '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="120"></svg>';
   let minX = Infinity;
@@ -801,7 +749,7 @@ function buildDiagramSVG(nodes: ERCanvasNode[], edges: ERFlowEdge[], showComment
     lines.push(
       `<path d="M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} marker-end="${marker}"/>`,
     );
-    const label = formatEdgeLabel(e.data);
+    const label = formatEdgeLabel(e.data, edgeLabelMode);
     if (label) {
       const lx = (p1.x + p2.x) / 2;
       const ly = (p1.y + p2.y) / 2 - 4;
@@ -891,6 +839,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const [hideIsolated, setHideIsolated] = useState(false);
   const [showComments, setShowComments] = useState(true);
   const [compactColumns, setCompactColumns] = useState(false);
+  const [edgeLabelMode, setEdgeLabelMode] = useState<EdgeLabelMode>('compact');
 
   const [nodes, setNodes, onNodesChange] = useNodesState<ERCanvasNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<ERFlowEdge>([]);
@@ -903,6 +852,38 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const rfInstanceRef = useRef<ReactFlowInstance<ERCanvasNode, ERFlowEdge> | null>(null);
+  /** 追踪 Shift 键实时状态，供按住 Shift 拖线到同对表自动合并为复合字段关联 */
+  const shiftPressedRef = useRef(false);
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftPressedRef.current = true;
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftPressedRef.current = false;
+    };
+    const onBlur = () => {
+      shiftPressedRef.current = false;
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // 连线标签点击选中回调（通过稳定 ref 注入每条边，点击胶囊标签本身即可精准选中连线）
+  const edgeHandlersRef = useRef<EREdgeActionHandlers>({
+    onSelectEdge: () => {},
+  });
+  edgeHandlersRef.current = {
+    onSelectEdge: (edgeId: string) => {
+      setSelectedAnnotationId(null);
+      setSelectedEdgeId(edgeId);
+    },
+  };
 
   /** 分组框拖动期间软包容联动缓存：拖动分组框时同步平移框内所有表与便签（按住 Alt 仅移框） */
   const groupDragRef = useRef<{
@@ -937,8 +918,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         return {
           id: item.id,
           type: 'groupZone',
+          dragHandle: '.er-group-drag-handle',
           position: item.position ?? { x: 40, y: 40 },
-          style: baseStyle,
+          style: { ...baseStyle, pointerEvents: 'none' },
           zIndex: -10,
           deletable: true,
           data: {
@@ -997,8 +979,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         node = {
           id,
           type: 'groupZone',
+          dragHandle: '.er-group-drag-handle',
           position: { x: Math.round(pos.x - 220), y: Math.round(pos.y - 150) },
-          style: { width: 440, height: 300 },
+          style: { width: 440, height: 300, pointerEvents: 'none' },
           zIndex: -10,
           deletable: true,
           selected: true,
@@ -1188,10 +1171,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const groupNode: GroupZoneNode = {
       id,
       type: 'groupZone',
+      dragHandle: '.er-group-drag-handle',
       position: { x: Math.round(minX - padX), y: Math.round(minY - padTop) },
       style: {
         width: Math.max(240, Math.round(maxX - minX + padX * 2)),
         height: Math.max(160, Math.round(maxY - minY + padTop + padBottom)),
+        pointerEvents: 'none',
       },
       zIndex: -10,
       deletable: true,
@@ -1362,6 +1347,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const nextShowComments = payload.options?.showComments ?? true;
       const nextHideIsolated = payload.options?.hideIsolated ?? false;
       const nextCompactColumns = payload.options?.compactColumns ?? false;
+      const nextEdgeLabelMode: EdgeLabelMode = payload.options?.edgeLabelMode ?? 'compact';
       const multiSchema = computeMultiSchema(payload.nodes);
       const defaultW = nextShowComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 
@@ -1379,6 +1365,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           collapsed: Boolean(n.collapsed),
           compactColumns: nextCompactColumns,
           linkedCols: [],
+          activeEdgeCols: [],
           canQuickOpen: Boolean(rec.conn_id || tab.connId),
           handlersRef: nodeHandlersRef,
         },
@@ -1391,6 +1378,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setShowComments(nextShowComments);
       setHideIsolated(nextHideIsolated);
       setCompactColumns(nextCompactColumns);
+      setEdgeLabelMode(nextEdgeLabelMode);
       setNodes([...annotationNodes.filter((a) => a.type === 'groupZone'), ...flowNodes, ...annotationNodes.filter((a) => a.type !== 'groupZone')]);
       setEdges(flowEdges);
       setSavedMeta({ id: rec.id, name: rec.name, description: rec.description || '' });
@@ -1443,6 +1431,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           collapsed: false,
           compactColumns: false,
           linkedCols: [],
+          activeEdgeCols: [],
           canQuickOpen: Boolean(tab.connId),
           handlersRef: nodeHandlersRef,
         },
@@ -1512,6 +1501,26 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       addLinked(e.source, parseHandleColumn(e.sourceHandle));
       addLinked(e.target, parseHandleColumn(e.targetHandle));
     }
+    const activeColsByNode = new Map<string, Set<string>>();
+    const addActive = (nodeId: string, col: string) => {
+      if (!col) return;
+      let set = activeColsByNode.get(nodeId);
+      if (!set) {
+        set = new Set<string>();
+        activeColsByNode.set(nodeId, set);
+      }
+      set.add(col);
+    };
+    const activeEdgeObj = selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) : null;
+    if (activeEdgeObj) {
+      for (const pair of getEdgeColumnPairs(activeEdgeObj.data)) {
+        addActive(activeEdgeObj.source, pair.sourceColumn);
+        addActive(activeEdgeObj.target, pair.targetColumn);
+      }
+      addActive(activeEdgeObj.source, parseHandleColumn(activeEdgeObj.sourceHandle));
+      addActive(activeEdgeObj.target, parseHandleColumn(activeEdgeObj.targetHandle));
+    }
+
     const multiSchema = computeMultiSchema(
       nodes.filter(isTableNode).map((n) => ({ entity: n.data.entity })),
     );
@@ -1524,9 +1533,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         const nextHighlighted = matchesSearch(n.data.entity, q);
         const nextHidden = hideIsolated && edges.length > 0 && !connectedIds.has(n.id);
         const nextLinked = Array.from(linkedColsByNode.get(n.id) ?? []).sort();
+        const nextActiveCols = Array.from(activeColsByNode.get(n.id) ?? []).sort();
         const sameLinked =
           nextLinked.length === n.data.linkedCols.length &&
           nextLinked.every((v, idx) => v === n.data.linkedCols[idx]);
+        const sameActive =
+          nextActiveCols.length === n.data.activeEdgeCols.length &&
+          nextActiveCols.every((v, idx) => v === n.data.activeEdgeCols[idx]);
         if (
           n.data.highlighted === nextHighlighted &&
           n.data.showComments === showComments &&
@@ -1534,6 +1547,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           n.data.compactColumns === compactColumns &&
           n.data.canQuickOpen === canQuickOpen &&
           sameLinked &&
+          sameActive &&
           Boolean(n.hidden) === nextHidden
         ) {
           return n;
@@ -1549,13 +1563,14 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             showSchemaBadge: multiSchema,
             compactColumns,
             linkedCols: nextLinked,
+            activeEdgeCols: nextActiveCols,
             canQuickOpen,
           },
         };
       });
       return changed ? next : prev;
     });
-  }, [search, showComments, hideIsolated, compactColumns, currentConn, edges, nodes.length, setNodes]);
+  }, [search, showComments, hideIsolated, compactColumns, selectedEdgeId, currentConn, edges, nodes.length, setNodes]);
 
   /** 折叠态或关键列模式变更时，自动将受影响边的 Handle 柔和收拢到表头或还原回精准字段锚点 */
   const collapseSignature = useMemo(
@@ -1661,6 +1676,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               collapsed: prevNode.data.collapsed,
               compactColumns,
               linkedCols: prevNode.data.linkedCols,
+              activeEdgeCols: prevNode.data.activeEdgeCols,
               canQuickOpen: Boolean(currentConn),
               handlersRef: nodeHandlersRef,
             },
@@ -1682,6 +1698,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             collapsed: false,
             compactColumns,
             linkedCols: [],
+            activeEdgeCols: [],
             canQuickOpen: Boolean(currentConn),
             handlersRef: nodeHandlersRef,
           },
@@ -1718,7 +1735,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
-  /** 手工拖拽创建新连线（自动识别表-表关系连线 vs 标注批注连线） */
+  /** 手工拖拽创建新连线（支持 Shift+拖线自动追加到两表已有自定义连线中形成复合字段关联） */
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
@@ -1728,6 +1745,41 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
       const srcCol = parseHandleColumn(conn.sourceHandle);
       const tgtCol = parseHandleColumn(conn.targetHandle);
+
+      // 按住 Shift 从表列拖向已有同向自定义连线的目标表 → 自动合并为复合多字段映射，避免产生多余重叠线
+      if (!involvesAnnotation && shiftPressedRef.current && (srcCol || tgtCol)) {
+        const existing = edges.find(
+          (e) => e.source === conn.source && e.target === conn.target && e.data?.origin === 'custom',
+        );
+        if (existing) {
+          const curPairs = getEdgeColumnPairs(existing.data);
+          const dup = curPairs.some(
+            (p) => p.sourceColumn === srcCol && p.targetColumn === tgtCol,
+          );
+          const nextPairs = dup ? curPairs : [...curPairs, { sourceColumn: srcCol, targetColumn: tgtCol }];
+          const nextData = normalizeEdgePairsData(existing.data ?? { origin: 'custom' }, nextPairs);
+          setEdges((prev) =>
+            prev.map((e) =>
+              e.id === existing.id
+                ? decorateFlowEdge({
+                    id: e.id,
+                    source: e.source,
+                    target: e.target,
+                    sourceHandle: e.sourceHandle,
+                    targetHandle: e.targetHandle,
+                    data: nextData,
+                  })
+                : e,
+            ),
+          );
+          setSelectedAnnotationId(null);
+          setSelectedEdgeId(existing.id);
+          setDirty(true);
+          toast.success(`已追加字段映射到复合关联（共 ${nextPairs.length} 组字段）`);
+          return;
+        }
+      }
+
       const id = `${involvesAnnotation ? 'anno-edge' : 'custom'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const pairs: ColumnPair[] =
         !involvesAnnotation && (srcCol || tgtCol) ? [{ sourceColumn: srcCol, targetColumn: tgtCol }] : [];
@@ -1756,8 +1808,143 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setSelectedEdgeId(id);
       setDirty(true);
     },
+    [edges, nodes, setEdges],
+  );
+
+  /** 拖拽自定义/批注连线两端箭头重新吸附到其他字段或节点（免删重连） */
+  const handleReconnect: OnReconnect<ERFlowEdge> = useCallback(
+    (oldEdge, newConn) => {
+      if (oldEdge.data?.origin === 'fk') return;
+      if (!newConn.source || !newConn.target) return;
+      setEdges((prev) => {
+        const updatedList = reconnectEdge(oldEdge, newConn, prev);
+        return updatedList.map((e) => {
+          if (e.id !== oldEdge.id) return e;
+          const srcNode = nodes.find((n) => n.id === e.source);
+          const tgtNode = nodes.find((n) => n.id === e.target);
+          const involvesAnno = isAnnotationNode(srcNode) || isAnnotationNode(tgtNode);
+          if (involvesAnno) {
+            return decorateFlowEdge({
+              id: e.id,
+              source: e.source,
+              target: e.target,
+              sourceHandle: e.sourceHandle,
+              targetHandle: e.targetHandle,
+              data: { ...(e.data ?? { origin: 'annotation' }), origin: 'annotation' },
+            });
+          }
+          const newSrcCol = parseHandleColumn(e.sourceHandle);
+          const newTgtCol = parseHandleColumn(e.targetHandle);
+          const sameEndpoints = oldEdge.source === e.source && oldEdge.target === e.target;
+          const basePairs = sameEndpoints ? getEdgeColumnPairs(e.data) : [];
+          const nextPairs: ColumnPair[] =
+            basePairs.length > 0
+              ? [{ sourceColumn: newSrcCol, targetColumn: newTgtCol }, ...basePairs.slice(1)]
+              : newSrcCol || newTgtCol
+                ? [{ sourceColumn: newSrcCol, targetColumn: newTgtCol }]
+                : [];
+          const nextData = normalizeEdgePairsData(
+            { ...(e.data ?? { origin: 'custom' }), origin: 'custom' },
+            nextPairs,
+          );
+          return decorateFlowEdge({
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            sourceHandle: e.sourceHandle,
+            targetHandle: e.targetHandle,
+            data: nextData,
+          });
+        });
+      });
+      setSelectedEdgeId(oldEdge.id);
+      setDirty(true);
+    },
     [nodes, setEdges],
   );
+
+  /** 一键将当前选中连线与同方向同对表的其余自定义连线合并为 1 条复合字段连线 */
+  const handleMergeSamePairEdges = () => {
+    if (!selectedEdge || selectedEdge.data?.origin !== 'custom') return;
+    const sameList = edges.filter(
+      (e) =>
+        e.source === selectedEdge.source &&
+        e.target === selectedEdge.target &&
+        e.data?.origin === 'custom',
+    );
+    if (sameList.length <= 1) return;
+
+    const mergedPairs: ColumnPair[] = [];
+    const seen = new Set<string>();
+    const notes: string[] = [];
+    for (const item of sameList) {
+      if (item.data?.note?.trim() && !notes.includes(item.data.note.trim())) {
+        notes.push(item.data.note.trim());
+      }
+      for (const p of getEdgeColumnPairs(item.data)) {
+        const key = `${p.sourceColumn}::${p.targetColumn}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mergedPairs.push(p);
+        }
+      }
+    }
+    const mergedData = normalizeEdgePairsData(
+      { ...(selectedEdge.data ?? { origin: 'custom' }), note: notes.join(' / ') },
+      mergedPairs,
+    );
+    const removeIds = new Set(sameList.filter((e) => e.id !== selectedEdge.id).map((e) => e.id));
+    setEdges((prev) =>
+      prev
+        .filter((e) => !removeIds.has(e.id))
+        .map((e) =>
+          e.id === selectedEdge.id
+            ? decorateFlowEdge({
+                id: e.id,
+                source: e.source,
+                target: e.target,
+                sourceHandle: e.sourceHandle,
+                targetHandle: e.targetHandle,
+                data: mergedData,
+              })
+            : e,
+        ),
+    );
+    setDirty(true);
+    toast.success(`已合并 ${sameList.length} 条同类连线为 1 条复合关联（共 ${mergedPairs.length} 组字段）`);
+  };
+
+  /** 计算渲染期边列表：自动为同对表多连线分配防重叠错峰索引，并注入线标模式、置顶高亮与点击选中回调 */
+  const renderedEdges = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const e of edges) {
+      if (e.hidden) continue;
+      const pairKey = [e.source, e.target].sort().join('::');
+      const arr = groups.get(pairKey) ?? [];
+      arr.push(e.id);
+      groups.set(pairKey, arr);
+    }
+    return edges.map((e) => {
+      const pairKey = [e.source, e.target].sort().join('::');
+      const arr = groups.get(pairKey) ?? [e.id];
+      const pairIndex = Math.max(0, arr.indexOf(e.id));
+      const pairCount = arr.length;
+      const isSel = e.id === selectedEdgeId;
+      return {
+        ...e,
+        type: 'erRelation',
+        selected: isSel,
+        zIndex: isSel ? 1000 : undefined,
+        data: {
+          ...(e.data ?? { origin: 'custom' }),
+          labelMode: edgeLabelMode,
+          pairIndex,
+          pairCount,
+          handlersRef: edgeHandlersRef,
+        },
+      } as ERFlowEdge;
+    });
+  }, [edges, edgeLabelMode, selectedEdgeId]);
 
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
@@ -1966,11 +2153,15 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const cloned = {
       ...selectedAnnotation,
       id,
+      ...(selectedAnnotation.type === 'groupZone' ? { dragHandle: '.er-group-drag-handle' } : {}),
       position: {
         x: Math.round(selectedAnnotation.position.x + 28),
         y: Math.round(selectedAnnotation.position.y + 28),
       },
-      style: { width, height },
+      style:
+        selectedAnnotation.type === 'groupZone'
+          ? { width, height, pointerEvents: 'none' as const }
+          : { width, height },
       selected: true,
       data: { ...selectedAnnotation.data },
     } as ERAnnotationNode;
@@ -2077,12 +2268,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         target: e.target,
         sourceHandle: e.sourceHandle,
         targetHandle: e.targetHandle,
-        data: e.data ?? { origin: 'custom' },
+        data: stripRuntimeEdgeData(e.data),
       })),
       options: {
         showComments,
         hideIsolated,
         compactColumns,
+        edgeLabelMode,
       },
     };
 
@@ -2304,6 +2496,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             collapsed: false,
             compactColumns,
             linkedCols: [],
+            activeEdgeCols: [],
             canQuickOpen: Boolean(currentConn),
             handlersRef: nodeHandlersRef,
           },
@@ -2337,12 +2530,22 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   const handleExportSVG = () => {
-    const svg = buildDiagramSVG(nodes, edges, showComments);
+    const svg = buildDiagramSVG(nodes, edges, showComments, edgeLabelMode);
     const base = savedMeta?.name || tab.schema || tab.database || 'er_diagram';
     const filename = `${base.replace(/[^\w\u4e00-\u9fa5.-]+/g, '_')}_er.svg`;
     downloadTextFile(filename, svg, 'image/svg+xml;charset=utf-8');
     toast.success(`已导出矢量 ER 图 (${filename})`);
   };
+
+  const samePairCustomEdgeCount = useMemo(() => {
+    if (!selectedEdge || selectedEdge.data?.origin !== 'custom') return 0;
+    return edges.filter(
+      (e) =>
+        e.source === selectedEdge.source &&
+        e.target === selectedEdge.target &&
+        e.data?.origin === 'custom',
+    ).length;
+  }, [edges, selectedEdge]);
 
   const tableNodes = useMemo(() => nodes.filter(isTableNode), [nodes]);
   const annotationCount = useMemo(() => nodes.filter(isAnnotationNode).length, [nodes]);
@@ -2444,6 +2647,27 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           >
             <Filter className="w-3.5 h-3.5" />
             仅关键列
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const order: EdgeLabelMode[] = ['compact', 'full', 'hidden'];
+              const next = order[(order.indexOf(edgeLabelMode) + 1) % order.length]!;
+              setEdgeLabelMode(next);
+              setDirty(true);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+              edgeLabelMode === 'full'
+                ? 'border-purple-500/60 bg-purple-500/15 text-purple-300'
+                : edgeLabelMode === 'hidden'
+                  ? 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="点击切换连线文字显示：简洁（默认防遮挡，悬停显示完整映射）/ 完整 / 隐藏"
+          >
+            <Tag className="w-3.5 h-3.5" />
+            线标:{edgeLabelMode === 'compact' ? '简洁' : edgeLabelMode === 'full' ? '完整' : '隐藏'}
           </button>
 
           <button
@@ -2606,7 +2830,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           <ReactFlow
             className={theme === 'dark' ? 'dark' : ''}
             nodes={nodes}
-            edges={edges}
+            edges={renderedEdges}
             onInit={(inst) => {
               rfInstanceRef.current = inst;
             }}
@@ -2631,6 +2855,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             onNodeDrag={handleNodeDrag}
             onNodeDragStop={handleNodeDragStop}
             onConnect={handleConnect}
+            onReconnect={handleReconnect}
             onNodeClick={(_ev, node) => {
               setSelectedEdgeId(null);
               if (isAnnotationNode(node)) {
@@ -2647,9 +2872,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               setSelectedEdgeId(null);
               setSelectedAnnotationId(null);
             }}
+            elevateNodesOnSelect={false}
+            elevateEdgesOnSelect
             connectionMode={ConnectionMode.Loose}
             deleteKeyCode={['Backspace', 'Delete']}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
             fitView
             minZoom={0.15}
             maxZoom={2}
@@ -3006,9 +3234,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           </div>
         )}
 
-        {/* 底部选中连线浮动属性编辑条（支持物理外键 / 表间自定义连线 / 批注连线） */}
+        {/* 底部选中连线浮动属性编辑条（右上角固定关闭按钮不折行，支持线型/中轴微调/同类合并/多字段映射） */}
         {selectedEdge && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[94%] flex flex-col gap-2 px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-2xl text-xs backdrop-blur-[2px]">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[94%] flex flex-col gap-2 pl-3 pr-9 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-2xl text-xs backdrop-blur-[3px]">
+            <button
+              type="button"
+              onClick={() => setSelectedEdgeId(null)}
+              className="absolute top-1.5 right-1.5 p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              title="关闭属性条"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+
             <div className="flex flex-wrap items-center gap-2">
               {selectedEdge.data?.origin === 'annotation' ? (
                 <>
@@ -3020,17 +3257,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                     value={selectedEdge.data.note ?? ''}
                     onChange={(e) => updateSelectedCustomEdge({ note: e.target.value })}
                     placeholder="输入连线标签 / 流向说明（如：异步写入、调用）..."
-                    className="w-60 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-cyan-400"
+                    className="w-56 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-cyan-400"
                   />
-                  <button
-                    type="button"
-                    onClick={deleteSelectedCustomEdge}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
-                    title="删除此批注连线 (Delete)"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    删除
-                  </button>
                 </>
               ) : selectedEdge.data?.origin === 'custom' ? (
                 <>
@@ -3060,8 +3288,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                     type="text"
                     value={selectedEdge.data.note ?? ''}
                     onChange={(e) => updateSelectedCustomEdge({ note: e.target.value })}
-                    placeholder="连线备注 / 关系说明..."
-                    className="w-44 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-purple-400"
+                    placeholder="简短备注（可选）..."
+                    className="w-36 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-purple-400"
                   />
                 </>
               ) : (
@@ -3084,9 +3312,77 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                 </>
               )}
 
+              {/* 线型切换（折线 / 曲线）与折点中轴偏移微调（全类型连线可用） */}
+              {selectedEdge.data?.origin !== 'fk' && (
+                <>
+                  <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+                  <div className="inline-flex rounded border border-[var(--border-subtle)] overflow-hidden" title="切换连线路径风格">
+                    {(
+                      [
+                        { id: 'smoothstep', label: '折线' },
+                        { id: 'bezier', label: '曲线' },
+                      ] as const
+                    ).map((pt) => {
+                      const curType: EdgePathType =
+                        selectedEdge.data?.pathType ??
+                        (selectedEdge.data?.origin === 'annotation' ? 'bezier' : 'smoothstep');
+                      return (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => updateSelectedCustomEdge({ pathType: pt.id })}
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] cursor-pointer ${
+                            curType === pt.id
+                              ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {pt.id === 'bezier' && <Spline className="w-3 h-3" />}
+                          {pt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden" title="微调连线折点/弯曲位置以避开遮挡">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedCustomEdge({
+                          bendOffset: Math.max(-0.35, Number(((selectedEdge.data?.bendOffset ?? 0) - 0.1).toFixed(2))),
+                        })
+                      }
+                      className="px-1 py-0.5 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                      title="折点左移"
+                    >
+                      <ArrowLeft className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedCustomEdge({ bendOffset: 0 })}
+                      className="px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] border-x border-[var(--border-subtle)] cursor-pointer"
+                      title="重置连线偏移"
+                    >
+                      居中
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedCustomEdge({
+                          bendOffset: Math.min(0.35, Number(((selectedEdge.data?.bendOffset ?? 0) + 0.1).toFixed(2))),
+                        })
+                      }
+                      className="px-1 py-0.5 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                      title="折点右移"
+                    >
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                </>
+              )}
+
               {selectedEdge.data?.origin !== 'annotation' && (
                 <>
-                  <div className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5" />
+                  <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
                   <button
                     type="button"
@@ -3108,28 +3404,31 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                     复制外键 DDL
                   </button>
 
-                  {selectedEdge.data?.origin === 'custom' && (
+                  {samePairCustomEdgeCount > 1 && (
                     <button
                       type="button"
-                      onClick={deleteSelectedCustomEdge}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
-                      title="删除此自定义连线 (Delete)"
+                      onClick={handleMergeSamePairEdges}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-purple-500/50 bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 font-medium cursor-pointer"
+                      title="将这两张表之间的多条独立连线合并为 1 条复合字段连线，画布更清爽"
                     >
-                      <Trash2 className="w-3 h-3" />
-                      删除
+                      <Merge className="w-3 h-3" />
+                      合并同类连线 ({samePairCustomEdgeCount}→1)
                     </button>
                   )}
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => setSelectedEdgeId(null)}
-                className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
-                title="关闭"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              {selectedEdge.data?.origin !== 'fk' && (
+                <button
+                  type="button"
+                  onClick={deleteSelectedCustomEdge}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
+                  title="删除此连线 (Delete)"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  删除
+                </button>
+              )}
             </div>
 
             {/* 自定义连线专属：字段对应关系映射器（支持多组复合键） */}
@@ -3208,6 +3507,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                   <Plus className="w-3 h-3" />
                   添加字段对
                 </button>
+                <span className="text-[10px] text-[var(--text-muted)] ml-auto hidden lg:inline">
+                  拖两端端点可换列 · 按住 Shift 拖线到同表自动追加字段对
+                </span>
               </div>
             )}
           </div>

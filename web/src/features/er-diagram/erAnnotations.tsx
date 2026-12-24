@@ -260,7 +260,7 @@ export function getAnnotationBounds(node: ERAnnotationNode): { width: number; he
 /** 通用四向微悬停连线锚点（让分组框、文字、便签与图形都能自由连线） */
 function AnnotationHandles({ accent }: { accent: string }) {
   const cls =
-    '!w-2 !h-2 !border-[var(--bg-surface)] opacity-0 group-hover/anno:opacity-90 hover:!opacity-100 hover:!scale-125 transition-all';
+    'pointer-events-auto !w-2 !h-2 !border-[var(--bg-surface)] opacity-0 group-hover/anno:opacity-90 hover:!opacity-100 hover:!scale-125 transition-all';
   return (
     <>
       <Handle id="anno-t" type="source" position={Position.Top} className={cls} style={{ background: accent }} />
@@ -271,7 +271,7 @@ function AnnotationHandles({ accent }: { accent: string }) {
   );
 }
 
-/** 1. 业务分组框节点（背景层 zIndex:-10，拖动自动带动框内表与便签，按住 Alt 仅移框） */
+/** 1. 业务分组框节点（永久锁定底层、内部区域鼠标穿透，仅顶部标题栏可拖动/选中，绝不干扰框内表与连线操作） */
 export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNode>) {
   const pal = ANNOTATION_PALETTES[data.color] ?? ANNOTATION_PALETTES.blue;
   const [editingField, setEditingField] = useState<'title' | 'desc' | null>(null);
@@ -294,32 +294,36 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
     setEditingField(null);
   };
 
+  const accent = pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch;
+
   return (
     <div
-      className="group/anno relative w-full h-full rounded-xl flex flex-col transition-shadow"
+      className="group/anno relative w-full h-full rounded-xl flex flex-col transition-shadow pointer-events-none"
       style={{
         backgroundColor: pal.groupBg,
         border: `1.5px ${data.borderStyle} ${pal.border}`,
-        boxShadow: selected ? `0 0 0 2px ${pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch}55` : undefined,
+        boxShadow: selected ? `0 0 0 2px ${accent}55` : undefined,
       }}
     >
       <NodeResizer
         isVisible={selected}
         minWidth={180}
         minHeight={120}
-        color={pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch}
-        handleStyle={{ width: 8, height: 8, borderRadius: 2 }}
+        color={accent}
+        handleStyle={{ width: 9, height: 9, borderRadius: 2, pointerEvents: 'auto' }}
+        lineStyle={{ pointerEvents: 'auto' }}
         onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
       />
-      <AnnotationHandles accent={pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch} />
+      <AnnotationHandles accent={accent} />
 
-      {/* 顶部业务域标题栏 */}
+      {/* 仅顶部业务域标题栏响应点击与拖动（er-group-drag-handle），框内空白 100% 穿透给里面的表与连线 */}
       <div
-        className="px-3 py-1.5 rounded-t-[10px] flex items-center gap-2 border-b select-none"
+        className="er-group-drag-handle pointer-events-auto px-3 py-1.5 rounded-t-[10px] flex items-center gap-2 border-b select-none cursor-grab active:cursor-grabbing"
         style={{
           backgroundColor: pal.groupHeaderBg,
           borderColor: pal.border,
         }}
+        title="拖动标题栏可联动移动框内所有对象；按住 Alt 拖动仅移框；框内表可直接独立拖动"
       >
         <span
           className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -353,7 +357,7 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
             }}
             className="text-xs font-semibold tracking-wide truncate cursor-text"
             style={{ color: data.color === 'none' ? 'var(--text-primary)' : pal.text }}
-            title="双击编辑分组标题（拖动此框会连带移动框内表，按住 Alt 拖动仅移框）"
+            title="双击编辑分组标题（拖动标题栏联动框内表，按住 Alt 仅移框）"
           >
             {data.title || '业务分组'}
           </span>
@@ -393,10 +397,10 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
         )}
       </div>
 
-      {/* 底部极淡操作提示（仅选中时浮现） */}
+      {/* 底部极淡操作提示（仅选中时浮现，完全不拦截鼠标） */}
       {selected && (
         <div className="mt-auto px-2.5 py-1 text-[10px] text-[var(--text-muted)]/85 pointer-events-none select-none flex justify-end">
-          拖动联动框内对象 · 按住 Alt 仅移框
+          拖标题栏联动整组 · Alt+拖标题栏仅移框 · 框内表可直接拖动
         </div>
       )}
     </div>
