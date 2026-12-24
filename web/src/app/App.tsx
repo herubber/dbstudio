@@ -9,7 +9,6 @@ import {
   Command,
   Database,
   FileCode2,
-  FilePlus2,
   GitCompareArrows,
   HelpCircle,
   Lock,
@@ -41,6 +40,8 @@ import {
   openCompareTab,
   openDBAMonitorTab,
   openNewQueryTab,
+  openQuickNewQuery,
+  resolveNewQueryTarget,
 } from '@/features/connections/sessionActions';
 import { QueryWorkspace } from '@/features/query-workspace/QueryWorkspace';
 import { initWSQueryBridge, useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';
@@ -107,10 +108,29 @@ function WorkbenchShell() {
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const updateTab = useWorkbenchStore((s) => s.updateTab);
+  const selectedTreeContext = useWorkbenchStore((s) => s.selectedTreeContext);
+  const openedDatabases = useWorkbenchStore((s) => s.openedDatabases);
   const wsStatus = useWSConnectionStore((s) => s.status);
   const wsHasEverConnected = useWSConnectionStore((s) => s.hasEverConnected);
 
   const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
+  const [renamingTab, setRenamingTab] = useState<{ id: string; draft: string } | null>(null);
+
+  const startRenameTab = (tabId: string) => {
+    const target = useWorkbenchStore.getState().tabs.find((t) => t.id === tabId);
+    if (!target) return;
+    setRenamingTab({ id: tabId, draft: target.title });
+  };
+
+  const commitRenameTab = () => {
+    if (!renamingTab) return;
+    const trimmed = renamingTab.draft.trim();
+    if (trimmed) {
+      updateTab(renamingTab.id, { title: trimmed, customTitle: true });
+    }
+    setRenamingTab(null);
+  };
 
   // 读取连接列表（用于欢迎页与顶部一键新建查询）
   const connsQuery = useQuery({
@@ -177,27 +197,23 @@ function WorkbenchShell() {
     window.addEventListener('mouseup', onUp);
   };
 
+  const quickQueryTarget = (() => {
+    void selectedTreeContext;
+    void openedDatabases;
+    void activeTabId;
+    return resolveNewQueryTarget(connsQuery.data ?? []);
+  })();
+
+  const quickQueryTooltip = quickQueryTarget
+    ? `新建查询（${quickQueryTarget.conn.name}${
+        quickQueryTarget.database
+          ? ` / ${quickQueryTarget.database}${quickQueryTarget.schema ? `.${quickQueryTarget.schema}` : ''}`
+          : ''
+      }）`
+    : '新建查询';
+
   const handleQuickNewQuery = () => {
-    const conns = connsQuery.data ?? [];
-    if (conns.length === 0) {
-      openConnectionDialog(null);
-      return;
-    }
-    const openedList = Object.values(useWorkbenchStore.getState().openedDatabases);
-    const target =
-      (activeTab ? conns.find((c) => c.conn_id === activeTab.connId) : undefined) ??
-      (openedList[0] ? conns.find((c) => c.conn_id === openedList[0]!.connId) : undefined) ??
-      conns[0]!;
-    // 优先沿用当前页签库 -> 对象树中该连接已打开的数据库 -> 连接配置默认库
-    const openedForTarget = openedList.find((d) => d.connId === target.conn_id);
-    const chosenDB =
-      (activeTab && activeTab.connId === target.conn_id ? activeTab.database : '') ||
-      openedForTarget?.database ||
-      target.database ||
-      '';
-    const chosenSchema =
-      (activeTab && activeTab.connId === target.conn_id ? activeTab.schema : '') || '';
-    openNewQueryTab(target, chosenDB, chosenSchema);
+    openQuickNewQuery(connsQuery.data ?? []);
   };
 
   const handleCloseOtherTabs = async (keepId: string) => {
@@ -228,30 +244,12 @@ function WorkbenchShell() {
             <PanelLeft className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-2 pr-2 border-r border-[var(--border-subtle)]">
+          <div className="flex items-center gap-2 pr-1">
             <span className="w-6 h-6 rounded-md bg-[var(--accent-primary)] text-white inline-flex items-center justify-center font-bold text-xs shadow-sm">
               DB
             </span>
             <span className="font-semibold text-sm tracking-tight">DBStudio</span>
           </div>
-
-          <button
-            type="button"
-            onClick={() => openConnectionDialog(null)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            新建连接
-          </button>
-
-          <button
-            type="button"
-            onClick={handleQuickNewQuery}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <FilePlus2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-            新建查询
-          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -485,7 +483,40 @@ function WorkbenchShell() {
                     {t.kind === 'table-data' && (
                       <Table2 className="w-3 h-3 text-[var(--accent-primary)] shrink-0" />
                     )}
-                    <span className="truncate">{t.title}</span>
+                    {renamingTab?.id === t.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renamingTab.draft}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setRenamingTab((prev) => (prev ? { ...prev, draft: e.target.value } : null))
+                        }
+                        onBlur={commitRenameTab}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitRenameTab();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setRenamingTab(null);
+                          }
+                        }}
+                        className="w-32 px-1 py-0 text-xs rounded border border-[var(--accent-primary)] bg-[var(--bg-input)] text-[var(--text-primary)] focus:outline-none"
+                      />
+                    ) : (
+                      <span
+                        className="truncate"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          startRenameTab(t.id);
+                        }}
+                        title={`${t.title}（双击可重命名页签）`}
+                      >
+                        {t.title}
+                      </span>
+                    )}
                     {inTx && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warning)] animate-pulse shrink-0"
@@ -529,6 +560,16 @@ function WorkbenchShell() {
                   </div>
                 );
               })}
+              {/* 多页签栏末尾极简 + 新建查询入口（侧边栏折叠时亦能一键触发 Navicat 上下文新建查询） */}
+              <button
+                type="button"
+                onClick={handleQuickNewQuery}
+                className="ml-0.5 p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                title={quickQueryTooltip}
+                aria-label="新建查询"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -686,6 +727,18 @@ function WorkbenchShell() {
           className="fixed z-50 w-40 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs"
           onClick={(e) => e.stopPropagation()}
         >
+          <button
+            type="button"
+            onClick={() => {
+              const id = tabCtxMenu.tabId;
+              setTabCtxMenu(null);
+              startRenameTab(id);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            重命名页签
+          </button>
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
           <button
             type="button"
             onClick={() => {

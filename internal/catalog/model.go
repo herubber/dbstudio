@@ -66,6 +66,7 @@ type TableSummary struct {
 // ColumnDef 权威列定义（直接来自系统目录，零 SQL 文本往返失真）
 type ColumnDef struct {
 	Name          string  `json:"name"`
+	OriginalName  string  `json:"original_name,omitempty"` // 改表 Diff 识别列重命名用，目录自省时为空
 	Ordinal       int     `json:"ordinal"`
 	DataType      string  `json:"data_type"`
 	Nullable      bool    `json:"nullable"`
@@ -79,11 +80,14 @@ type ColumnDef struct {
 
 // IndexDef 索引/唯一约束定义
 type IndexDef struct {
-	Name      string   `json:"name"`
-	Columns   []string `json:"columns" nullable:"false"`
-	Unique    bool     `json:"unique"`
-	Primary   bool     `json:"primary"`
-	IndexType string   `json:"index_type,omitempty"`
+	Name         string   `json:"name"`
+	Columns      []string `json:"columns" nullable:"false"`
+	Unique       bool     `json:"unique"`
+	Primary      bool     `json:"primary"`
+	IndexType    string   `json:"index_type,omitempty"`
+	Where        string   `json:"where,omitempty"`        // 条件索引（Partial/Filtered Index）WHERE 谓词
+	Concurrently bool     `json:"concurrently,omitempty"` // PG 族并发创建索引（不阻塞写入）
+	Comment      string   `json:"comment,omitempty"`      // 索引注释（MySQL / PG 等支持）
 }
 
 // ForeignKeyDef 外键约束定义

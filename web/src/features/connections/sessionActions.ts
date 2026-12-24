@@ -1,6 +1,6 @@
 import { apiClient } from '@/shared/api/client';
 import { streamWS } from '@/shared/api/wsClient';
-import { extractApiError, type ConnectionProfile } from '@/shared/api/types';
+import { extractApiError, type ConnectionProfile, type SavedERDiagramSummary } from '@/shared/api/types';
 import { defaultTx, useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { tabRuntime } from '@/entities/query/tabRuntimeStore';
 import { toast } from '@/shared/ui/Toast';
@@ -39,6 +39,7 @@ export async function ensureTabSession(
         conn_id: tab.connId,
         mode: 'persistent',
         database: tab.database || undefined,
+        schema: tab.schema || undefined,
         owner_client_id: streamWS.getClientID() ?? undefined,
       },
     });
@@ -55,6 +56,7 @@ export async function ensureTabSession(
     store.updateTab(tabId, {
       sessionId: data.session_id,
       database: data.database || tab.database,
+      schema: data.schema || tab.schema,
       serverVersion: data.server_version || undefined,
       capabilities: data.capabilities,
       tx: data.tx,
@@ -78,10 +80,11 @@ export function openNewQueryTab(conn: ConnectionProfile, database = '', schema =
   const tabId = newId('tab');
   const sessionId = newId('sess');
   const dbName = database || conn.database || '';
+  const titleScope = [dbName, schema].filter(Boolean).join('.');
   const tab: WorkbenchTab = {
     id: tabId,
     kind: 'query',
-    title: dbName ? `${conn.name} · ${dbName}` : conn.name,
+    title: titleScope ? `${conn.name} · ${titleScope}` : conn.name,
     connId: conn.conn_id ?? '',
     connName: conn.name,
     driver: conn.driver,
@@ -98,6 +101,84 @@ export function openNewQueryTab(conn: ConnectionProfile, database = '', schema =
   useWorkbenchStore.getState().addTab(tab);
   void ensureTabSession(tabId);
   return tabId;
+}
+
+export interface ResolvedNewQueryTarget {
+  conn: ConnectionProfile;
+  database: string;
+  schema: string;
+  source: 'tree' | 'active-tab' | 'opened-db' | 'first-conn';
+}
+
+/**
+ * Navicat 风格新建查询目标解析：
+ * 1) 优先取左侧对象树最近一次点击选中的连接/数据库/模式；
+ * 2) 其次沿用当前激活页签的连接/数据库/模式；
+ * 3) 再回退到已打开的数据库或第一个已保存连接。
+ */
+export function resolveNewQueryTarget(connections: ConnectionProfile[]): ResolvedNewQueryTarget | null {
+  if (connections.length === 0) return null;
+  const st = useWorkbenchStore.getState();
+  const openedList = Object.values(st.openedDatabases);
+
+  const pickDbAndSchema = (conn: ConnectionProfile, prefDB?: string, prefSchema?: string) => {
+    const connId = conn.conn_id ?? '';
+    const openedForConn = openedList.find((d) => d.connId === connId);
+    const db =
+      (prefDB && prefDB.trim()) ||
+      openedForConn?.database ||
+      (conn.driver === 'sqlite' ? 'main' : conn.database || '');
+    const dbKey = `${connId}::${db}`;
+    const schema = (prefSchema && prefSchema.trim()) || st.defaultSchemaByDbKey[dbKey] || '';
+    return { database: db, schema };
+  };
+
+  // 1. 左侧树最后选中的节点上下文
+  if (st.selectedTreeContext) {
+    const conn = connections.find((c) => c.conn_id === st.selectedTreeContext!.connId);
+    if (conn) {
+      const { database, schema } = pickDbAndSchema(
+        conn,
+        st.selectedTreeContext.database,
+        st.selectedTreeContext.schema,
+      );
+      return { conn, database, schema, source: 'tree' };
+    }
+  }
+
+  // 2. 当前激活页签
+  const activeTab = st.tabs.find((t) => t.id === st.activeTabId);
+  if (activeTab && activeTab.connId) {
+    const conn = connections.find((c) => c.conn_id === activeTab.connId);
+    if (conn) {
+      const { database, schema } = pickDbAndSchema(conn, activeTab.database, activeTab.schema);
+      return { conn, database, schema, source: 'active-tab' };
+    }
+  }
+
+  // 3. 已打开的任意数据库
+  if (openedList.length > 0) {
+    const conn = connections.find((c) => c.conn_id === openedList[0]!.connId);
+    if (conn) {
+      const { database, schema } = pickDbAndSchema(conn, openedList[0]!.database, '');
+      return { conn, database, schema, source: 'opened-db' };
+    }
+  }
+
+  // 4. 第一个已保存连接
+  const first = connections[0]!;
+  const { database, schema } = pickDbAndSchema(first);
+  return { conn: first, database, schema, source: 'first-conn' };
+}
+
+/** 按 Navicat 上下文优先级一键新建查询（无任何连接时引导新建连接） */
+export function openQuickNewQuery(connections: ConnectionProfile[]): string | null {
+  const target = resolveNewQueryTarget(connections);
+  if (!target) {
+    useWorkbenchStore.getState().openConnectionDialog(null);
+    return null;
+  }
+  return openNewQueryTab(target.conn, target.database, target.schema);
 }
 
 /** 双击表节点打开表数据预览与可编辑页签 */
@@ -246,6 +327,39 @@ export function openERDiagramTab(
   };
   useWorkbenchStore.getState().addTab(tab);
   void ensureTabSession(tabId);
+  return tabId;
+}
+
+/** 打开已保存的命名 ER 关系图（若同一图已打开则直接复用页签；即使原库离线也能直接查看/编辑快照） */
+export function openSavedERDiagramTab(summary: SavedERDiagramSummary): string {
+  const store = useWorkbenchStore.getState();
+  const existing = store.tabs.find((t) => t.kind === 'er-diagram' && t.erDiagramId === summary.id);
+  if (existing) {
+    store.setActiveTab(existing.id);
+    return existing.id;
+  }
+  const tabId = newId('er');
+  const hasConn = Boolean(summary.conn_id);
+  const sessionId = hasConn ? newId('sess') : '';
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'er-diagram',
+    title: `ER · ${summary.name}`,
+    connId: summary.conn_id || '',
+    connName: summary.conn_name || '已保存 ER 图',
+    driver: summary.driver || 'postgres',
+    database: summary.database || '',
+    schema: summary.schema || '',
+    erDiagramId: summary.id,
+    sql: '',
+    sessionId,
+    sessionStatus: 'disconnected',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  store.addTab(tab);
   return tabId;
 }
 
@@ -433,6 +547,7 @@ export async function restoreTabsAfterReconnect(reclaimAll = true): Promise<void
   const tabs = useWorkbenchStore.getState().tabs;
   for (const t of tabs) {
     if (t.kind === 'text' || t.kind === 'compare' || t.kind === 'dba-monitor') continue;
+    if (t.kind === 'er-diagram' && t.erDiagramId && !t.connId) continue;
     if (t.sessionStatus === 'disconnected') continue;
     if (reclaimAll || t.sessionStatus !== 'open') {
       await ensureTabSession(t.id, {

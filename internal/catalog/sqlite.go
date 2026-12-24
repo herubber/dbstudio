@@ -131,7 +131,20 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 		ts.PrimaryKey = append(ts.PrimaryKey, p.name)
 	}
 
-	// 2. 索引（PRAGMA index_list + PRAGMA index_info）
+	// 2. 索引（PRAGMA index_list + PRAGMA index_info + sqlite_master 解析 WHERE 条件谓词）
+	idxWhereMap := make(map[string]string)
+	if masterIdxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(
+		"SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'index' AND tbl_name = '%s'",
+		escSQL(table),
+	)); err == nil {
+		for _, mr := range masterIdxRows {
+			if nm := valStr(mr, 0); nm != "" {
+				if pred := extractSQLiteIndexWhere(valStr(mr, 1)); pred != "" {
+					idxWhereMap[strings.ToLower(nm)] = pred
+				}
+			}
+		}
+	}
 	if idxList, err := queryAllRows(ctx, conn, fmt.Sprintf("PRAGMA index_list(%s)", quoted)); err == nil {
 		for _, r := range idxList {
 			idxName := valStr(r, 1)
@@ -155,6 +168,7 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 					Name:    idxName,
 					Columns: cols,
 					Unique:  unique,
+					Where:   idxWhereMap[strings.ToLower(idxName)],
 				})
 			}
 		}
@@ -242,4 +256,56 @@ func (sqliteProvider) GetObjectSource(ctx context.Context, conn driver.Conn, kin
 		return "", core.NewError(core.CodeNotFound, "对象不存在: "+name, nil)
 	}
 	return valStr(rows[0], 0), nil
+}
+
+// extractSQLiteIndexWhere 从 SQLite CREATE INDEX 语句中提取顶层 WHERE 条件谓词（跳过字符串与括号嵌套）
+func extractSQLiteIndexWhere(sql string) string {
+	s := strings.TrimSpace(sql)
+	if s == "" {
+		return ""
+	}
+	depth := 0
+	inQuote := byte(0)
+	isWordChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote != 0 {
+			if inQuote == '[' {
+				if ch == ']' {
+					inQuote = 0
+				}
+			} else if ch == inQuote {
+				if i+1 < len(s) && s[i+1] == inQuote {
+					i++
+				} else {
+					inQuote = 0
+				}
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' || ch == '[' {
+			inQuote = ch
+			continue
+		}
+		if ch == '(' {
+			depth++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 && i+5 <= len(s) && strings.EqualFold(s[i:i+5], "WHERE") {
+			prevOK := i == 0 || !isWordChar(s[i-1])
+			nextOK := i+5 == len(s) || !isWordChar(s[i+5])
+			if prevOK && nextOK {
+				return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s[i+5:]), ";"))
+			}
+		}
+	}
+	return ""
 }

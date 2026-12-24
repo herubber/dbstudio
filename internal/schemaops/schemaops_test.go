@@ -196,3 +196,260 @@ func TestSQLiteTableDesignerRebuildERAndDictionary(t *testing.T) {
 		t.Fatalf("快速 INSERT 模板异常: %q err=%v", insSQL, err)
 	}
 }
+
+func TestAdvancedIndexesAcrossDialects(t *testing.T) {
+	// 1. PostgreSQL：GIN + CONCURRENTLY + WHERE 条件索引 + 表达式键 + 排序键 + 索引注释
+	pgSchema := catalog.TableSchema{
+		Schema: "public",
+		Name:   "users",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "email", Ordinal: 2, DataType: "VARCHAR(128)", Nullable: false},
+			{Name: "tags", Ordinal: 3, DataType: "JSONB", Nullable: true},
+			{Name: "created_at", Ordinal: 4, DataType: "TIMESTAMPTZ", Nullable: false},
+			{Name: "deleted_at", Ordinal: 5, DataType: "TIMESTAMPTZ", Nullable: true},
+		},
+		PrimaryKey: []string{"id"},
+		Indexes: []catalog.IndexDef{
+			{
+				Name:         "uk_users_active_email",
+				Columns:      []string{"LOWER(email)", "created_at DESC"},
+				Unique:       true,
+				IndexType:    "BTREE",
+				Where:        "deleted_at IS NULL",
+				Concurrently: true,
+				Comment:      "活跃用户唯一邮箱",
+			},
+			{
+				Name:      "idx_users_tags_gin",
+				Columns:   []string{"tags"},
+				IndexType: "GIN",
+			},
+		},
+	}
+	pgPlan := EmitCreateTable(pgSchema, EmitOptions{Dialect: core.DialectPostgres, ServerVersionNum: 150000})
+	pgJoined := strings.Join(pgPlan.Statements, "\n")
+	if !strings.Contains(pgJoined, "CREATE UNIQUE INDEX CONCURRENTLY uk_users_active_email ON public.users (LOWER(email), created_at DESC) WHERE deleted_at IS NULL") {
+		t.Fatalf("PG 条件并发索引 DDL 异常:\n%s", pgJoined)
+	}
+	if !strings.Contains(pgJoined, "COMMENT ON INDEX public.uk_users_active_email IS '活跃用户唯一邮箱'") {
+		t.Fatalf("PG 索引注释语句缺失:\n%s", pgJoined)
+	}
+	if !strings.Contains(pgJoined, "CREATE INDEX idx_users_tags_gin ON public.users USING gin (tags)") {
+		t.Fatalf("PG GIN 索引 DDL 异常:\n%s", pgJoined)
+	}
+
+	// 验证 idxEqual 归一化：PG 自省回来的 btree + 带外层括号的 (deleted_at IS NULL) 与前端草稿等价，不误报重建
+	pgBefore := pgSchema
+	pgBefore.Indexes = []catalog.IndexDef{
+		{
+			Name:      "uk_users_active_email",
+			Columns:   []string{"LOWER(email)", "created_at DESC"},
+			Unique:    true,
+			IndexType: "btree",
+			Where:     "(deleted_at IS NULL)",
+			Comment:   "活跃用户唯一邮箱",
+		},
+		{
+			Name:      "idx_users_tags_gin",
+			Columns:   []string{"tags"},
+			IndexType: "gin",
+		},
+	}
+	noDiff := EmitAlterTable(pgBefore, pgSchema, EmitOptions{Dialect: core.DialectPostgres})
+	if len(noDiff.Statements) != 0 {
+		t.Fatalf("等价索引不应生成冗余 Diff DDL，实际生成:\n%s", strings.Join(noDiff.Statements, "\n"))
+	}
+
+	// 修改条件谓词后应准确触发 DROP + CREATE
+	pgChanged := pgSchema
+	pgChanged.Indexes = append([]catalog.IndexDef(nil), pgSchema.Indexes...)
+	pgChanged.Indexes[0].Where = "deleted_at IS NULL AND email <> ''"
+	diffPlan := EmitAlterTable(pgBefore, pgChanged, EmitOptions{Dialect: core.DialectPostgres})
+	diffJoined := strings.Join(diffPlan.Statements, "\n")
+	if !strings.Contains(diffJoined, "DROP INDEX public.uk_users_active_email") ||
+		!strings.Contains(diffJoined, "WHERE deleted_at IS NULL AND email <> ''") {
+		t.Fatalf("修改条件索引 WHERE 后应触发重建:\n%s", diffJoined)
+	}
+
+	// 2. MySQL：FULLTEXT / USING HASH / COMMENT
+	mySchema := catalog.TableSchema{
+		Name: "articles",
+		Kind: catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "title", Ordinal: 2, DataType: "VARCHAR(255)", Nullable: false},
+			{Name: "code", Ordinal: 3, DataType: "VARCHAR(32)", Nullable: false},
+		},
+		PrimaryKey: []string{"id"},
+		Indexes: []catalog.IndexDef{
+			{Name: "ft_title", Columns: []string{"title"}, IndexType: "FULLTEXT", Unique: true},
+			{Name: "idx_code_hash", Columns: []string{"code"}, IndexType: "HASH", Comment: "编码哈希索引"},
+		},
+	}
+	myPlan := EmitCreateTable(mySchema, EmitOptions{Dialect: core.DialectMySQL})
+	myJoined := strings.Join(myPlan.Statements, "\n")
+	if !strings.Contains(myJoined, "CREATE FULLTEXT INDEX ft_title ON articles (title)") {
+		t.Fatalf("MySQL FULLTEXT 索引 DDL 异常:\n%s", myJoined)
+	}
+	if !strings.Contains(myJoined, "CREATE INDEX idx_code_hash ON articles (code) USING HASH COMMENT '编码哈希索引'") {
+		t.Fatalf("MySQL HASH+COMMENT 索引 DDL 异常:\n%s", myJoined)
+	}
+
+	// 3. SQL Server：CLUSTERED 与筛选索引 WHERE
+	msPlan := EmitCreateTable(catalog.TableSchema{
+		Schema: "dbo",
+		Name:   "orders",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false},
+			{Name: "status", Ordinal: 2, DataType: "INT", Nullable: false},
+		},
+		Indexes: []catalog.IndexDef{
+			{Name: "ix_orders_active", Columns: []string{"status"}, IndexType: "NONCLUSTERED", Where: "status = 1"},
+			{Name: "cx_orders_id", Columns: []string{"id"}, Unique: true, IndexType: "CLUSTERED"},
+		},
+	}, EmitOptions{Dialect: core.DialectSQLServer})
+	msJoined := strings.Join(msPlan.Statements, "\n")
+	if !strings.Contains(msJoined, "CREATE INDEX ix_orders_active ON dbo.orders (status) WHERE status = 1") ||
+		!strings.Contains(msJoined, "CREATE UNIQUE CLUSTERED INDEX cx_orders_id ON dbo.orders (id)") {
+		t.Fatalf("SQL Server 索引 DDL 异常:\n%s", msJoined)
+	}
+
+	// 4. Oracle：BITMAP 与 REVERSE
+	oraPlan := EmitCreateTable(catalog.TableSchema{
+		Schema: "HR",
+		Name:   "EMP",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "ID", Ordinal: 1, DataType: "NUMBER(19)", Nullable: false},
+			{Name: "GENDER", Ordinal: 2, DataType: "CHAR(1)", Nullable: true},
+		},
+		Indexes: []catalog.IndexDef{
+			{Name: "BM_EMP_GENDER", Columns: []string{"GENDER"}, IndexType: "BITMAP"},
+			{Name: "IX_EMP_ID_REV", Columns: []string{"ID"}, Unique: true, IndexType: "REVERSE"},
+		},
+	}, EmitOptions{Dialect: core.DialectOracle})
+	oraJoined := strings.Join(oraPlan.Statements, "\n")
+	if !strings.Contains(oraJoined, "CREATE BITMAP INDEX BM_EMP_GENDER ON HR.EMP (GENDER)") ||
+		!strings.Contains(oraJoined, "CREATE UNIQUE INDEX IX_EMP_ID_REV ON HR.EMP (ID) REVERSE") {
+		t.Fatalf("Oracle 索引 DDL 异常:\n%s", oraJoined)
+	}
+}
+
+func TestSafeColumnRenameAcrossDialectsAndSQLite(t *testing.T) {
+	before := catalog.TableSchema{
+		Schema: "public",
+		Name:   "customers",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "user_name", Ordinal: 2, DataType: "VARCHAR(64)", Nullable: false, Comment: "旧名"},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	after := catalog.TableSchema{
+		Schema: "public",
+		Name:   "customers",
+		Kind:   catalog.KindTable,
+		Columns: []catalog.ColumnDef{
+			{Name: "id", OriginalName: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "full_name", OriginalName: "user_name", Ordinal: 2, DataType: "VARCHAR(128)", Nullable: false, Comment: "用户全名"},
+		},
+		PrimaryKey: []string{"id"},
+	}
+
+	// PG：发射 RENAME COLUMN + ALTER TYPE + COMMENT，绝不发射 DROP COLUMN
+	pgPlan := EmitAlterTable(before, after, EmitOptions{Dialect: core.DialectPostgres})
+	pgJoined := strings.Join(pgPlan.Statements, "\n")
+	if strings.Contains(pgJoined, "DROP COLUMN") {
+		t.Fatalf("安全列重命名绝不应生成 DROP COLUMN:\n%s", pgJoined)
+	}
+	if !strings.Contains(pgJoined, "ALTER TABLE public.customers RENAME COLUMN user_name TO full_name") ||
+		!strings.Contains(pgJoined, "ALTER COLUMN full_name TYPE VARCHAR(128)") {
+		t.Fatalf("PG 列重命名+改类型 DDL 异常:\n%s", pgJoined)
+	}
+
+	// MySQL：单条 CHANGE COLUMN 完成改名与属性修改，绝不 DROP COLUMN
+	myPlan := EmitAlterTable(before, after, EmitOptions{Dialect: core.DialectMySQL})
+	myJoined := strings.Join(myPlan.Statements, "\n")
+	if strings.Contains(myJoined, "DROP COLUMN") ||
+		!strings.Contains(myJoined, "CHANGE COLUMN user_name full_name VARCHAR(128) NOT NULL COMMENT '用户全名'") {
+		t.Fatalf("MySQL 安全列重命名 DDL 异常:\n%s", myJoined)
+	}
+
+	// SQL Server：EXEC sp_rename + ALTER COLUMN
+	msPlan := EmitAlterTable(before, after, EmitOptions{Dialect: core.DialectSQLServer})
+	msJoined := strings.Join(msPlan.Statements, "\n")
+	if strings.Contains(msJoined, "DROP COLUMN") ||
+		!strings.Contains(msJoined, "EXEC sp_rename N'public.customers.user_name', N'full_name', N'COLUMN'") {
+		t.Fatalf("SQL Server 安全列重命名 DDL 异常:\n%s", msJoined)
+	}
+
+	// SQLite 真库验证：重命名列 + 修改类型触发整表重建，老列数据精准迁入新列不丢失，且保留条件索引
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	reg := driver.NewDefaultRegistry()
+	mgr := session.NewManager(reg, nil, 0)
+	cat := catalog.NewService(mgr)
+	comp := query.NewCompleter(mgr, cat)
+	svc := NewService(mgr, cat, comp)
+
+	opened, err := mgr.Open(ctx, session.OpenOptions{
+		SessionID: "rename-sqlite",
+		Profile:   &core.ConnectionProfile{Name: "mem-rename", Driver: core.DialectSQLite, FilePath: ":memory:"},
+		Mode:      session.ModePersistent,
+	})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer mgr.Close(ctx, opened.SessionID)
+
+	if _, err := svc.ApplyDDLStatements(ctx, opened.SessionID, []string{
+		"CREATE TABLE accounts (id INTEGER PRIMARY KEY, nick TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)",
+		"CREATE UNIQUE INDEX uk_accounts_active_nick ON accounts (nick) WHERE active = 1",
+		"INSERT INTO accounts (id, nick, active) VALUES (1, 'Alice', 1)",
+	}); err != nil {
+		t.Fatalf("准备 SQLite 表失败: %v", err)
+	}
+
+	loaded, err := cat.IntrospectTable(ctx, opened.SessionID, "", "accounts")
+	if err != nil {
+		t.Fatalf("自省 SQLite 表失败: %v", err)
+	}
+	desired := *loaded
+	desired.Columns = []catalog.ColumnDef{
+		{Name: "id", OriginalName: "id", Ordinal: 1, DataType: "INTEGER", Nullable: false, IsPrimaryKey: true},
+		{Name: "display_name", OriginalName: "nick", Ordinal: 2, DataType: "VARCHAR(80)", Nullable: false},
+		{Name: "active", OriginalName: "active", Ordinal: 3, DataType: "INTEGER", Nullable: false, DefaultExpr: strPtr("1")},
+	}
+	desired.Indexes = []catalog.IndexDef{
+		{Name: "uk_accounts_active_nick", Columns: []string{"display_name"}, Unique: true, Where: "active = 1"},
+	}
+
+	plan, err := svc.PreviewTableDesign(ctx, opened.SessionID, "alter", "", "accounts", desired, core.QuoteAuto)
+	if err != nil || !plan.RequiresRebuild {
+		t.Fatalf("SQLite 重命名+改类型应触发整表重建: %+v err=%v", plan, err)
+	}
+	if _, err := svc.ApplyDDLStatements(ctx, opened.SessionID, plan.Statements); err != nil {
+		t.Fatalf("执行 SQLite 整表重建失败: %v\nDDL:\n%s", err, strings.Join(plan.Statements, "\n"))
+	}
+
+	var migrated string
+	_ = mgr.WithConn(ctx, opened.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		cur, err := conn.Query(ctx, "SELECT display_name FROM accounts WHERE id = 1")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cur.Close() }()
+		rows, _, _ := cur.NextChunk(ctx, 1)
+		if len(rows) > 0 {
+			migrated = rows[0][0].Str
+		}
+		return nil
+	})
+	if migrated != "Alice" {
+		t.Fatalf("SQLite 整表重建重命名列数据丢失，期望 Alice，实际 %q", migrated)
+	}
+}

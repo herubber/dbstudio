@@ -253,3 +253,72 @@ func parsePortOr(raw string, fallback int) int {
 	}
 	return fallback
 }
+
+func TestSQLitePartialIndexIntrospection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 先测纯解析函数对字符串字面量与嵌套括号的稳健性
+	cases := []struct {
+		sql  string
+		want string
+	}{
+		{
+			sql:  `CREATE UNIQUE INDEX "uk_active_email" ON "users" ("email") WHERE deleted_at IS NULL`,
+			want: "deleted_at IS NULL",
+		},
+		{
+			sql:  `CREATE INDEX idx_note ON items ("where_col") WHERE (status = 'where' AND score > 0);`,
+			want: "(status = 'where' AND score > 0)",
+		},
+		{
+			sql:  `CREATE INDEX idx_plain ON users (name)`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := extractSQLiteIndexWhere(tc.sql); got != tc.want {
+			t.Fatalf("extractSQLiteIndexWhere(%q) = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+
+	// 再测真实 SQLite 内存库自省还原条件索引 WHERE 谓词
+	reg := driver.NewDefaultRegistry()
+	mgr := session.NewManager(reg, nil, 0)
+	svc := NewService(mgr)
+
+	opened, err := mgr.Open(ctx, session.OpenOptions{
+		Profile: &core.ConnectionProfile{Name: "mem-idx", Driver: core.DialectSQLite, FilePath: ":memory:"},
+		Mode:    session.ModePersistent,
+	})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer mgr.Close(ctx, opened.SessionID)
+
+	err = mgr.WithConn(ctx, opened.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		for _, stmt := range []string{
+			`CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, deleted_at TEXT)`,
+			`CREATE UNIQUE INDEX uk_users_active_email ON users (email) WHERE deleted_at IS NULL`,
+		} {
+			if _, e := conn.ExecPlain(ctx, stmt); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("初始化 SQLite 测试表失败: %v", err)
+	}
+
+	ts, err := svc.IntrospectTable(ctx, opened.SessionID, "", "users")
+	if err != nil {
+		t.Fatalf("IntrospectTable 失败: %v", err)
+	}
+	if len(ts.Indexes) != 1 {
+		t.Fatalf("期望自省出 1 个二级索引，实际 %+v", ts.Indexes)
+	}
+	if ts.Indexes[0].Name != "uk_users_active_email" || !ts.Indexes[0].Unique || ts.Indexes[0].Where != "deleted_at IS NULL" {
+		t.Fatalf("条件索引自省结果不符预期: %+v", ts.Indexes[0])
+	}
+}

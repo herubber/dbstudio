@@ -44,6 +44,7 @@ type OpenOptions struct {
 	Profile       *core.ConnectionProfile // 可选：未保存配置直连（优先于 ConnID）
 	Mode          SessionMode             // 缺省为 persistent
 	Database      string                  // 可选：覆盖目标数据库名
+	Schema        string                  // 可选：目标默认模式名（支持会话搜索路径的方言将自动切换）
 	OwnerClientID string                  // 可选：当前所属 WS 客户端标识
 }
 
@@ -54,6 +55,7 @@ type OpenResult struct {
 	Mode          SessionMode       `json:"mode"`
 	Dialect       core.DialectId    `json:"dialect"`
 	Database      string            `json:"database"`
+	Schema        string            `json:"schema,omitempty"`
 	ServerVersion string            `json:"server_version"`
 	Capabilities  core.Capabilities `json:"capabilities"`
 	Adopted       bool              `json:"adopted"`
@@ -67,6 +69,7 @@ type SessionSummary struct {
 	Mode          SessionMode    `json:"mode"`
 	Dialect       core.DialectId `json:"dialect"`
 	Database      string         `json:"database"`
+	Schema        string         `json:"schema,omitempty"`
 	ServerVersion string         `json:"server_version,omitempty"`
 	Orphaned      bool           `json:"orphaned"`
 	OrphanUntilMs int64          `json:"orphan_until_ms,omitempty"`
@@ -85,9 +88,10 @@ type sessionEntry struct {
 	profile       core.ConnectionProfile // 含解密凭据，仅驻留服务端内存用于 PG 族透明重连切库
 	createdAt     time.Time
 
-	// metaMu 极短临界区（禁止在锁内做任何 IO）：保护数据库名、孤儿截止时间、事务快照与归属客户端
+	// metaMu 极短临界区（禁止在锁内做任何 IO）：保护数据库名、模式名、孤儿截止时间、事务快照与归属客户端
 	metaMu          sync.Mutex
 	currentDatabase string
+	currentSchema   string
 	ownerClientID   string
 	orphanUntil     *time.Time
 	tx              TxSnapshot
@@ -203,6 +207,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 					Mode:          existing.mode,
 					Dialect:       existing.dialect,
 					Database:      existing.currentDatabase,
+					Schema:        existing.currentSchema,
 					ServerVersion: existing.serverVersion,
 					Capabilities:  existing.capabilities,
 					Adopted:       true,
@@ -225,6 +230,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 			Mode:          existing.mode,
 			Dialect:       existing.dialect,
 			Database:      existing.currentDatabase,
+			Schema:        existing.currentSchema,
 			ServerVersion: existing.serverVersion,
 			Capabilities:  existing.capabilities,
 			Adopted:       true,
@@ -264,6 +270,16 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 	}
 	ver, _ := conn.ServerVersion(connCtx)
 
+	// 多 Schema 方言建连时，如指定了默认模式则自动同步会话搜索路径（不阻断建连）
+	actualSchema := strings.TrimSpace(opts.Schema)
+	if actualSchema != "" {
+		if sqlText := dialect.SpecFor(conn.Dialect()).SwitchSchemaSQL(actualSchema); sqlText != "" {
+			if _, schErr := conn.ExecPlain(connCtx, sqlText); schErr != nil {
+				slog.Warn("建连初始化默认 Schema 失败", "session_id", sid, "schema", actualSchema, "error", schErr)
+			}
+		}
+	}
+
 	entry := &sessionEntry{
 		id:              sid,
 		connID:          profile.ConnID,
@@ -274,6 +290,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 		profile:         profile.Clone(),
 		createdAt:       time.Now(),
 		currentDatabase: actualDB,
+		currentSchema:   actualSchema,
 		ownerClientID:   opts.OwnerClientID,
 		tx:              defaultTxSnapshot(),
 		conn:            conn,
@@ -301,6 +318,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 		Mode:          entry.mode,
 		Dialect:       entry.dialect,
 		Database:      actualDB,
+		Schema:        actualSchema,
 		ServerVersion: ver,
 		Capabilities:  entry.capabilities,
 		Adopted:       false,
@@ -633,6 +651,12 @@ func (m *Manager) WithConn(ctx context.Context, sessionID string, fn func(conn d
 						_, _ = newConn.ExecPlain(dialCtx, offSQL)
 					}
 				}
+				// 重连后同步恢复默认模式搜索路径
+				if snap.Schema != "" {
+					if schSQL := dialect.SpecFor(newConn.Dialect()).SwitchSchemaSQL(snap.Schema); schSQL != "" {
+						_, _ = newConn.ExecPlain(dialCtx, schSQL)
+					}
+				}
 				dialCancel()
 				_ = entry.conn.Close()
 				entry.conn = newConn
@@ -669,6 +693,7 @@ func (e *sessionEntry) summaryLocked() SessionSummary {
 		Mode:          e.mode,
 		Dialect:       e.dialect,
 		Database:      e.currentDatabase,
+		Schema:        e.currentSchema,
 		ServerVersion: e.serverVersion,
 		Orphaned:      e.orphanUntil != nil,
 		OrphanUntilMs: orphanMs,
@@ -764,6 +789,7 @@ func (m *Manager) RebindDatabase(ctx context.Context, sessionID, database string
 
 		entry.metaMu.Lock()
 		entry.currentDatabase = database
+		entry.currentSchema = ""
 		entry.tx = defaultTxSnapshot()
 		snap := entry.summaryLocked()
 		entry.metaMu.Unlock()
@@ -781,6 +807,43 @@ func (m *Manager) RebindDatabase(ctx context.Context, sessionID, database string
 	}
 	entry.metaMu.Lock()
 	entry.currentDatabase = database
+	entry.currentSchema = ""
+	snap := entry.summaryLocked()
+	entry.metaMu.Unlock()
+	return snap, nil
+}
+
+// SetSchema 在会话空闲时切换当前默认模式（PG/Kingbase 自动同步 search_path，Oracle/DM 同步 CURRENT_SCHEMA）
+func (m *Manager) SetSchema(ctx context.Context, sessionID, schema string) (SessionSummary, error) {
+	schema = strings.TrimSpace(schema)
+	entry, err := m.getEntry(sessionID)
+	if err != nil {
+		return SessionSummary{}, err
+	}
+
+	entry.metaMu.Lock()
+	if entry.tx.State != TxIdle {
+		entry.metaMu.Unlock()
+		return SessionSummary{}, core.NewError(core.CodeConflict, "当前会话存在未提交事务，请先提交或回滚后再切换模式", nil)
+	}
+	entry.metaMu.Unlock()
+
+	if sqlText := dialect.SpecFor(entry.dialect).SwitchSchemaSQL(schema); sqlText != "" {
+		entry.execMu.Lock()
+		if entry.closed {
+			entry.execMu.Unlock()
+			return SessionSummary{}, core.NewError(core.CodeNotFound, "会话已关闭: "+sessionID, nil)
+		}
+		_, execErr := entry.conn.ExecPlain(ctx, sqlText)
+		entry.lastUsedAt = time.Now()
+		entry.execMu.Unlock()
+		if execErr != nil {
+			return SessionSummary{}, execErr
+		}
+	}
+
+	entry.metaMu.Lock()
+	entry.currentSchema = schema
 	snap := entry.summaryLocked()
 	entry.metaMu.Unlock()
 	return snap, nil

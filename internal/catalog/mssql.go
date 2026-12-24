@@ -175,9 +175,9 @@ func (mssqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 		})
 	}
 
-	// 3. 索引与主键
+	// 3. 索引与主键（含索引类型及筛选索引 filter_definition）
 	idxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT i.name, i.is_unique, i.is_primary_key, i.type_desc, c.name
+		SELECT i.name, i.is_unique, i.is_primary_key, i.type_desc, c.name, COALESCE(i.filter_definition, '')
 		FROM sys.indexes i
 		JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
 		JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
@@ -206,6 +206,7 @@ func (mssqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 					Unique:    valBool(r, 1),
 					Primary:   false,
 					IndexType: valStr(r, 3),
+					Where:     strings.TrimSpace(valStr(r, 5)),
 				}
 				idxMap[idxName] = entry
 				idxOrder = append(idxOrder, idxName)

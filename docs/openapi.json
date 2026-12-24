@@ -1364,6 +1364,9 @@
           "ordinal": {
             "format": "int64",
             "type": "integer"
+          },
+          "original_name": {
+            "type": "string"
           }
         },
         "required": [
@@ -1909,6 +1912,9 @@
           },
           "prefix": {
             "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3323,6 +3329,18 @@
         ],
         "type": "object"
       },
+      "DeleteSavedERDiagramResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
       "DeleteSnippetResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -3933,6 +3951,15 @@
             },
             "type": "array"
           },
+          "schema": {
+            "type": "string"
+          },
+          "schemas": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "server_version": {
             "type": "string"
           },
@@ -3956,6 +3983,7 @@
           "live_keywords",
           "routines",
           "foreign_keys",
+          "schemas",
           "tables_count"
         ],
         "type": "object"
@@ -4166,6 +4194,9 @@
               "$ref": "#/components/schemas/DialectSnippet"
             },
             "type": "array"
+          },
+          "unquoted_fold": {
+            "type": "string"
           }
         },
         "required": [
@@ -4173,6 +4204,7 @@
           "dialect_name",
           "pack_key",
           "quote_style",
+          "unquoted_fold",
           "concat_op",
           "etag",
           "keywords",
@@ -5090,6 +5122,12 @@
             },
             "type": "array"
           },
+          "comment": {
+            "type": "string"
+          },
+          "concurrently": {
+            "type": "boolean"
+          },
           "index_type": {
             "type": "string"
           },
@@ -5101,6 +5139,9 @@
           },
           "unique": {
             "type": "boolean"
+          },
+          "where": {
+            "type": "string"
           }
         },
         "required": [
@@ -5215,6 +5256,21 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/SQLHistoryEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListSavedERDiagramsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SavedERDiagramSummary"
             },
             "type": "array"
           }
@@ -5556,6 +5612,9 @@
           "mode": {
             "type": "string"
           },
+          "schema": {
+            "type": "string"
+          },
           "server_version": {
             "type": "string"
           },
@@ -5605,6 +5664,10 @@
           "profile": {
             "$ref": "#/components/schemas/ConnectionProfile",
             "description": "可选：未保存配置直连"
+          },
+          "schema": {
+            "description": "可选：目标默认模式名（PG/Kingbase/Oracle/DM 建连后自动同步搜索路径）",
+            "type": "string"
           },
           "session_id": {
             "description": "可选：页签指定会话 ID（刷新/重连时用于同 ID 收养）",
@@ -6987,6 +7050,185 @@
         ],
         "type": "object"
       },
+      "SaveERDiagramRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "description": "归属连接 ID",
+            "type": "string"
+          },
+          "conn_name": {
+            "description": "归属连接名称",
+            "type": "string"
+          },
+          "database": {
+            "description": "归属数据库名",
+            "type": "string"
+          },
+          "description": {
+            "description": "可选：ER 图用途说明",
+            "type": "string"
+          },
+          "driver": {
+            "description": "数据库方言",
+            "type": "string"
+          },
+          "edge_count": {
+            "description": "连线数量（含物理外键与自定义连线）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "可选：传入已有 ID 时执行覆盖更新或重命名",
+            "type": "string"
+          },
+          "name": {
+            "description": "ER 图保存名称",
+            "type": "string"
+          },
+          "node_count": {
+            "description": "表节点数量",
+            "format": "int64",
+            "type": "integer"
+          },
+          "payload_json": {
+            "description": "ER 画布快照 JSON（仅重命名时可留空以保留原画布）",
+            "type": "string"
+          },
+          "schema": {
+            "description": "归属模式名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "SavedERDiagram": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "conn_name": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "database": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "edge_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
+          "payload_json": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "payload_json",
+          "id",
+          "name",
+          "node_count",
+          "edge_count",
+          "created_at_ms",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "SavedERDiagramSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "conn_name": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "database": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "edge_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "node_count",
+          "edge_count",
+          "created_at_ms",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
       "SavepointRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -7439,6 +7681,9 @@
           "orphaned": {
             "type": "boolean"
           },
+          "schema": {
+            "type": "string"
+          },
           "server_version": {
             "type": "string"
           },
@@ -7472,6 +7717,19 @@
         },
         "required": [
           "sessions"
+        ],
+        "type": "object"
+      },
+      "SetSessionSchemaRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "description": "要切换的目标模式名（为空时重置）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema"
         ],
         "type": "object"
       },
@@ -12965,6 +13223,202 @@
         ]
       }
     },
+    "/api/v1/schema/er/saved": {
+      "get": {
+        "operationId": "listSavedERDiagrams",
+        "parameters": [
+          {
+            "description": "可选：按连接 ID 过滤",
+            "explode": false,
+            "in": "query",
+            "name": "conn_id",
+            "schema": {
+              "description": "可选：按连接 ID 过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选：按数据库名过滤",
+            "explode": false,
+            "in": "query",
+            "name": "database",
+            "schema": {
+              "description": "可选：按数据库名过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选：按模式名过滤",
+            "explode": false,
+            "in": "query",
+            "name": "schema",
+            "schema": {
+              "description": "可选：按模式名过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选：按名称、备注、库名或模式名搜索",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "可选：按名称、备注、库名或模式名搜索",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSavedERDiagramsResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出已保存的 ER 关系图摘要（支持按连接/库/模式/关键词过滤）",
+        "tags": [
+          "SchemaOps"
+        ]
+      },
+      "post": {
+        "operationId": "saveERDiagram",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveERDiagramRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedERDiagram"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "命名保存、覆盖更新或重命名 ER 关系图",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}": {
+      "delete": {
+        "operationId": "deleteSavedERDiagram",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteSavedERDiagramResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定的已保存 ER 关系图",
+        "tags": [
+          "SchemaOps"
+        ]
+      },
+      "get": {
+        "operationId": "getSavedERDiagram",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedERDiagram"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "获取指定已保存 ER 关系图的完整画布与连线快照",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
     "/api/v1/schema/object/preview": {
       "post": {
         "operationId": "previewObjectOp",
@@ -13773,6 +14227,57 @@
         "summary": "按当前方言及数据库版本生成新建存储过程/函数/触发器模板",
         "tags": [
           "Routine"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/schema": {
+      "post": {
+        "operationId": "setSessionSchema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSessionSchemaRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "空闲态切换当前会话默认模式（PG/Kingbase 同步 search_path，Oracle/DM 同步 CURRENT_SCHEMA）",
+        "tags": [
+          "Sessions"
         ]
       }
     },

@@ -93,6 +93,9 @@ func (c *Completer) Hover(ctx context.Context, req HoverRequest) (HoverResponse,
 	if !ok {
 		return HoverResponse{}, core.NewError(core.CodeNotFound, "会话不存在: "+req.SessionID, nil)
 	}
+	if strings.TrimSpace(req.Schema) == "" {
+		req.Schema = sess.Schema
+	}
 	dial := sess.Dialect
 
 	pos := clampBytePos(req.SQL, req.CursorPos)
@@ -367,6 +370,9 @@ func (c *Completer) Diagnose(ctx context.Context, req DiagnoseRequest) (Diagnose
 	if !ok {
 		return DiagnoseResponse{}, core.NewError(core.CodeNotFound, "会话不存在: "+req.SessionID, nil)
 	}
+	if strings.TrimSpace(req.Schema) == "" {
+		req.Schema = sess.Schema
+	}
 	dial := sess.Dialect
 	hashComment := dial.Family() == core.FamilyMySQLLike
 
@@ -565,6 +571,9 @@ func (c *Completer) ExpandStar(ctx context.Context, req ExpandStarRequest) (Expa
 	sess, ok := c.sessions.GetSummary(req.SessionID)
 	if !ok {
 		return ExpandStarResponse{}, core.NewError(core.CodeNotFound, "会话不存在: "+req.SessionID, nil)
+	}
+	if strings.TrimSpace(req.Schema) == "" {
+		req.Schema = sess.Schema
 	}
 	dial := sess.Dialect
 	quoteMode := req.QuoteMode

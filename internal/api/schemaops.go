@@ -9,6 +9,7 @@ import (
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/schemaops"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 type TableDesignPreviewRequest struct {
@@ -76,6 +77,49 @@ type ERDiagramRequest struct {
 
 type ERDiagramResponse struct {
 	Body schemaops.ERDiagram
+}
+
+type ListSavedERDiagramsRequest struct {
+	ConnID   string `query:"conn_id" doc:"可选：按连接 ID 过滤"`
+	Database string `query:"database" doc:"可选：按数据库名过滤"`
+	Schema   string `query:"schema" doc:"可选：按模式名过滤"`
+	Keyword  string `query:"q" doc:"可选：按名称、备注、库名或模式名搜索"`
+}
+
+type ListSavedERDiagramsResponse struct {
+	Body struct {
+		Items []storage.SavedERDiagramSummary `json:"items" nullable:"false"`
+	}
+}
+
+type SavedERDiagramIDPath struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+}
+
+type SaveERDiagramRequest struct {
+	Body struct {
+		ID          string `json:"id,omitempty" doc:"可选：传入已有 ID 时执行覆盖更新或重命名"`
+		Name        string `json:"name" doc:"ER 图保存名称"`
+		Description string `json:"description,omitempty" doc:"可选：ER 图用途说明"`
+		ConnID      string `json:"conn_id,omitempty" doc:"归属连接 ID"`
+		ConnName    string `json:"conn_name,omitempty" doc:"归属连接名称"`
+		Driver      string `json:"driver,omitempty" doc:"数据库方言"`
+		Database    string `json:"database,omitempty" doc:"归属数据库名"`
+		Schema      string `json:"schema,omitempty" doc:"归属模式名"`
+		NodeCount   int    `json:"node_count,omitempty" doc:"表节点数量"`
+		EdgeCount   int    `json:"edge_count,omitempty" doc:"连线数量（含物理外键与自定义连线）"`
+		PayloadJSON string `json:"payload_json,omitempty" doc:"ER 画布快照 JSON（仅重命名时可留空以保留原画布）"`
+	}
+}
+
+type SavedERDiagramResponse struct {
+	Body storage.SavedERDiagram
+}
+
+type DeleteSavedERDiagramResponse struct {
+	Body struct {
+		Deleted bool `json:"deleted"`
+	}
 }
 
 type DictionaryExportRequest struct {
@@ -196,6 +240,100 @@ func (s *Server) registerSchemaOpsRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &ERDiagramResponse{Body: er}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listSavedERDiagrams",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/schema/er/saved",
+		Summary:     "列出已保存的 ER 关系图摘要（支持按连接/库/模式/关键词过滤）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *ListSavedERDiagramsRequest) (*ListSavedERDiagramsResponse, error) {
+		resp := &ListSavedERDiagramsResponse{}
+		if s.store == nil {
+			resp.Body.Items = []storage.SavedERDiagramSummary{}
+			return resp, nil
+		}
+		items, err := s.store.ListERDiagrams(ctx, storage.ERDiagramFilter{
+			ConnID:   req.ConnID,
+			Database: req.Database,
+			Schema:   req.Schema,
+			Keyword:  req.Keyword,
+		})
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp.Body.Items = items
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "getSavedERDiagram",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}",
+		Summary:     "获取指定已保存 ER 关系图的完整画布与连线快照",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *SavedERDiagramIDPath) (*SavedERDiagramResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		rec, err := s.store.GetERDiagram(ctx, req.DiagramID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &SavedERDiagramResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "saveERDiagram",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved",
+		Summary:     "命名保存、覆盖更新或重命名 ER 关系图",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *SaveERDiagramRequest) (*SavedERDiagramResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		saved, err := s.store.SaveERDiagram(ctx, storage.SavedERDiagram{
+			SavedERDiagramSummary: storage.SavedERDiagramSummary{
+				ID:            req.Body.ID,
+				Name:          req.Body.Name,
+				Description:   req.Body.Description,
+				ConnID:        req.Body.ConnID,
+				ConnName:      req.Body.ConnName,
+				Driver:        req.Body.Driver,
+				Database:      req.Body.Database,
+				Schema:        req.Body.Schema,
+				NodeCount:     req.Body.NodeCount,
+				EdgeCount:     req.Body.EdgeCount,
+				OwnerUserID:   actor.UserID,
+				OwnerUsername: actor.Username,
+			},
+			PayloadJSON: req.Body.PayloadJSON,
+		})
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &SavedERDiagramResponse{Body: saved}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "deleteSavedERDiagram",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}",
+		Summary:     "删除指定的已保存 ER 关系图",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *SavedERDiagramIDPath) (*DeleteSavedERDiagramResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		if err := s.store.DeleteERDiagram(ctx, req.DiagramID); err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &DeleteSavedERDiagramResponse{}
+		resp.Body.Deleted = true
+		return resp, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

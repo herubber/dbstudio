@@ -9,12 +9,12 @@ import (
 
 // ERColumn 供 ER 图表卡片渲染的精简列节点
 type ERColumn struct {
-	Name          string `json:"name"`
-	DataType      string `json:"data_type"`
-	Nullable      bool   `json:"nullable"`
-	IsPrimaryKey  bool   `json:"is_primary_key"`
-	IsForeignKey  bool   `json:"is_foreign_key"`
-	Comment       string `json:"comment,omitempty"`
+	Name         string `json:"name"`
+	DataType     string `json:"data_type"`
+	Nullable     bool   `json:"nullable"`
+	IsPrimaryKey bool   `json:"is_primary_key"`
+	IsForeignKey bool   `json:"is_foreign_key"`
+	Comment      string `json:"comment,omitempty"`
 }
 
 // ERNode ER 图中的一张表实体节点

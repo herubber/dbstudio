@@ -1,19 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowUpDown,
   BookOpen,
   CheckCircle2,
   Copy,
   Database,
   Download,
   FileCode2,
+  Filter,
+  Folder,
+  FolderOpen,
   GitFork,
   ListTree,
   Loader2,
   Play,
   PlugZap,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldAlert,
   Sparkles,
   Square,
@@ -25,11 +32,13 @@ import { apiClient } from '@/shared/api/client';
 import { extractApiError, type SplitStatementItem } from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
-import { toast } from '@/shared/ui/Toast';
+import { Modal } from '@/shared/ui/Modal';
+import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { getActiveResultSet, tabRuntime, useTabRuntime, type QuerySummaryRow } from '@/entities/query/tabRuntimeStore';
 import { ensureTabSession, openTextOutputTab } from '@/features/connections/sessionActions';
-import { downloadTextFile } from '@/features/result-grid/cellFormat';
+import { downloadTextFile, isNumericNativeType } from '@/features/result-grid/cellFormat';
+import { quoteIdentifierAuto, resolveQuoteDialectInfo } from './sqlQuote';
 import { ResultGrid } from '@/features/result-grid/ResultGrid';
 import { ExplainPanel } from '@/features/dba/ExplainPanel';
 import {
@@ -74,12 +83,34 @@ interface QueryWorkspaceProps {
  * - 上下可拖拽分屏：上 CodeMirror 6 SQL 编辑器，下 结果网格 / Navicat 摘要 / 消息日志三页签
  */
 export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
+  const queryClient = useQueryClient();
   const theme = useWorkbenchStore((s) => s.theme);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const openAIAssistantWith = useWorkbenchStore((s) => s.openAIAssistantWith);
   const wsStatus = useWSConnectionStore((s) => s.status);
   const wsHasEverConnected = useWSConnectionStore((s) => s.hasEverConnected);
   const rt = useTabRuntime(tab.id);
+
+  // 本地 .sql 文件导入与 Ctrl+S 保存/导出弹窗状态
+  const sqlFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [saveSqlModal, setSaveSqlModal] = useState<{
+    open: boolean;
+    title: string;
+    category: string;
+    description: string;
+    saving: boolean;
+  }>({ open: false, title: '', category: '', description: '', saving: false });
+
+  // 表数据页签（tab.kind === 'table-data'）快捷筛选 / 排序条状态
+  const [quickFilterCol, setQuickFilterCol] = useState('');
+  const [quickFilterOp, setQuickFilterOp] = useState<
+    '=' | '!=' | 'LIKE' | '>' | '>=' | '<' | '<=' | 'IN' | 'IS NULL' | 'IS NOT NULL'
+  >('=');
+  const [quickFilterVal, setQuickFilterVal] = useState('');
+  const [quickWhere, setQuickWhere] = useState('');
+  const [quickSortCol, setQuickSortCol] = useState('');
+  const [quickSortDir, setQuickSortDir] = useState<'ASC' | 'DESC'>('ASC');
+  const [quickLimit, setQuickLimit] = useState<number>(200);
 
   const [splitRatio, setSplitRatio] = useState(tab.kind === 'table-data' ? 0.24 : 0.44);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +130,7 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
   } | null>(null);
   const [lastParamValues, setLastParamValues] = useState<Record<string, string>>({});
   const [rebinding, setRebinding] = useState(false);
+  const [switchingSchema, setSwitchingSchema] = useState(false);
   const [explainBusy, setExplainBusy] = useState(false);
   const [explainAnalyze, setExplainAnalyze] = useState(false);
   const [summaryErrorsOnly, setSummaryErrorsOnly] = useState(false);
@@ -162,6 +194,19 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     }
   };
 
+  // 读取全局方言规格缓存，判断当前方言是否支持 Schema 以及驱动拖拽自动引号规则
+  const dialectsQuery = useQuery({
+    queryKey: ['dialects'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/dialects');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.dialects;
+    },
+    staleTime: Infinity,
+  });
+  const dialectSpec = dialectsQuery.data?.find((d) => d.id === tab.driver) ?? null;
+  const supportsSchema = dialectSpec?.supports_schema ?? false;
+
   // 查询当前会话可用数据库列表，供顶部库切换下拉使用
   const dbListQuery = useQuery({
     queryKey: ['tab-databases', tab.sessionId, tab.sessionStatus],
@@ -173,6 +218,20 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       return data.databases;
     },
     enabled: tab.sessionStatus === 'open' && tab.driver !== 'sqlite',
+    staleTime: 60_000,
+  });
+
+  // 多 Schema 方言（PG/Kingbase/Oracle/DM/MSSQL 等）拉取当前数据库下全部用户模式
+  const schemaListQuery = useQuery({
+    queryKey: ['tab-schemas', tab.sessionId, tab.database, tab.sessionStatus],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/schemas', {
+        params: { path: { session_id: tab.sessionId } },
+      });
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.schemas;
+    },
+    enabled: tab.sessionStatus === 'open' && supportsSchema,
     staleTime: 60_000,
   });
 
@@ -240,13 +299,30 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     void triggerRun(mode);
   };
 
+  const openSaveSqlModalRef = useRef<() => void>(() => {});
+  openSaveSqlModalRef.current = () => {
+    setSaveSqlModal({
+      open: true,
+      title: tab.title.replace(/\.sql$/i, '').trim() || '未命名查询',
+      category: tab.database || '',
+      description: '',
+      saving: false,
+    });
+  };
+
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       // 1) 若 CodeMirror 编辑器已消费 Mod-r（e.defaultPrevented === true），绝不二次触发！
       // 2) 仅当前激活的查询页签响应全局快捷键，防止多页签并发触发
       if (e.defaultPrevented) return;
       if (useWorkbenchStore.getState().activeTabId !== tab.id) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') {
+      const lowerKey = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && lowerKey === 's') {
+        e.preventDefault();
+        openSaveSqlModalRef.current();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && lowerKey === 'r') {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         e.preventDefault();
@@ -256,6 +332,171 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
   }, [tab.id]);
+
+  /** 从本地磁盘导入 .sql 文件到当前查询编辑器 */
+  const handlePickSqlFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const content = await file.text();
+      if (tab.sql.trim() && tab.sql.trim() !== content.trim()) {
+        const ok = await confirmAction({
+          title: '导入本地 SQL 文件',
+          message: `当前页签已有 SQL 内容，导入「${file.name}」将覆盖当前编辑器内容，是否继续？`,
+          confirmText: '覆盖导入',
+        });
+        if (!ok) return;
+      }
+      const nextTitle = file.name.replace(/\.(sql|txt)$/i, '') || file.name;
+      updateTab(tab.id, {
+        sql: content,
+        ...(tab.customTitle ? {} : { title: nextTitle, customTitle: true }),
+      });
+      toast.success(`已导入 ${file.name}（${content.length} 字符）`);
+    } catch (err) {
+      toast.error('读取 SQL 文件失败', extractApiError(err));
+    }
+  };
+
+  /** 将当前 SQL 保存到常用收藏片段（后端 SQLite 持久化） */
+  const handleSaveAsSnippet = async () => {
+    if (!tab.sql.trim()) {
+      toast.warning('当前编辑器 SQL 为空，无法保存');
+      return;
+    }
+    const title = saveSqlModal.title.trim();
+    if (!title) {
+      toast.warning('请输入保存名称');
+      return;
+    }
+    setSaveSqlModal((prev) => ({ ...prev, saving: true }));
+    try {
+      const { error } = await apiClient.POST('/api/v1/snippets', {
+        body: {
+          title,
+          sql: tab.sql,
+          dialect: tab.driver || undefined,
+          category: saveSqlModal.category.trim() || undefined,
+          description: saveSqlModal.description.trim() || undefined,
+        },
+      });
+      if (error) {
+        toast.error('保存到收藏片段失败', extractApiError(error));
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ['snippets'] });
+      updateTab(tab.id, { title, customTitle: true });
+      setSaveSqlModal((prev) => ({ ...prev, open: false }));
+      toast.success(`已收藏 SQL 片段「${title}」`, '可在顶部「历史 / 收藏」中随时检索复用');
+    } finally {
+      setSaveSqlModal((prev) => ({ ...prev, saving: false }));
+    }
+  };
+
+  /** 将当前 SQL 导出下载为本地 .sql 文件 */
+  const handleDownloadSqlFile = (customName?: string) => {
+    const rawName = (customName || tab.title || 'query').trim().replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
+    const filename = rawName.toLowerCase().endsWith('.sql') ? rawName : `${rawName}.sql`;
+    downloadTextFile(filename, tab.sql, 'application/sql;charset=utf-8');
+    setSaveSqlModal((prev) => ({ ...prev, open: false }));
+    toast.success(`已导出 SQL 脚本 (${filename})`);
+  };
+
+  // ---- 表数据页签快捷筛选 / 排序条逻辑 ----
+  const activeTableCols = getActiveResultSet(rt)?.columns ?? [];
+
+  const formatQuickFilterLiteral = (rawVal: string, colName: string): string => {
+    const colMeta = activeTableCols.find((c) => c.name === colName);
+    const trimmed = rawVal.trim();
+    if (isNumericNativeType(colMeta?.native_type) && /^-?\d+(\.\d+)?$/.test(trimmed)) {
+      return trimmed;
+    }
+    return `'${rawVal.replace(/'/g, "''")}'`;
+  };
+
+  /** 把快捷列+运算符+值拼成一个规范 SQL 条件追加到 WHERE 输入框 */
+  const handleAppendQuickCondition = () => {
+    const col = quickFilterCol || activeTableCols[0]?.name || '';
+    if (!col) {
+      toast.warning('请先选择筛选列');
+      return;
+    }
+    const qInfo = resolveQuoteDialectInfo(tab.driver, knowledgePack, dialectSpec);
+    const qCol = quoteIdentifierAuto(col, qInfo);
+    let expr = '';
+    if (quickFilterOp === 'IS NULL' || quickFilterOp === 'IS NOT NULL') {
+      expr = `${qCol} ${quickFilterOp}`;
+    } else if (quickFilterOp === 'IN') {
+      const parts = quickFilterVal
+        .split(/[,，\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.length === 0) {
+        toast.warning('请输入逗号分隔的 IN 值列表');
+        return;
+      }
+      expr = `${qCol} IN (${parts.map((p) => formatQuickFilterLiteral(p, col)).join(', ')})`;
+    } else if (quickFilterOp === 'LIKE') {
+      const pattern = quickFilterVal.includes('%') || quickFilterVal.includes('_')
+        ? quickFilterVal
+        : `%${quickFilterVal}%`;
+      expr = `${qCol} LIKE '${pattern.replace(/'/g, "''")}'`;
+    } else {
+      if (quickFilterVal === '') {
+        toast.warning('请输入筛选值');
+        return;
+      }
+      expr = `${qCol} ${quickFilterOp} ${formatQuickFilterLiteral(quickFilterVal, col)}`;
+    }
+    setQuickWhere((prev) => (prev.trim() ? `${prev.trim()} AND ${expr}` : expr));
+    setQuickFilterVal('');
+  };
+
+  /** 依据当前筛选/排序/LIMIT 合成方言规范 SELECT SQL 并立即执行 */
+  const runTableQuickFilter = async (opts?: {
+    where?: string;
+    sortCol?: string;
+    sortDir?: 'ASC' | 'DESC';
+    limit?: number;
+  }) => {
+    if (!tab.tableName || rt.running || runInFlightRef.current) return;
+    if (tab.sessionStatus === 'disconnected') {
+      toast.warning('当前页签已断开连接', '请先点击「重新连接」后再筛选');
+      return;
+    }
+    const whereText = (opts?.where ?? quickWhere).trim();
+    const sortCol = (opts?.sortCol ?? quickSortCol).trim();
+    const sortDir = opts?.sortDir ?? quickSortDir;
+    const limitVal = Math.max(1, opts?.limit ?? quickLimit);
+
+    const qInfo = resolveQuoteDialectInfo(tab.driver, knowledgePack, dialectSpec);
+    const q = (ident: string) => quoteIdentifierAuto(ident, qInfo);
+    const qualifiedTbl = tab.schema ? `${q(tab.schema)}.${q(tab.tableName)}` : q(tab.tableName);
+    const wherePart = whereText ? ` WHERE ${whereText}` : '';
+    const orderPart = sortCol ? ` ORDER BY ${q(sortCol)} ${sortDir}` : '';
+    const driverLower = tab.driver.toLowerCase();
+
+    let nextSQL = '';
+    if (driverLower === 'sqlserver' || driverLower === 'mssql') {
+      nextSQL = `SELECT TOP ${limitVal} * FROM ${qualifiedTbl}${wherePart}${orderPart}`;
+    } else if (driverLower === 'oracle') {
+      nextSQL = `SELECT * FROM ${qualifiedTbl}${wherePart}${orderPart} FETCH FIRST ${limitVal} ROWS ONLY`;
+    } else {
+      nextSQL = `SELECT * FROM ${qualifiedTbl}${wherePart}${orderPart} LIMIT ${limitVal}`;
+    }
+
+    updateTab(tab.id, { sql: nextSQL });
+    runInFlightRef.current = true;
+    try {
+      const stmts = await prepareStatementsForRun(tab.driver, nextSQL, { mode: 'all' });
+      if (stmts.length > 0) {
+        await runStatementsInTab(tab.id, stmts);
+      }
+    } catch (err) {
+      toast.error('快捷筛选执行失败', extractApiError(err));
+    } finally {
+      runInFlightRef.current = false;
+    }
+  };
 
   const handleRebindDatabase = async (nextDB: string) => {
     if (!nextDB || nextDB === tab.database || tab.sessionStatus !== 'open') return;
@@ -271,12 +512,41 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       }
       updateTab(tab.id, {
         database: data.database,
+        schema: data.schema || '',
         tx: data.tx,
-        title: tab.kind === 'query' ? `${tab.connName} · ${data.database}` : tab.title,
+        title: tab.kind === 'query' && !tab.customTitle ? `${tab.connName} · ${data.database}` : tab.title,
       });
       toast.success(`已切换至数据库 ${data.database}`);
     } finally {
       setRebinding(false);
+    }
+  };
+
+  const handleSwitchSchema = async (nextSchema: string) => {
+    if (nextSchema === tab.schema || tab.sessionStatus !== 'open' || switchingSchema) return;
+    setSwitchingSchema(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/sessions/{session_id}/schema', {
+        params: { path: { session_id: tab.sessionId } },
+        body: { schema: nextSchema },
+      });
+      if (error || !data) {
+        toast.error('切换模式失败', extractApiError(error));
+        return;
+      }
+      const resolvedSchema = data.schema ?? nextSchema;
+      const scopeLabel = [tab.database, resolvedSchema].filter(Boolean).join('.');
+      updateTab(tab.id, {
+        schema: resolvedSchema,
+        tx: data.tx,
+        title:
+          tab.kind === 'query' && !tab.customTitle && scopeLabel
+            ? `${tab.connName} · ${scopeLabel}`
+            : tab.title,
+      });
+      toast.success(resolvedSchema ? `已切换默认模式至 ${resolvedSchema}` : '已重置为默认模式');
+    } finally {
+      setSwitchingSchema(false);
     }
   };
 
@@ -491,6 +761,35 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
               </button>
               <button
                 type="button"
+                onClick={() => sqlFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="从本地磁盘打开 .sql 脚本文件导入当前编辑器"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                打开
+              </button>
+              <button
+                type="button"
+                onClick={() => openSaveSqlModalRef.current()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="保存 SQL 到收藏片段或下载导出 .sql 文件 (Ctrl+S)"
+              >
+                <Save className="w-3.5 h-3.5 text-emerald-400" />
+                保存
+              </button>
+              <input
+                ref={sqlFileInputRef}
+                type="file"
+                accept=".sql,.txt,text/plain"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  e.target.value = '';
+                  void handlePickSqlFile(file);
+                }}
+              />
+              <button
+                type="button"
                 disabled={tab.sessionStatus !== 'open'}
                 onClick={() => void editorRef.current?.expandStarAtCursor()}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
@@ -671,6 +970,33 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
               </select>
             </div>
           )}
+
+          {supportsSchema && (
+            <div className="inline-flex items-center gap-1">
+              <Folder className="w-3.5 h-3.5 text-amber-400/80" />
+              <select
+                disabled={tab.sessionStatus !== 'open' || switchingSchema || tab.tx.state !== 'idle'}
+                value={tab.schema}
+                onChange={(e) => void handleSwitchSchema(e.target.value)}
+                title={
+                  tab.tx.state !== 'idle'
+                    ? '活动事务中禁止切换模式'
+                    : '切换当前页签默认模式（自动同步会话搜索路径与补全上下文）'
+                }
+                className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs max-w-[140px] disabled:opacity-50"
+              >
+                <option value="">默认模式</option>
+                {!schemaListQuery.data?.some((sc) => sc.name === tab.schema) && tab.schema && (
+                  <option value={tab.schema}>{tab.schema}</option>
+                )}
+                {(schemaListQuery.data ?? []).map((sc) => (
+                  <option key={sc.name} value={sc.name}>
+                    {sc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
 
@@ -703,6 +1029,152 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
       {/* 刷新宽限期收养未提交事务提醒横幅 */}
       <AdoptedTxBanner tab={tab} />
 
+      {/* 表数据页签专属：Navicat 风格快捷筛选 / 排序条 */}
+      {tab.kind === 'table-data' && tab.tableName && (
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 text-xs shrink-0">
+          {/* 快捷条件生成器 */}
+          <div className="inline-flex items-center gap-1">
+            <select
+              value={quickFilterCol}
+              onChange={(e) => setQuickFilterCol(e.target.value)}
+              className="px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code max-w-[130px]"
+              title="选择筛选列"
+            >
+              <option value="">选择列...</option>
+              {activeTableCols.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={quickFilterOp}
+              onChange={(e) => setQuickFilterOp(e.target.value as typeof quickFilterOp)}
+              className="px-1 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code"
+              title="运算符"
+            >
+              {(['=', '!=', 'LIKE', '>', '>=', '<', '<=', 'IN', 'IS NULL', 'IS NOT NULL'] as const).map((op) => (
+                <option key={op} value={op}>
+                  {op}
+                </option>
+              ))}
+            </select>
+            {quickFilterOp !== 'IS NULL' && quickFilterOp !== 'IS NOT NULL' && (
+              <input
+                type="text"
+                value={quickFilterVal}
+                onChange={(e) => setQuickFilterVal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAppendQuickCondition();
+                  }
+                }}
+                placeholder={quickFilterOp === 'IN' ? '值1, 值2...' : '值'}
+                className="w-24 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            )}
+            <button
+              type="button"
+              onClick={handleAppendQuickCondition}
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+              title="将条件追加到右侧 WHERE 表达式"
+            >
+              <Plus className="w-3 h-3 text-[var(--accent-primary)]" />
+              条件
+            </button>
+          </div>
+
+          {/* 自由 WHERE 表达式输入框 */}
+          <div className="flex-1 min-w-[200px] flex items-center gap-1">
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-400 font-mono-code text-[10px] shrink-0">
+              <Filter className="w-2.5 h-2.5" />
+              WHERE
+            </span>
+            <input
+              type="text"
+              value={quickWhere}
+              onChange={(e) => setQuickWhere(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void runTableQuickFilter();
+                }
+              }}
+              placeholder="输入任意 WHERE 条件（回车即执行），如 status = 1"
+              className="flex-1 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+
+          {/* 排序 + LIMIT + 执行/重置 */}
+          <div className="inline-flex items-center gap-1 shrink-0">
+            <ArrowUpDown className="w-3 h-3 text-[var(--text-muted)]" />
+            <select
+              value={quickSortCol}
+              onChange={(e) => setQuickSortCol(e.target.value)}
+              className="px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code max-w-[125px]"
+              title="排序列 (ORDER BY)"
+            >
+              <option value="">默认排序</option>
+              {activeTableCols.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {quickSortCol && (
+              <button
+                type="button"
+                onClick={() => setQuickSortDir((d) => (d === 'ASC' ? 'DESC' : 'ASC'))}
+                className="px-1.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] font-mono-code text-[10.5px] cursor-pointer"
+                title="切换升序 / 降序"
+              >
+                {quickSortDir}
+              </button>
+            )}
+            <select
+              value={quickLimit}
+              onChange={(e) => setQuickLimit(Number(e.target.value))}
+              className="px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] font-mono-code"
+              title="返回行数上限 (LIMIT / TOP)"
+            >
+              {[50, 200, 500, 1000, 5000].map((n) => (
+                <option key={n} value={n}>
+                  LIMIT {n}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={rt.running || tab.sessionStatus === 'connecting'}
+              onClick={() => void runTableQuickFilter()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-[11px] font-medium disabled:opacity-45 cursor-pointer"
+              title="合成筛选/排序 SQL 并立即执行"
+            >
+              <Filter className="w-3 h-3" />
+              筛选
+            </button>
+            {(quickWhere || quickSortCol || quickLimit !== 200) && (
+              <button
+                type="button"
+                disabled={rt.running}
+                onClick={() => {
+                  setQuickWhere('');
+                  setQuickSortCol('');
+                  setQuickSortDir('ASC');
+                  setQuickLimit(200);
+                  void runTableQuickFilter({ where: '', sortCol: '', sortDir: 'ASC', limit: 200 });
+                }}
+                className="p-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                title="重置筛选条件与排序并重新查询"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 上下可拖拽分屏：上编辑器(+速查抽屉) / 下结果三页签 */}
       <div ref={containerRef} className="flex-1 min-h-0 flex flex-col">
         {/* 上半区：CodeMirror 6 编辑器 + 可折叠方言语法速查抽屉 + 底部微状态栏 */}
@@ -716,7 +1188,9 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
                 theme={theme}
                 sessionId={tab.sessionId}
                 sessionOpen={tab.sessionStatus === 'open'}
+                database={tab.database}
                 schema={tab.schema}
+                dialectSpec={dialectSpec}
                 knowledgePack={knowledgePack}
                 editorContext={editorCtx}
                 lintEnabled={lintEnabled}
@@ -1291,6 +1765,83 @@ export function QueryWorkspace({ tab }: QueryWorkspaceProps) {
           void runStatementsInTab(tab.id, stmts, vals);
         }}
       />
+
+      {/* 保存 SQL 到收藏片段 / 导出 .sql 文件弹窗 (Ctrl+S) */}
+      <Modal
+        open={saveSqlModal.open}
+        onOpenChange={(open) => setSaveSqlModal((prev) => ({ ...prev, open }))}
+        title="保存或导出 SQL 脚本"
+        description="可将当前 SQL 存入本地加密收藏夹（随时复用），或直接导出为 .sql 脚本文件。"
+        widthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">名称 / 文件名 *</label>
+            <input
+              type="text"
+              autoFocus
+              value={saveSqlModal.title}
+              onChange={(e) => setSaveSqlModal((prev) => ({ ...prev, title: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveAsSnippet();
+                }
+              }}
+              placeholder="例如：月度订单对账脚本"
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">分类标签（可选）</label>
+              <input
+                type="text"
+                value={saveSqlModal.category}
+                onChange={(e) => setSaveSqlModal((prev) => ({ ...prev, category: e.target.value }))}
+                placeholder="如：报表 / 运维"
+                className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">备注说明（可选）</label>
+              <input
+                type="text"
+                value={saveSqlModal.description}
+                onChange={(e) => setSaveSqlModal((prev) => ({ ...prev, description: e.target.value }))}
+                placeholder="简要说明用途"
+                className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setSaveSqlModal((prev) => ({ ...prev, open: false }))}
+              className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadSqlFile(saveSqlModal.title)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-sky-500/45 bg-sky-500/12 hover:bg-sky-500/20 text-sky-300 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 .sql 文件
+            </button>
+            <button
+              type="button"
+              disabled={saveSqlModal.saving}
+              onClick={() => void handleSaveAsSnippet()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white disabled:opacity-50 cursor-pointer"
+            >
+              {saveSqlModal.saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              保存到收藏夹
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

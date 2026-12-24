@@ -37,10 +37,12 @@ import {
   exportRowsAsTSV,
   formatCellText,
   formatColumnDisplayName,
+  formatSqlLiteral,
   inferTableNameFromSQL,
   isNumericNativeType,
   normalizeExportSqlDialect,
   parseEditedInput,
+  quoteSqlIdentForDialect,
   toEditableString,
   type ExportSqlDialect,
   type ExportSqlMode,
@@ -687,6 +689,81 @@ export function ResultGrid({ tab, resultSet, onRefresh, onPageChange }: ResultGr
       const baseName = (tab.tableName || tab.title || 'selection').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
       openTextOutputTab(`${baseName}_选区.tsv`, text, 'tsv');
       toast.warning('浏览器限制自动写入剪贴板', '已将选区打开在编辑器页签中，可直接 Ctrl+A / Ctrl+C 复制');
+    }
+  };
+
+  /** 将选区中右键所在列的单元格值去重格式化为 SQL `col IN (...)` 条件并复制到剪贴板 */
+  const copySelectedColumnAsInClause = async (clickedDisplayIdx: number, clickedColIdx: number) => {
+    const targetCol = activeRS.columns[clickedColIdx];
+    if (!targetCol) return;
+
+    // 收集选区中涉及的行下标；若右键行未在选区中则直接对该单元格生效
+    const rowSet = new Set<number>();
+    const visPosByOrig = new Map<number, number>();
+    orderedCols.forEach((o, vp) => visPosByOrig.set(o.index, vp));
+    const clickedVisCol = visPosByOrig.get(clickedColIdx);
+
+    if (selection.rect && clickedVisCol !== undefined) {
+      const { rMin, rMax, cMin, cMax } = normalizeRect(selection.rect);
+      const safeRMax = Math.min(rMax, displayRows.length - 1);
+      if (clickedVisCol >= cMin && clickedVisCol <= cMax && clickedDisplayIdx >= rMin && clickedDisplayIdx <= safeRMax) {
+        for (let r = rMin; r <= safeRMax; r++) {
+          rowSet.add(r);
+        }
+      }
+    }
+    selection.extras.forEach((k) => {
+      const [rStr, cStr] = k.split(':');
+      const r = Number(rStr);
+      const ci = Number(cStr);
+      if (ci === clickedColIdx && r < displayRows.length) {
+        rowSet.add(r);
+      }
+    });
+    if (rowSet.size === 0) {
+      rowSet.add(clickedDisplayIdx);
+    }
+
+    const sortedRows = Array.from(rowSet).sort((a, b) => a - b);
+    const isNumCol = isNumericNativeType(targetCol.native_type);
+    const seen = new Set<string>();
+    const literals: string[] = [];
+    let nullCount = 0;
+
+    for (const r of sortedRows) {
+      const v = getDisplayCellValue(r, clickedColIdx);
+      if (v === null || v === undefined) {
+        nullCount++;
+        continue;
+      }
+      let lit: string;
+      if (isNumCol && typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) {
+        // 大整数(BIGINT/雪花ID)以字符串透传时按裸数值拼装，避免加引号或精度丢失
+        lit = v.trim();
+      } else {
+        lit = formatSqlLiteral(v, exportSqlDialect);
+      }
+      if (!seen.has(lit)) {
+        seen.add(lit);
+        literals.push(lit);
+      }
+    }
+
+    const qCol = quoteSqlIdentForDialect(targetCol.name, exportSqlDialect);
+    const clause =
+      literals.length === 0 ? `${qCol} IS NULL` : `${qCol} IN (${literals.join(', ')})`;
+
+    const ok = await safeCopyText(clause);
+    if (ok) {
+      if (literals.length === 0) {
+        toast.success(`选中值全为空，已复制 ${clause}`);
+      } else {
+        const nullHint = nullCount > 0 ? `（已跳过 ${nullCount} 个 NULL）` : '';
+        toast.success(`已复制 ${targetCol.name} IN (...) 条件`, `共 ${literals.length} 个去重值${nullHint}`);
+      }
+    } else {
+      openTextOutputTab(`${targetCol.name}_in.sql`, clause, 'sql');
+      toast.warning('剪贴板受限，已将 IN 条件发送到编辑器页签');
     }
   };
 
@@ -1634,6 +1711,17 @@ export function ResultGrid({ tab, resultSet, onRefresh, onPageChange }: ResultGr
           >
             <Braces className="w-3.5 h-3.5" />
             复制选区为 JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void copySelectedColumnAsInClause(ctxMenu.displayIdx, ctxMenu.colIdx);
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Filter className="w-3.5 h-3.5 text-amber-400" />
+            复制列值为 SQL IN (...)
           </button>
           <button
             type="button"

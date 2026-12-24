@@ -186,3 +186,118 @@ func TestCompleterForeignKeyJoinAndHoverAndExpandStar(t *testing.T) {
 		t.Errorf("unexpected expanded SQL: %q", replaced)
 	}
 }
+
+func TestCompleterSelectStarFromAndClauseContinuation(t *testing.T) {
+	_, _, comp, sid := openTestSQLiteSession(t,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, full_name TEXT);`,
+		`CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), amount REAL);`,
+	)
+
+	assertTopLabel := func(sql string, wantLabel string) {
+		t.Helper()
+		resp, err := comp.Complete(context.Background(), CompletionRequest{
+			SessionID: sid,
+			SQL:       sql,
+			CursorPos: len(sql),
+		})
+		if err != nil {
+			t.Fatalf("Complete(%q) failed: %v", sql, err)
+		}
+		if len(resp.Items) == 0 {
+			t.Fatalf("Complete(%q) returned 0 items", sql)
+		}
+		if !strings.EqualFold(resp.Items[0].Label, wantLabel) {
+			top3 := make([]string, 0, 3)
+			for i := 0; i < len(resp.Items) && i < 3; i++ {
+				top3 = append(top3, resp.Items[i].Label)
+			}
+			t.Errorf("Complete(%q) top item = %q, want %q (top3=%v)", sql, resp.Items[0].Label, wantLabel, top3)
+		}
+	}
+
+	// 1. 核心回归：SELECT * 之后按空格 / 输入 f / 输入 fr 必须高优推荐 FROM
+	assertTopLabel("SELECT * ", "FROM")
+	assertTopLabel("SELECT * f", "FROM")
+	assertTopLabel("SELECT * fr", "FROM")
+	assertTopLabel("SELECT u.* f", "FROM")
+	assertTopLabel("SELECT id f", "FROM")
+
+	// 2. 表名写完后的子句延续推荐：WHERE / ON / SET / BY / JOIN
+	assertTopLabel("SELECT * FROM users ", "WHERE")
+	assertTopLabel("SELECT * FROM users w", "WHERE")
+	assertTopLabel("SELECT * FROM users u JOIN orders o ", "ON")
+	assertTopLabel("UPDATE users ", "SET")
+	assertTopLabel("SELECT * FROM users ORDER ", "BY")
+	assertTopLabel("SELECT * FROM users LEFT ", "JOIN")
+	assertTopLabel("DELETE ", "FROM")
+
+	// 3. WHERE 表达式完结后推荐 AND / OR / ORDER BY / LIMIT
+	assertTopLabel("SELECT * FROM users WHERE id = 1 ", "AND")
+
+	// 4. 分号之后开启新语句，不应串台上一条语句的 FROM
+	respAfterSemi, err := comp.Complete(context.Background(), CompletionRequest{
+		SessionID: sid,
+		SQL:       "SELECT * FROM users; ",
+		CursorPos: len("SELECT * FROM users; "),
+	})
+	if err != nil {
+		t.Fatalf("Complete after semicolon failed: %v", err)
+	}
+	if respAfterSemi.Context != CtxKeywordOnly || len(respAfterSemi.Items) == 0 || respAfterSemi.Items[0].Label != "SELECT" {
+		t.Errorf("expected CtxKeywordOnly with top SELECT after semicolon, got ctx=%s items=%v", respAfterSemi.Context, respAfterSemi.Items[:min(3, len(respAfterSemi.Items))])
+	}
+
+	// 5. 未写 FROM 时输入 `SELECT users.` 回退查当前 schema 表列
+	respBareDot, err := comp.Complete(context.Background(), CompletionRequest{
+		SessionID: sid,
+		SQL:       "SELECT users.",
+		CursorPos: len("SELECT users."),
+	})
+	if err != nil {
+		t.Fatalf("Complete bare table dot failed: %v", err)
+	}
+	foundEmail := false
+	for _, it := range respBareDot.Items {
+		if it.Label == "email" && it.Kind == ItemColumn {
+			foundEmail = true
+			break
+		}
+	}
+	if !foundEmail {
+		t.Errorf("expected column 'email' for 'SELECT users.', got %+v", respBareDot.Items)
+	}
+
+	// 6. 多表作用域别名补全：`SELECT | FROM users u` 应提示别名 u
+	respAlias, err := comp.Complete(context.Background(), CompletionRequest{
+		SessionID: sid,
+		SQL:       "SELECT  FROM users u",
+		CursorPos: 7,
+	})
+	if err != nil {
+		t.Fatalf("Complete alias failed: %v", err)
+	}
+	foundAlias := false
+	for _, it := range respAlias.Items {
+		if it.Label == "u" {
+			foundAlias = true
+			break
+		}
+	}
+	if !foundAlias {
+		t.Errorf("expected table alias 'u' in SELECT list candidates")
+	}
+
+	// 7. Truncated 截断标记：Limit=2 时触发截断
+	respTrunc, err := comp.Complete(context.Background(), CompletionRequest{
+		SessionID: sid,
+		SQL:       "SELECT ",
+		CursorPos: len("SELECT "),
+		Limit:     2,
+	})
+	if err != nil {
+		t.Fatalf("Complete truncated failed: %v", err)
+	}
+	if !respTrunc.Truncated || len(respTrunc.Items) != 2 {
+		t.Errorf("expected truncated=true with 2 items, got truncated=%v len=%d", respTrunc.Truncated, len(respTrunc.Items))
+	}
+}

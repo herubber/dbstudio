@@ -78,6 +78,7 @@ type CompletionResponse struct {
 	Context   CompletionContext `json:"context"`
 	Prefix    string            `json:"prefix"`
 	Items     []CompletionItem  `json:"items" nullable:"false"`
+	Truncated bool              `json:"truncated,omitempty"` // true 表示结果被 Limit 截断，前端继续打字时应重新请求
 	ElapsedMs int64             `json:"elapsed_ms"`
 }
 
@@ -86,6 +87,7 @@ type EditorContextSnapshot struct {
 	SessionID          string                     `json:"session_id"`
 	Dialect            core.DialectId             `json:"dialect"`
 	Database           string                     `json:"database"`
+	Schema             string                     `json:"schema,omitempty"`
 	ServerVersion      string                     `json:"server_version,omitempty"`
 	ServerVersionShort string                     `json:"server_version_short,omitempty"`
 	Introspected       bool                       `json:"introspected"`
@@ -93,53 +95,112 @@ type EditorContextSnapshot struct {
 	LiveKeywords       []string                   `json:"live_keywords" nullable:"false"`
 	Routines           []catalog.RoutineInfo      `json:"routines" nullable:"false"`
 	ForeignKeys        []catalog.ForeignKeyEdge   `json:"foreign_keys" nullable:"false"`
+	Schemas            []string                   `json:"schemas" nullable:"false"`
 	TablesCount        int                        `json:"tables_count"`
 }
 
 type cursorAnalysis struct {
-	ctx           CompletionContext
-	alias         string
-	prefix        string // 用于过滤匹配的纯前缀（不含引导引号）
-	replacePrefix string // 用于编辑器替换的前缀（若含未闭合引号如 `"Di` 则一并替换，避免双重引号）
-	isJoin        bool   // 紧跟 JOIN 后（外键关联表置顶）
-	isOn          bool   // 紧跟 JOIN ... ON 后（自动生成外键连接条件）
-	isCall        bool   // 紧跟 CALL / EXEC / EXECUTE 后（存储过程置顶）
-	insertTable   string // 处于 INSERT INTO <table> (|) 列清单中
+	ctx             CompletionContext
+	qualifierSchema string // 三段式 `schema.table.` 中的 schema
+	alias           string // `alias.` / `schema.` / `table.` 紧邻限定符
+	prefix          string // 用于过滤匹配的纯前缀（不含引导引号）
+	replacePrefix   string // 用于编辑器替换的前缀（若含未闭合引号如 `"Di` 则一并替换，避免双重引号）
+	isJoin          bool   // 紧跟 JOIN 后（外键关联表置顶）
+	isOn            bool   // 紧跟 JOIN ... ON 后（自动生成外键连接条件）
+	isCall          bool   // 紧跟 CALL / EXEC / EXECUTE 后（存储过程置顶）
+	insertTable     string // 处于 INSERT INTO <table> (|) 列清单中
+	afterSelectStar bool   // 处于 `SELECT * |` 或 `SELECT a.* |` 之后（最高优推荐 FROM）
+	afterSelectItem bool   // 处于 `SELECT col |` / `SELECT func() |` 之后（置顶 FROM / AS）
+	afterTableRef   bool   // 处于 `FROM tbl [alias] |` / `JOIN tbl |` / `UPDATE tbl |` 之后（置顶子句关键字）
+	afterJoinTable  bool   // 刚写完 JOIN 表名（未写 ON）：最高优推荐 ON / USING
+	afterUpdateTbl  bool   // 刚写完 UPDATE 表名（未写 SET）：最高优推荐 SET
+	afterWhereExpr  bool   // 处于 `WHERE a = 1 |` 条件值之后（提权 AND / OR / ORDER BY / GROUP BY / LIMIT）
+	expectKeyword   string // 紧跟强配对前置词（如 ORDER/GROUP -> BY，LEFT/INNER -> JOIN，INSERT -> INTO，DELETE -> FROM，IS -> NULL）
 }
 
 type cachedEntry[T any] struct {
-	at   time.Time
-	data T
+	at       time.Time
+	negative bool
+	data     T
 }
 
-// Completer 方言感知深度智能补全与编辑器辅助引擎（内置 10min TTL 会话级元数据缓存，DDL/切库精准失效）
+// inflightCall 用于对相同元数据 key 的并发查库去重（零外部依赖 singleflight）
+type inflightCall struct {
+	done chan struct{}
+	val  any
+}
+
+type inflightGroup struct {
+	mu    sync.Mutex
+	calls map[string]*inflightCall
+}
+
+func (g *inflightGroup) do(key string, fn func() any) any {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*inflightCall)
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		<-c.done
+		return c.val
+	}
+	c := &inflightCall{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	c.val = fn()
+	close(c.done)
+
+	g.mu.Lock()
+	delete(g.calls, key)
+	g.mu.Unlock()
+	return c.val
+}
+
+// Completer 方言感知深度智能补全与编辑器辅助引擎（内置 10min TTL 会话级元数据缓存 + 并发去重 + 15s 负缓存，DDL/切库精准失效）
 type Completer struct {
 	sessions *session.Manager
 	catalog  *catalog.Service
 	ttl      time.Duration
+	negTTL   time.Duration
 
-	mu       sync.RWMutex
-	tables   map[string]cachedEntry[[]catalog.TableSummary]
-	columns  map[string]cachedEntry[[]catalog.ColumnDef]
-	routines map[string]cachedEntry[[]catalog.RoutineInfo]
-	live     map[string]cachedEntry[catalog.LiveCatalogSnapshot]
-	fks      map[string]cachedEntry[[]catalog.ForeignKeyEdge]
+	mu        sync.RWMutex
+	tables    map[string]cachedEntry[[]catalog.TableSummary]
+	columns   map[string]cachedEntry[[]catalog.ColumnDef]
+	routines  map[string]cachedEntry[[]catalog.RoutineInfo]
+	live      map[string]cachedEntry[catalog.LiveCatalogSnapshot]
+	fks       map[string]cachedEntry[[]catalog.ForeignKeyEdge]
+	schemas   map[string]cachedEntry[[]catalog.SchemaInfo]
+	databases map[string]cachedEntry[[]catalog.DatabaseInfo]
+
+	flight inflightGroup
 }
 
 func NewCompleter(sessions *session.Manager, cat *catalog.Service) *Completer {
 	return &Completer{
-		sessions: sessions,
-		catalog:  cat,
-		ttl:      10 * time.Minute,
-		tables:   make(map[string]cachedEntry[[]catalog.TableSummary]),
-		columns:  make(map[string]cachedEntry[[]catalog.ColumnDef]),
-		routines: make(map[string]cachedEntry[[]catalog.RoutineInfo]),
-		live:     make(map[string]cachedEntry[catalog.LiveCatalogSnapshot]),
-		fks:      make(map[string]cachedEntry[[]catalog.ForeignKeyEdge]),
+		sessions:  sessions,
+		catalog:   cat,
+		ttl:       10 * time.Minute,
+		negTTL:    15 * time.Second,
+		tables:    make(map[string]cachedEntry[[]catalog.TableSummary]),
+		columns:   make(map[string]cachedEntry[[]catalog.ColumnDef]),
+		routines:  make(map[string]cachedEntry[[]catalog.RoutineInfo]),
+		live:      make(map[string]cachedEntry[catalog.LiveCatalogSnapshot]),
+		fks:       make(map[string]cachedEntry[[]catalog.ForeignKeyEdge]),
+		schemas:   make(map[string]cachedEntry[[]catalog.SchemaInfo]),
+		databases: make(map[string]cachedEntry[[]catalog.DatabaseInfo]),
 	}
 }
 
-// InvalidateSession 失效指定会话的全部补全与自省缓存（切库、关闭会话或执行 DDL 时调用）
+func (c *Completer) isFresh(at time.Time, negative bool) bool {
+	if negative {
+		return time.Since(at) < c.negTTL
+	}
+	return time.Since(at) < c.ttl
+}
+
+// InvalidateSession 失效指定会话的全部补全与自省缓存（切库、切模式、关闭会话或执行 DDL 时调用）
 func (c *Completer) InvalidateSession(sessionID string) {
 	if sessionID == "" {
 		return
@@ -167,14 +228,19 @@ func (c *Completer) InvalidateSession(sessionID string) {
 		}
 	}
 	delete(c.live, sessionID)
+	delete(c.schemas, sessionID)
+	delete(c.databases, sessionID)
 	c.mu.Unlock()
 }
 
-// GetEditorContext 拉取或刷新当前会话的编辑器活体自省上下文快照（0ms 供前端高亮/签名/Hover/速查抽屉使用）
+// GetEditorContext 拉取或刷新当前会话的编辑器活体自省上下文快照（供前端高亮/签名/Hover/速查抽屉使用并预热补全缓存）
 func (c *Completer) GetEditorContext(ctx context.Context, sessionID, schema string, refresh bool) (EditorContextSnapshot, error) {
 	sess, ok := c.sessions.GetSummary(sessionID)
 	if !ok {
 		return EditorContextSnapshot{}, core.NewError(core.CodeNotFound, "会话不存在: "+sessionID, nil)
+	}
+	if strings.TrimSpace(schema) == "" {
+		schema = sess.Schema
 	}
 	if refresh {
 		c.InvalidateSession(sessionID)
@@ -184,6 +250,17 @@ func (c *Completer) GetEditorContext(ctx context.Context, sessionID, schema stri
 	routines := c.getRoutinesCached(ctx, sessionID, schema)
 	fks := c.getForeignKeysCached(ctx, sessionID, schema)
 	tables := c.getTablesCached(ctx, sessionID, schema)
+
+	spec := dialect.SpecFor(sess.Dialect)
+	schemaNames := []string{}
+	if spec.SupportsSchema {
+		for _, sc := range c.getSchemasCached(ctx, sessionID) {
+			schemaNames = append(schemaNames, sc.Name)
+		}
+	} else if sess.Dialect != core.DialectSQLite {
+		// MySQL/ClickHouse 等库预热跨库列表，后续补全 0 DB IO
+		_ = c.getDatabasesCached(ctx, sessionID)
+	}
 
 	var shortVer string
 	if sess.ServerVersion != "" {
@@ -196,6 +273,7 @@ func (c *Completer) GetEditorContext(ctx context.Context, sessionID, schema stri
 		SessionID:          sessionID,
 		Dialect:            sess.Dialect,
 		Database:           sess.Database,
+		Schema:             schema,
 		ServerVersion:      sess.ServerVersion,
 		ServerVersionShort: shortVer,
 		Introspected:       len(live.Functions) > 0 || len(live.Keywords) > 0,
@@ -203,11 +281,12 @@ func (c *Completer) GetEditorContext(ctx context.Context, sessionID, schema stri
 		LiveKeywords:       nonNilSlice(live.Keywords),
 		Routines:           nonNilSlice(routines),
 		ForeignKeys:        nonNilSlice(fks),
+		Schemas:            schemaNames,
 		TablesCount:        len(tables),
 	}, nil
 }
 
-// Complete 执行方言感知深度智能补全（双向作用域 + 版本门控 + 外键 JOIN + 存储过程签名 + 语法模板）
+// Complete 执行方言感知深度智能补全（双向作用域 + 子句延续 + Schema/跨库 + 版本门控 + 外键 JOIN + 存储过程签名 + 语法模板）
 func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	start := time.Now()
 	if req.Limit <= 0 || req.Limit > 200 {
@@ -222,7 +301,11 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 	if !ok {
 		return CompletionResponse{}, core.NewError(core.CodeNotFound, "会话不存在: "+req.SessionID, nil)
 	}
+	if strings.TrimSpace(req.Schema) == "" {
+		req.Schema = sess.Schema
+	}
 	dial := sess.Dialect
+	spec := dialect.SpecFor(dial)
 	var parsedVer *dialect.DbVersion
 	if sess.ServerVersion != "" {
 		if v, vok := dialect.ParseServerVersion(dial, sess.ServerVersion); vok {
@@ -238,19 +321,26 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		pos = len(req.SQL)
 	}
 
-	// 定位光标所在语句，避免多语句文件中其他语句的表别名串台
+	// 定位光标所在语句，避免多语句文件中其他语句的表别名串台；同时正确识别分号后的新语句空白区
 	stmtSQL := req.SQL
 	prefixSQL := req.SQL[:pos]
 	if sp, found := FindStatementAtOffset(dial, req.SQL, pos); found {
-		stmtSQL = sp.SQL
-		startIdx := sp.Start
-		if startIdx < 0 {
-			startIdx = 0
+		if pos > sp.End && strings.Contains(req.SQL[sp.End:pos], ";") {
+			// 光标落在上一条语句分号之后的新语句区域
+			afterSemi := strings.LastIndexByte(req.SQL[:pos], ';')
+			stmtSQL = ""
+			prefixSQL = req.SQL[afterSemi+1 : pos]
+		} else {
+			stmtSQL = sp.SQL
+			startIdx := sp.Start
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			if startIdx > pos {
+				startIdx = pos
+			}
+			prefixSQL = req.SQL[startIdx:pos]
 		}
-		if startIdx > pos {
-			startIdx = pos
-		}
-		prefixSQL = req.SQL[startIdx:pos]
 	}
 
 	analysis := analyzeCursorContext(prefixSQL, dial.Family() == core.FamilyMySQLLike)
@@ -276,7 +366,17 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		items = append(items, it)
 	}
 
-	addColumnsOf := func(schema, table, aliasLabel string, baseScore int) {
+	addPriorityKeyword := func(kw, detail string, score int) {
+		addItem(CompletionItem{
+			Label:      kw,
+			InsertText: kw,
+			Kind:       ItemKeyword,
+			Detail:     detail,
+			SortScore:  score,
+		})
+	}
+
+	addColumnsOf := func(schema, table, aliasLabel string, baseScore int) int {
 		cols := c.getColumnsCached(ctx, req.SessionID, schema, table)
 		for _, col := range cols {
 			detail := col.DataType
@@ -295,6 +395,7 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 				SortScore:  baseScore,
 			})
 		}
+		return len(cols)
 	}
 
 	addVirtualColumns := func(alias string, baseScore int) bool {
@@ -312,6 +413,30 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 			})
 		}
 		return true
+	}
+
+	// 将当前作用域内已起别名的表别名与 CTE 名称加入候选项（方便多表查询敲 `u` -> `u.`）
+	addScopeAliases := func(baseScore int) {
+		for _, ref := range scope.Tables {
+			if ref.Alias != "" {
+				addItem(CompletionItem{
+					Label:      ref.Alias,
+					InsertText: dialect.QuoteIdent(ref.Alias, dial, quoteMode),
+					Kind:       ItemTable,
+					Detail:     "表别名 → " + ref.FullName(),
+					SortScore:  baseScore,
+				})
+			}
+		}
+		for cte := range scope.CTENames {
+			addItem(CompletionItem{
+				Label:      cte,
+				InsertText: dialect.QuoteIdent(cte, dial, quoteMode),
+				Kind:       ItemView,
+				Detail:     "CTE 别名",
+				SortScore:  baseScore + 1,
+			})
+		}
 	}
 
 	addAllScopeColumns := func(baseScore int) {
@@ -339,16 +464,79 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		}
 	}
 
-	addTables := func(schema string, baseScore int, boostFK bool) {
-		// 先添加当前语句已定义的 CTE 名称
-		for cte := range scope.CTENames {
-			addItem(CompletionItem{
-				Label:      cte,
-				InsertText: dialect.QuoteIdent(cte, dial, quoteMode),
-				Kind:       ItemView,
-				Detail:     "CTE 公共表表达式",
-				SortScore:  baseScore - 4,
-			})
+	addSchemasOrDatabases := func(baseScore int) {
+		if spec.SupportsSchema {
+			for _, sc := range c.getSchemasCached(ctx, req.SessionID) {
+				detail := "模式 (Schema)"
+				if sc.Owner != "" {
+					detail += " · " + sc.Owner
+				}
+				addItem(CompletionItem{
+					Label:      sc.Name,
+					InsertText: dialect.QuoteIdent(sc.Name, dial, quoteMode),
+					Kind:       ItemSchema,
+					Detail:     detail,
+					Doc:        sc.Comment,
+					SortScore:  baseScore,
+				})
+			}
+			return
+		}
+		// MySQL/MariaDB/TiDB/ClickHouse/Doris 等：支持跨库 `db.table` 补全
+		if dial != core.DialectSQLite {
+			for _, db := range c.getDatabasesCached(ctx, req.SessionID) {
+				score := baseScore + 4
+				if strings.EqualFold(db.Name, sess.Database) {
+					score = baseScore + 10
+				}
+				addItem(CompletionItem{
+					Label:      db.Name,
+					InsertText: dialect.QuoteIdent(db.Name, dial, quoteMode),
+					Kind:       ItemSchema,
+					Detail:     "数据库",
+					Doc:        db.Comment,
+					SortScore:  score,
+				})
+			}
+		}
+	}
+
+	isKnownSchemaOrDB := func(name string) bool {
+		if name == "" {
+			return false
+		}
+		if spec.SupportsSchema {
+			for _, sc := range c.getSchemasCached(ctx, req.SessionID) {
+				if strings.EqualFold(sc.Name, name) {
+					return true
+				}
+			}
+			return false
+		}
+		if dial != core.DialectSQLite {
+			for _, db := range c.getDatabasesCached(ctx, req.SessionID) {
+				if strings.EqualFold(db.Name, name) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	addTables := func(schema string, baseScore int, boostFK bool) int {
+		added := 0
+		// 先添加当前语句已定义的 CTE 名称（仅针对无指定跨 schema 场景）
+		if schema == "" || strings.EqualFold(schema, req.Schema) {
+			for cte := range scope.CTENames {
+				addItem(CompletionItem{
+					Label:      cte,
+					InsertText: dialect.QuoteIdent(cte, dial, quoteMode),
+					Kind:       ItemView,
+					Detail:     "CTE 公共表表达式",
+					SortScore:  baseScore - 4,
+				})
+				added++
+			}
 		}
 		// 若处于 JOIN 上下文，优先把与当前作用域表有外键关系的关联表置顶
 		fkRelated := make(map[string]string)
@@ -390,7 +578,9 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 				Doc:        doc,
 				SortScore:  score,
 			})
+			added++
 		}
+		return added
 	}
 
 	addForeignKeyJoinConditions := func() {
@@ -539,7 +729,7 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 				Kind:       ItemFunction,
 				Detail:     sig,
 				Doc:        lf.Description,
-				SortScore:  baseScore + 4,
+				SortScore:  baseScore + 6,
 				Snippet:    strings.Contains(insertText, "${"),
 				Signature:  sig,
 				Returns:    lf.ReturnType,
@@ -611,42 +801,157 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		addKeywords(70)
 
 	case analysis.ctx == CtxColumnOfAlias:
-		if addVirtualColumns(analysis.alias, 8) {
-			// CTE/派生表别名命中
+		if analysis.qualifierSchema != "" {
+			// 三段式 `schema.table.`：精准列出指定模式下的表列
+			addColumnsOf(analysis.qualifierSchema, analysis.alias, analysis.qualifierSchema+"."+analysis.alias, 8)
+		} else if addVirtualColumns(analysis.alias, 8) {
+			// CTE / 派生表别名命中
 		} else if ref, found := scope.ResolveTable(analysis.alias); found {
 			sch := ref.Schema
 			if sch == "" {
 				sch = req.Schema
 			}
 			addColumnsOf(sch, ref.Table, ref.Table, 10)
+		} else if isKnownSchemaOrDB(analysis.alias) {
+			// 明确命中已知 Schema 或跨库 Database（如 `public.` / `other_db.`）
+			addTables(analysis.alias, 10, false)
 		} else {
-			// 若 alias 不是作用域表别名，可能是 schema.table（如 public.）
-			addTables(analysis.alias, 15, false)
+			// 兜底：先尝试把 alias 当作当前 schema 下的裸表名查列（适配先敲 `SELECT users.|` 再补 FROM）
+			colCount := 0
+			if c.isKnownTableName(ctx, req.SessionID, req.Schema, analysis.alias) {
+				colCount = addColumnsOf(req.Schema, analysis.alias, analysis.alias, 12)
+			}
+			// 若非当前 schema 表，再尝试按 schema/db 名拉表（受 15s 负缓存保护，不反复打库）
+			if colCount == 0 {
+				addTables(analysis.alias, 15, false)
+			}
 		}
+
+	case analysis.expectKeyword != "":
+		// 强配对关键字（如 `ORDER |` -> BY、`LEFT |` -> JOIN、`DELETE |` -> FROM、`IS |` -> NULL）
+		switch analysis.expectKeyword {
+		case "BY":
+			addPriorityKeyword("BY", "排序 / 分组子句", 1)
+		case "JOIN":
+			addPriorityKeyword("JOIN", "关联表子句", 1)
+			addPriorityKeyword("OUTER JOIN", "外连接子句", 3)
+		case "FROM":
+			addPriorityKeyword("FROM", "指定目标表", 1)
+		case "INTO":
+			addPriorityKeyword("INTO", "插入目标表", 1)
+			addPriorityKeyword("IGNORE INTO", "忽略冲突插入", 4)
+		case "NULL":
+			addPriorityKeyword("NULL", "空值判断", 1)
+			addPriorityKeyword("NOT NULL", "非空判断", 2)
+			addPriorityKeyword("TRUE", "布尔真", 5)
+			addPriorityKeyword("FALSE", "布尔假", 6)
+		}
+		addKeywords(60)
+
+	case analysis.afterSelectStar:
+		// `SELECT * |` 或 `SELECT u.* |`：最高优推荐 FROM，绝不被上百个函数淹没
+		addPriorityKeyword("FROM", "指定查询数据源表", 1)
+		addPriorityKeyword("INTO", "写入目标表/变量", 8)
+		addPriorityKeyword("WHERE", "过滤条件子句", 12)
+		addPriorityKeyword("UNION", "合并结果集", 16)
+		addPriorityKeyword("UNION ALL", "合并结果集（不去重）", 17)
+		addKeywords(65)
+
+	case analysis.afterTableRef:
+		// `SELECT * FROM users |` / `JOIN orders o |` / `UPDATE users |`：表名已写完，优先推荐后续子句
+		if analysis.afterJoinTable {
+			addPriorityKeyword("ON", "JOIN 关联条件", 1)
+			addPriorityKeyword("USING", "同名列关联", 3)
+		}
+		if analysis.afterUpdateTbl {
+			addPriorityKeyword("SET", "更新字段赋值", 1)
+		}
+		addPriorityKeyword("WHERE", "条件过滤子句", 4)
+		addPriorityKeyword("LEFT JOIN", "左外连接", 6)
+		addPriorityKeyword("INNER JOIN", "内连接", 7)
+		addPriorityKeyword("JOIN", "连接表", 8)
+		addPriorityKeyword("RIGHT JOIN", "右外连接", 9)
+		addPriorityKeyword("FULL JOIN", "全外连接", 10)
+		addPriorityKeyword("CROSS JOIN", "交叉连接", 11)
+		addPriorityKeyword("GROUP BY", "分组聚合子句", 12)
+		addPriorityKeyword("ORDER BY", "排序子句", 13)
+		addPriorityKeyword("HAVING", "分组后过滤", 14)
+		addPriorityKeyword("LIMIT", "限制返回行数", 15)
+		addPriorityKeyword("OFFSET", "跳过前 N 行", 16)
+		addPriorityKeyword("AS", "指定表别名", 18)
+		addPriorityKeyword("UNION", "合并查询结果", 20)
+		addPriorityKeyword("UNION ALL", "合并查询结果（不去重）", 21)
+		addKeywords(72)
 
 	case analysis.ctx == CtxTableRef || analysis.ctx == CtxDDLTarget:
 		addTables(req.Schema, 10, analysis.isJoin)
+		addSchemasOrDatabases(16)
 		addKeywords(80)
 
 	case analysis.ctx == CtxFuncArg:
+		addScopeAliases(8)
 		addAllScopeColumns(10)
 		addFunctionsAndRoutines(30)
+		addKeywords(72)
 
 	case analysis.ctx == CtxColumnExpr:
 		if analysis.isOn {
 			addForeignKeyJoinConditions()
 		}
-		addAllScopeColumns(10)
-		addFunctionsAndRoutines(38)
-		addKeywords(72)
+		if analysis.afterSelectItem {
+			// `SELECT id |` / `SELECT COUNT(*) |`：优先给 FROM 与 AS，同时保留列/函数以支持继续写表达式
+			addPriorityKeyword("FROM", "指定查询数据源表", 1)
+			addPriorityKeyword("AS", "指定列别名", 2)
+			addPriorityKeyword("OVER", "窗口函数定义", 6)
+			addPriorityKeyword("WHEN", "CASE 分支", 12)
+			addPriorityKeyword("END", "结束 CASE", 13)
+			addScopeAliases(18)
+			addAllScopeColumns(22)
+			addFunctionsAndRoutines(48)
+			addKeywords(76)
+		} else if analysis.afterWhereExpr {
+			// `WHERE a = 1 |`：优先推荐逻辑连接与后续子句，同时保留列和函数
+			addPriorityKeyword("AND", "逻辑与条件", 4)
+			addPriorityKeyword("OR", "逻辑或条件", 5)
+			addPriorityKeyword("ORDER BY", "排序子句", 7)
+			addPriorityKeyword("GROUP BY", "分组聚合子句", 8)
+			addPriorityKeyword("HAVING", "分组后过滤", 9)
+			addPriorityKeyword("LIMIT", "限制返回行数", 10)
+			addPriorityKeyword("OFFSET", "分页偏移", 11)
+			addPriorityKeyword("UNION", "合并查询结果", 12)
+			addScopeAliases(16)
+			addAllScopeColumns(18)
+			addFunctionsAndRoutines(45)
+			addKeywords(75)
+		} else {
+			addScopeAliases(8)
+			addAllScopeColumns(10)
+			// 在列/条件表达式起始位置保留高频关键字，避免被大量函数挤出前 80 条
+			addPriorityKeyword("DISTINCT", "去重查询", 24)
+			addPriorityKeyword("CASE", "条件分支表达式", 25)
+			addPriorityKeyword("NOT", "逻辑取反", 26)
+			addPriorityKeyword("EXISTS", "存在性子查询", 27)
+			addPriorityKeyword("NULL", "空值字面量", 28)
+			addPriorityKeyword("TRUE", "布尔真", 29)
+			addPriorityKeyword("FALSE", "布尔假", 30)
+			addFunctionsAndRoutines(38)
+			addKeywords(72)
+		}
 
 	case analysis.ctx == CtxKeywordOnly:
+		addPriorityKeyword("SELECT", "查询语句", 5)
+		addPriorityKeyword("WITH", "CTE 公共表表达式", 7)
+		addPriorityKeyword("INSERT INTO", "插入数据", 8)
+		addPriorityKeyword("UPDATE", "更新数据", 9)
+		addPriorityKeyword("DELETE FROM", "删除数据", 10)
 		addSnippets(12)
 		addKeywords(18)
 
 	default: // Fallback
+		addScopeAliases(9)
 		addAllScopeColumns(10)
-		addTables(req.Schema, 30, false)
+		addTables(req.Schema, 26, false)
+		addSchemasOrDatabases(32)
 		addFunctionsAndRoutines(45)
 		addSnippets(55)
 		addKeywords(72)
@@ -661,8 +966,10 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		}
 		return strings.ToLower(items[i].Label) < strings.ToLower(items[j].Label)
 	})
+	truncated := false
 	if len(items) > req.Limit {
 		items = items[:req.Limit]
+		truncated = true
 	}
 	if items == nil {
 		items = []CompletionItem{}
@@ -676,6 +983,7 @@ func (c *Completer) Complete(ctx context.Context, req CompletionRequest) (Comple
 		Context:   analysis.ctx,
 		Prefix:    respPrefix,
 		Items:     items,
+		Truncated: truncated,
 		ElapsedMs: time.Since(start).Milliseconds(),
 	}, nil
 }
@@ -706,7 +1014,7 @@ func isUnicodeIdentRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
 }
 
-// analyzeCursorContext 纯词法判定光标前 7 类补全上下文与细化语义位（JOIN / ON / CALL / INSERT 列）
+// analyzeCursorContext 纯词法判定光标前 7 类补全上下文与细化语义位（含 SELECT * FROM / 子句延续 / 三段式 schema.table. / JOIN ON / CALL / INSERT 列）
 func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 	end := len(prefixSQL)
 	i := end
@@ -729,6 +1037,8 @@ func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 		}
 	}
 
+	hasTrailingWS := len(trimEnd) > 0 && isASCIIWS(trimEnd[len(trimEnd)-1])
+
 	mk := func(ctx CompletionContext, alias string) cursorAnalysis {
 		return cursorAnalysis{
 			ctx:           ctx,
@@ -745,9 +1055,13 @@ func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 
 	last := toks[len(toks)-1]
 
-	// 1. 最高优先级：`alias.` / `schema.` 成员补全
+	// 1. 最高优先级：`schema.table.` / `alias.` / `schema.` 成员补全
 	if last.text == "." && len(toks) >= 2 && toks[len(toks)-2].isWord {
-		return mk(CtxColumnOfAlias, toks[len(toks)-2].raw())
+		res := mk(CtxColumnOfAlias, toks[len(toks)-2].raw())
+		if len(toks) >= 4 && toks[len(toks)-3].text == "." && toks[len(toks)-4].isWord {
+			res.qualifierSchema = toks[len(toks)-4].raw()
+		}
+		return res
 	}
 
 	// 2. 存储过程调用：`CALL |` / `EXEC |` / `EXECUTE |`
@@ -772,7 +1086,33 @@ func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 		return mk(CtxFuncArg, "")
 	}
 
-	// 5. 反向扫描最近的关键子句词
+	// 5. 强配对双词关键字检测（如 `ORDER |` -> BY、`LEFT |` -> JOIN、`DELETE |` -> FROM、`INSERT |` -> INTO、`IS |` -> NULL）
+	if last.isWord && (hasTrailingWS || currentWord != "") {
+		switch strings.ToUpper(last.raw()) {
+		case "ORDER", "GROUP", "PARTITION":
+			res := mk(CtxKeywordOnly, "")
+			res.expectKeyword = "BY"
+			return res
+		case "LEFT", "RIGHT", "INNER", "FULL", "CROSS", "OUTER", "NATURAL":
+			res := mk(CtxKeywordOnly, "")
+			res.expectKeyword = "JOIN"
+			return res
+		case "DELETE":
+			res := mk(CtxKeywordOnly, "")
+			res.expectKeyword = "FROM"
+			return res
+		case "INSERT":
+			res := mk(CtxKeywordOnly, "")
+			res.expectKeyword = "INTO"
+			return res
+		case "IS":
+			res := mk(CtxKeywordOnly, "")
+			res.expectKeyword = "NULL"
+			return res
+		}
+	}
+
+	// 6. 反向扫描最近的关键子句词（仅在同括号层级或外层有效）
 	for k := len(toks) - 1; k >= 0; k-- {
 		if !toks[k].isWord {
 			continue
@@ -783,6 +1123,18 @@ func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 			res := mk(CtxTableRef, "")
 			if kw == "JOIN" {
 				res.isJoin = true
+			}
+			// 检测表名是否已经输入完毕（例如 `SELECT * FROM users |`、`SELECT * FROM users w|`、`JOIN orders o |`）
+			if (kw == "FROM" || kw == "JOIN" || kw == "UPDATE") && (hasTrailingWS || currentWord != "") {
+				tail := toks[k+1:]
+				if hasCompletedTableRef(tail) {
+					res.afterTableRef = true
+					if kw == "JOIN" {
+						res.afterJoinTable = true
+					} else if kw == "UPDATE" {
+						res.afterUpdateTbl = true
+					}
+				}
 			}
 			return res
 		case "TABLE", "VIEW":
@@ -796,15 +1148,139 @@ func analyzeCursorContext(prefixSQL string, hashComment bool) cursorAnalysis {
 		case "ON":
 			res := mk(CtxColumnExpr, "")
 			res.isOn = true
+			if (hasTrailingWS || currentWord != "") && hasCompletedWherePredicate(toks[k+1:]) {
+				res.afterWhereExpr = true
+			}
 			return res
-		case "SELECT", "WHERE", "SET", "HAVING", "BY", "AND", "OR", "WHEN", "THEN", "ELSE", "CASE", "RETURNING":
-			return mk(CtxColumnExpr, "")
+		case "SELECT":
+			res := mk(CtxColumnExpr, "")
+			if hasTrailingWS || currentWord != "" {
+				tail := toks[k+1:]
+				if isSelectStarEnd(toks, k) {
+					res.afterSelectStar = true
+				} else if isSelectItemEnd(tail) {
+					res.afterSelectItem = true
+				}
+			}
+			return res
+		case "WHERE", "HAVING":
+			res := mk(CtxColumnExpr, "")
+			if (hasTrailingWS || currentWord != "") && hasCompletedWherePredicate(toks[k+1:]) {
+				res.afterWhereExpr = true
+			}
+			return res
+		case "SET", "BY", "AND", "OR", "WHEN", "THEN", "ELSE", "CASE", "RETURNING":
+			res := mk(CtxColumnExpr, "")
+			if (kw == "AND" || kw == "OR") && (hasTrailingWS || currentWord != "") && hasCompletedWherePredicate(toks[k+1:]) {
+				res.afterWhereExpr = true
+			}
+			return res
 		case "CREATE", "ALTER", "DROP", "WITH", "UNION", "EXCEPT", "INTERSECT", "BEGIN", "COMMIT", "ROLLBACK", "EXPLAIN":
 			return mk(CtxKeywordOnly, "")
 		}
 	}
 
 	return mk(CtxFallback, "")
+}
+
+// isSelectStarEnd 判定 `SELECT ... *` 或 `SELECT ... alias.*` 是否处于通配符末尾（排除 `SELECT a *` 算术乘号）
+func isSelectStarEnd(toks []lexTok, selectIdx int) bool {
+	if len(toks)-1 <= selectIdx {
+		return false
+	}
+	lastIdx := len(toks) - 1
+	if toks[lastIdx].text != "*" {
+		return false
+	}
+	prev := toks[lastIdx-1]
+	if prev.text == "," || prev.text == "." {
+		return true
+	}
+	if prev.isWord {
+		u := strings.ToUpper(prev.raw())
+		return u == "SELECT" || u == "DISTINCT" || u == "ALL" || u == "TOP"
+	}
+	return false
+}
+
+// isSelectItemEnd 判定 SELECT 后是否刚结束了一个投影项（例如 `SELECT id |` 或 `SELECT COUNT(*) |`），而不是逗号或运算符后
+func isSelectItemEnd(tail []lexTok) bool {
+	if len(tail) == 0 {
+		return false
+	}
+	last := tail[len(tail)-1]
+	if last.text == ")" {
+		return true
+	}
+	if !last.isWord {
+		return false
+	}
+	u := strings.ToUpper(last.raw())
+	switch u {
+	case "DISTINCT", "ALL", "AS", "TOP", "CASE", "WHEN", "THEN", "ELSE", "AND", "OR", "NOT",
+		"IN", "IS", "LIKE", "ILIKE", "BETWEEN", "OVER", "BY", "CAST", "INTERVAL":
+		return false
+	}
+	// 排除 MSSQL `SELECT TOP 10 |` 中刚写完行数还未写投影列的情况
+	if len(tail) >= 2 && tail[len(tail)-2].isWord && strings.EqualFold(tail[len(tail)-2].raw(), "TOP") {
+		return false
+	}
+	return true
+}
+
+// hasCompletedTableRef 判定 FROM/JOIN/UPDATE 后是否已写完至少一张完整表引用（末尾不能是逗号、点号或修饰词）
+func hasCompletedTableRef(tail []lexTok) bool {
+	if len(tail) == 0 {
+		return false
+	}
+	last := tail[len(tail)-1]
+	if last.text == "," || last.text == "." || last.text == "(" {
+		return false
+	}
+	if last.text == ")" {
+		return true
+	}
+	if !last.isWord {
+		return false
+	}
+	u := strings.ToUpper(last.raw())
+	switch u {
+	case "ONLY", "LATERAL", "AS", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "NATURAL":
+		return false
+	}
+	return true
+}
+
+// hasCompletedWherePredicate 判定 WHERE/HAVING/ON/AND/OR 之后是否已形成至少一个完整条件（如 `id = 1` / `name IS NOT NULL`）
+func hasCompletedWherePredicate(tail []lexTok) bool {
+	if len(tail) < 2 {
+		return false
+	}
+	last := tail[len(tail)-1]
+	// 末尾是运算符或左括号时，显然还在等待右值
+	switch last.text {
+	case "=", "<", ">", "!", "+", "-", "*", "/", "|", "(", ",", ".":
+		return false
+	}
+	if last.isWord {
+		u := strings.ToUpper(last.raw())
+		switch u {
+		case "AND", "OR", "NOT", "IN", "IS", "LIKE", "ILIKE", "BETWEEN", "EXISTS", "CASE", "WHEN", "THEN", "ELSE":
+			return false
+		}
+	}
+	for _, t := range tail[:len(tail)-1] {
+		if t.text == "=" || t.text == "<" || t.text == ">" {
+			return true
+		}
+		if t.isWord {
+			u := strings.ToUpper(t.raw())
+			if u == "IN" || u == "IS" || u == "LIKE" || u == "ILIKE" || u == "BETWEEN" || u == "EXISTS" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func inOpenFuncCall(toks []lexTok) bool {
@@ -861,22 +1337,93 @@ func detectInsertColumnTable(toks []lexTok) string {
 	return ""
 }
 
+func (c *Completer) isKnownTableName(ctx context.Context, sessionID, schema, name string) bool {
+	if name == "" {
+		return false
+	}
+	tbls := c.getTablesCached(ctx, sessionID, schema)
+	for _, t := range tbls {
+		if strings.EqualFold(t.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Completer) getSchemasCached(ctx context.Context, sessionID string) []catalog.SchemaInfo {
+	c.mu.RLock()
+	ent, ok := c.schemas[sessionID]
+	c.mu.RUnlock()
+	if ok && c.isFresh(ent.at, ent.negative) {
+		return ent.data
+	}
+	res := c.flight.do("schemas|"+sessionID, func() any {
+		data, err := c.catalog.ListSchemas(ctx, sessionID)
+		c.mu.Lock()
+		if err != nil {
+			c.schemas[sessionID] = cachedEntry[[]catalog.SchemaInfo]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.SchemaInfo(nil)
+		}
+		c.schemas[sessionID] = cachedEntry[[]catalog.SchemaInfo]{at: time.Now(), data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if list, ok := res.([]catalog.SchemaInfo); ok {
+		return list
+	}
+	return nil
+}
+
+func (c *Completer) getDatabasesCached(ctx context.Context, sessionID string) []catalog.DatabaseInfo {
+	c.mu.RLock()
+	ent, ok := c.databases[sessionID]
+	c.mu.RUnlock()
+	if ok && c.isFresh(ent.at, ent.negative) {
+		return ent.data
+	}
+	res := c.flight.do("dbs|"+sessionID, func() any {
+		data, err := c.catalog.ListDatabases(ctx, sessionID)
+		c.mu.Lock()
+		if err != nil {
+			c.databases[sessionID] = cachedEntry[[]catalog.DatabaseInfo]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.DatabaseInfo(nil)
+		}
+		c.databases[sessionID] = cachedEntry[[]catalog.DatabaseInfo]{at: time.Now(), data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if list, ok := res.([]catalog.DatabaseInfo); ok {
+		return list
+	}
+	return nil
+}
+
 func (c *Completer) getTablesCached(ctx context.Context, sessionID, schema string) []catalog.TableSummary {
 	key := sessionID + "|" + strings.ToLower(schema)
 	c.mu.RLock()
 	ent, ok := c.tables[key]
 	c.mu.RUnlock()
-	if ok && time.Since(ent.at) < c.ttl {
+	if ok && c.isFresh(ent.at, ent.negative) {
 		return ent.data
 	}
-	data, err := c.catalog.ListTables(ctx, sessionID, schema)
-	if err != nil {
-		return nil
+	res := c.flight.do("tables|"+key, func() any {
+		data, err := c.catalog.ListTables(ctx, sessionID, schema)
+		c.mu.Lock()
+		if err != nil {
+			c.tables[key] = cachedEntry[[]catalog.TableSummary]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.TableSummary(nil)
+		}
+		c.tables[key] = cachedEntry[[]catalog.TableSummary]{at: time.Now(), negative: len(data) == 0 && schema != "", data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if list, ok := res.([]catalog.TableSummary); ok {
+		return list
 	}
-	c.mu.Lock()
-	c.tables[key] = cachedEntry[[]catalog.TableSummary]{at: time.Now(), data: data}
-	c.mu.Unlock()
-	return data
+	return nil
 }
 
 func (c *Completer) getColumnsCached(ctx context.Context, sessionID, schema, table string) []catalog.ColumnDef {
@@ -887,17 +1434,26 @@ func (c *Completer) getColumnsCached(ctx context.Context, sessionID, schema, tab
 	c.mu.RLock()
 	ent, ok := c.columns[key]
 	c.mu.RUnlock()
-	if ok && time.Since(ent.at) < c.ttl {
+	if ok && c.isFresh(ent.at, ent.negative) {
 		return ent.data
 	}
-	ts, err := c.catalog.IntrospectTable(ctx, sessionID, schema, table)
-	if err != nil || ts == nil {
-		return nil
+	res := c.flight.do("cols|"+key, func() any {
+		ts, err := c.catalog.IntrospectTable(ctx, sessionID, schema, table)
+		c.mu.Lock()
+		if err != nil || ts == nil {
+			// 短 TTL 负缓存，避免用户打半截表名时每敲一个字都穿透查库
+			c.columns[key] = cachedEntry[[]catalog.ColumnDef]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.ColumnDef(nil)
+		}
+		c.columns[key] = cachedEntry[[]catalog.ColumnDef]{at: time.Now(), data: ts.Columns}
+		c.mu.Unlock()
+		return ts.Columns
+	})
+	if list, ok := res.([]catalog.ColumnDef); ok {
+		return list
 	}
-	c.mu.Lock()
-	c.columns[key] = cachedEntry[[]catalog.ColumnDef]{at: time.Now(), data: ts.Columns}
-	c.mu.Unlock()
-	return ts.Columns
+	return nil
 }
 
 func (c *Completer) getRoutinesCached(ctx context.Context, sessionID, schema string) []catalog.RoutineInfo {
@@ -905,34 +1461,51 @@ func (c *Completer) getRoutinesCached(ctx context.Context, sessionID, schema str
 	c.mu.RLock()
 	ent, ok := c.routines[key]
 	c.mu.RUnlock()
-	if ok && time.Since(ent.at) < c.ttl {
+	if ok && c.isFresh(ent.at, ent.negative) {
 		return ent.data
 	}
-	data, err := c.catalog.ListRoutines(ctx, sessionID, schema)
-	if err != nil {
-		return nil
+	res := c.flight.do("routines|"+key, func() any {
+		data, err := c.catalog.ListRoutines(ctx, sessionID, schema)
+		c.mu.Lock()
+		if err != nil {
+			c.routines[key] = cachedEntry[[]catalog.RoutineInfo]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.RoutineInfo(nil)
+		}
+		c.routines[key] = cachedEntry[[]catalog.RoutineInfo]{at: time.Now(), data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if list, ok := res.([]catalog.RoutineInfo); ok {
+		return list
 	}
-	c.mu.Lock()
-	c.routines[key] = cachedEntry[[]catalog.RoutineInfo]{at: time.Now(), data: data}
-	c.mu.Unlock()
-	return data
+	return nil
 }
 
 func (c *Completer) getLiveCatalogCached(ctx context.Context, sessionID string) catalog.LiveCatalogSnapshot {
 	c.mu.RLock()
 	ent, ok := c.live[sessionID]
 	c.mu.RUnlock()
-	if ok && time.Since(ent.at) < c.ttl {
+	if ok && c.isFresh(ent.at, ent.negative) {
 		return ent.data
 	}
-	data, err := c.catalog.IntrospectLiveCatalog(ctx, sessionID)
-	if err != nil {
-		return catalog.LiveCatalogSnapshot{Functions: []catalog.LiveFunctionInfo{}, Keywords: []string{}}
+	res := c.flight.do("live|"+sessionID, func() any {
+		data, err := c.catalog.IntrospectLiveCatalog(ctx, sessionID)
+		c.mu.Lock()
+		if err != nil {
+			empty := catalog.LiveCatalogSnapshot{Functions: []catalog.LiveFunctionInfo{}, Keywords: []string{}}
+			c.live[sessionID] = cachedEntry[catalog.LiveCatalogSnapshot]{at: time.Now(), negative: true, data: empty}
+			c.mu.Unlock()
+			return empty
+		}
+		c.live[sessionID] = cachedEntry[catalog.LiveCatalogSnapshot]{at: time.Now(), data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if snap, ok := res.(catalog.LiveCatalogSnapshot); ok {
+		return snap
 	}
-	c.mu.Lock()
-	c.live[sessionID] = cachedEntry[catalog.LiveCatalogSnapshot]{at: time.Now(), data: data}
-	c.mu.Unlock()
-	return data
+	return catalog.LiveCatalogSnapshot{Functions: []catalog.LiveFunctionInfo{}, Keywords: []string{}}
 }
 
 func (c *Completer) getForeignKeysCached(ctx context.Context, sessionID, schema string) []catalog.ForeignKeyEdge {
@@ -940,17 +1513,25 @@ func (c *Completer) getForeignKeysCached(ctx context.Context, sessionID, schema 
 	c.mu.RLock()
 	ent, ok := c.fks[key]
 	c.mu.RUnlock()
-	if ok && time.Since(ent.at) < c.ttl {
+	if ok && c.isFresh(ent.at, ent.negative) {
 		return ent.data
 	}
-	data, err := c.catalog.ListForeignKeyEdges(ctx, sessionID, schema)
-	if err != nil {
-		return nil
+	res := c.flight.do("fks|"+key, func() any {
+		data, err := c.catalog.ListForeignKeyEdges(ctx, sessionID, schema)
+		c.mu.Lock()
+		if err != nil {
+			c.fks[key] = cachedEntry[[]catalog.ForeignKeyEdge]{at: time.Now(), negative: true}
+			c.mu.Unlock()
+			return []catalog.ForeignKeyEdge(nil)
+		}
+		c.fks[key] = cachedEntry[[]catalog.ForeignKeyEdge]{at: time.Now(), data: data}
+		c.mu.Unlock()
+		return data
+	})
+	if list, ok := res.([]catalog.ForeignKeyEdge); ok {
+		return list
 	}
-	c.mu.Lock()
-	c.fks[key] = cachedEntry[[]catalog.ForeignKeyEdge]{at: time.Now(), data: data}
-	c.mu.Unlock()
-	return data
+	return nil
 }
 
 func nonNilSlice[T any](in []T) []T {

@@ -190,9 +190,9 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 		}
 	}
 
-	// 索引
+	// 索引（含索引类型：NORMAL / BITMAP / NORMAL/REV 等）
 	idxSQL := fmt.Sprintf(`
-		SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME
+		SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, COALESCE(i.INDEX_TYPE, '')
 		FROM ALL_INDEXES i
 		JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
 		WHERE i.TABLE_OWNER = '%s' AND i.TABLE_NAME = '%s'
@@ -208,9 +208,10 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 			ent, ok := idxMap[in]
 			if !ok {
 				ent = &IndexDef{
-					Name:    in,
-					Unique:  strings.EqualFold(valStr(r, 1), "UNIQUE"),
-					Columns: []string{},
+					Name:      in,
+					Unique:    strings.EqualFold(valStr(r, 1), "UNIQUE"),
+					Columns:   []string{},
+					IndexType: strings.TrimSpace(valStr(r, 3)),
 				}
 				idxMap[in] = ent
 				idxOrder = append(idxOrder, in)

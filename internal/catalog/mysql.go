@@ -90,14 +90,31 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 	}
 	escTable := escSQL(table)
 
-	// 1. 表基本信息
+	// 1. 表基本信息（优先精确大小写匹配，未命中时再做忽略大小写回退，兼容手敲小写补全驼峰表列）
 	tRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT TABLE_SCHEMA, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_COLLATION, ''), COALESCE(TABLE_COMMENT, '')
+		SELECT TABLE_SCHEMA, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_COLLATION, ''), COALESCE(TABLE_COMMENT, ''), TABLE_NAME
 		FROM information_schema.TABLES
 		WHERE BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = '%s'
 	`, dbExpr, escTable))
 	if err != nil {
 		return nil, err
+	}
+	if len(tRows) == 0 {
+		tRows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT TABLE_SCHEMA, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_COLLATION, ''), COALESCE(TABLE_COMMENT, ''), TABLE_NAME
+			FROM information_schema.TABLES
+			WHERE BINARY TABLE_SCHEMA = %s AND LOWER(TABLE_NAME) = LOWER('%s')
+			LIMIT 1
+		`, dbExpr, escTable))
+		if err != nil {
+			return nil, err
+		}
+		if len(tRows) > 0 {
+			if realName := valStr(tRows[0], 5); realName != "" {
+				table = realName
+				escTable = escSQL(table)
+			}
+		}
 	}
 	if len(tRows) == 0 {
 		return nil, core.NewError(core.CodeNotFound, "表不存在: "+table, nil)
@@ -153,9 +170,9 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 		})
 	}
 
-	// 3. 索引与主键列序（按 SEQ_IN_INDEX 精确还原复合主键顺序）
+	// 3. 索引与主键列序（按 SEQ_IN_INDEX 精确还原复合主键顺序，含索引类型与索引注释）
 	idxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, COALESCE(INDEX_TYPE, '')
+		SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, COALESCE(INDEX_TYPE, ''), COALESCE(INDEX_COMMENT, '')
 		FROM information_schema.STATISTICS
 		WHERE BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = '%s'
 		ORDER BY INDEX_NAME, SEQ_IN_INDEX
@@ -181,6 +198,7 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 					Unique:    !valBool(r, 2),
 					Primary:   isPrimary,
 					IndexType: valStr(r, 3),
+					Comment:   strings.TrimSpace(valStr(r, 4)),
 				}
 				idxMap[idxName] = entry
 				idxOrder = append(idxOrder, idxName)

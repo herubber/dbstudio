@@ -177,7 +177,7 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 		if idx.Primary || len(idx.Columns) == 0 {
 			continue
 		}
-		plan.Statements = append(plan.Statements, formatCreateIndex(schema.Schema, schema.Name, idx, opts))
+		plan.Statements = append(plan.Statements, formatCreateIndexStmts(schema.Schema, schema.Name, idx, opts)...)
 	}
 
 	return plan
@@ -227,7 +227,7 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 		if idx.Primary {
 			continue
 		}
-		if nidx, ok := afterIdxs[k]; !ok || !idxEqual(idx, nidx) {
+		if nidx, ok := afterIdxs[k]; !ok || !idxEqual(idx, nidx, fam) {
 			plan.Statements = append(plan.Statements, emitDropIndex(after.Schema, curName, idx.Name, opts))
 		}
 	}
@@ -242,7 +242,7 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 		}
 	}
 
-	// 3. 列变更：删除旧列 / 修改已有列 / 新增列
+	// 3. 列变更：安全重命名识别 / 删除旧列 / 修改已有列 / 新增列
 	beforeCols := make(map[string]catalog.ColumnDef, len(before.Columns))
 	for _, c := range before.Columns {
 		beforeCols[strings.ToLower(c.Name)] = c
@@ -251,9 +251,14 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 	for _, c := range after.Columns {
 		afterCols[strings.ToLower(c.Name)] = c
 	}
+	renamedFrom, renamedOldSet := resolveColumnRenames(before, after)
 
 	for _, oldCol := range before.Columns {
-		if _, exists := afterCols[strings.ToLower(oldCol.Name)]; !exists {
+		oldKey := strings.ToLower(oldCol.Name)
+		if renamedOldSet[oldKey] {
+			continue
+		}
+		if _, exists := afterCols[oldKey]; !exists {
 			plan.Statements = append(plan.Statements, fmt.Sprintf(
 				"ALTER TABLE %s DROP COLUMN %s", curRef, qIdent(oldCol.Name, opts),
 			))
@@ -262,7 +267,49 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 	}
 
 	for _, newCol := range after.Columns {
-		oldCol, existed := beforeCols[strings.ToLower(newCol.Name)]
+		newKey := strings.ToLower(newCol.Name)
+		if origName, isRenamed := renamedFrom[newKey]; isRenamed {
+			oldCol := beforeCols[strings.ToLower(origName)]
+			switch fam {
+			case core.FamilyMySQLLike:
+				// MySQL 用 CHANGE COLUMN 一步安全完成重命名与列属性/注释更新
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"ALTER TABLE %s CHANGE COLUMN %s %s",
+					curRef, qIdent(oldCol.Name, opts), formatColumnDef(newCol, opts, false),
+				))
+			case core.FamilyTSQL:
+				sch := after.Schema
+				if strings.TrimSpace(sch) == "" {
+					sch = "dbo"
+				}
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"EXEC sp_rename N'%s.%s.%s', N'%s', N'COLUMN'",
+					escapeSQLText(sch), escapeSQLText(curName), escapeSQLText(oldCol.Name), escapeSQLText(newCol.Name),
+				))
+				if colStructChanged(oldCol, newCol) {
+					stmts, warns := emitAlterColumn(curRef, after.Schema, curName, oldCol, newCol, opts)
+					plan.Statements = append(plan.Statements, stmts...)
+					plan.Warnings = append(plan.Warnings, warns...)
+				}
+			default:
+				plan.Statements = append(plan.Statements, fmt.Sprintf(
+					"ALTER TABLE %s RENAME COLUMN %s TO %s",
+					curRef, qIdent(oldCol.Name, opts), qIdent(newCol.Name, opts),
+				))
+				if colStructChanged(oldCol, newCol) {
+					stmts, warns := emitAlterColumn(curRef, after.Schema, curName, oldCol, newCol, opts)
+					plan.Statements = append(plan.Statements, stmts...)
+					plan.Warnings = append(plan.Warnings, warns...)
+				} else if oldCol.Comment != newCol.Comment && (fam == core.FamilyPGLike || fam == core.FamilyOracleLike) {
+					plan.Statements = append(plan.Statements, fmt.Sprintf(
+						"COMMENT ON COLUMN %s.%s IS '%s'", curRef, qIdent(newCol.Name, opts), escapeSQLText(newCol.Comment),
+					))
+				}
+			}
+			continue
+		}
+
+		oldCol, existed := beforeCols[newKey]
 		if !existed {
 			colDef := formatColumnDef(newCol, opts, false)
 			if fam == core.FamilyTSQL {
@@ -348,8 +395,8 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 		if idx.Primary || len(idx.Columns) == 0 {
 			continue
 		}
-		if oidx, ok := beforeIdxs[k]; !ok || !idxEqual(oidx, idx) {
-			plan.Statements = append(plan.Statements, formatCreateIndex(after.Schema, curName, idx, opts))
+		if oidx, ok := beforeIdxs[k]; !ok || !idxEqual(oidx, idx, fam) {
+			plan.Statements = append(plan.Statements, formatCreateIndexStmts(after.Schema, curName, idx, opts)...)
 		}
 	}
 
@@ -621,14 +668,150 @@ func formatForeignKeyConstraint(fk catalog.ForeignKeyDef, opts EmitOptions) stri
 	return b.String()
 }
 
-func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOptions) string {
-	unique := ""
-	if idx.Unique {
-		unique = "UNIQUE "
+func formatIndexKey(raw string, opts EmitOptions) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
 	}
+	// 表达式索引（如 LOWER(email)、(a + b) DESC）直接保留原样，避免被错误包引号
+	if strings.ContainsAny(s, "()") {
+		return s
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 1 {
+		return qIdent(fields[0], opts)
+	}
+	// 支持 "col DESC" / "col ASC" / "col DESC NULLS LAST" 等排序修饰
+	second := strings.ToUpper(fields[1])
+	if second == "ASC" || second == "DESC" || second == "NULLS" {
+		rest := make([]string, len(fields)-1)
+		for i := 1; i < len(fields); i++ {
+			rest[i-1] = strings.ToUpper(fields[i])
+		}
+		return qIdent(fields[0], opts) + " " + strings.Join(rest, " ")
+	}
+	return qIdent(s, opts)
+}
+
+func formatIndexKeys(cols []string, opts EmitOptions) string {
+	out := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if formatted := formatIndexKey(c, opts); formatted != "" {
+			out = append(out, formatted)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOptions) string {
+	fam := opts.Dialect.Family()
 	idxName := qIdent(idx.Name, opts)
 	tblRef := qTable(schema, table, opts)
-	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", unique, idxName, tblRef, qCols(idx.Columns, opts))
+	colsExpr := formatIndexKeys(idx.Columns, opts)
+	idxType := strings.ToUpper(strings.TrimSpace(idx.IndexType))
+	whereClause := strings.TrimSpace(idx.Where)
+	comment := strings.TrimSpace(idx.Comment)
+
+	switch fam {
+	case core.FamilyPGLike:
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		if idx.Unique {
+			b.WriteString("UNIQUE ")
+		}
+		b.WriteString("INDEX ")
+		if idx.Concurrently {
+			b.WriteString("CONCURRENTLY ")
+		}
+		fmt.Fprintf(&b, "%s ON %s", idxName, tblRef)
+		if idxType != "" && idxType != "BTREE" {
+			fmt.Fprintf(&b, " USING %s", strings.ToLower(idxType))
+		}
+		fmt.Fprintf(&b, " (%s)", colsExpr)
+		if whereClause != "" {
+			fmt.Fprintf(&b, " WHERE %s", whereClause)
+		}
+		return b.String()
+
+	case core.FamilyMySQLLike:
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		if idxType == "FULLTEXT" || idxType == "SPATIAL" {
+			fmt.Fprintf(&b, "%s ", idxType)
+		} else if idx.Unique {
+			b.WriteString("UNIQUE ")
+		}
+		fmt.Fprintf(&b, "INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
+		if idxType == "HASH" || idxType == "RTREE" {
+			fmt.Fprintf(&b, " USING %s", idxType)
+		}
+		if comment != "" {
+			fmt.Fprintf(&b, " COMMENT '%s'", escapeSQLText(comment))
+		}
+		return b.String()
+
+	case core.FamilyTSQL:
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		if strings.Contains(idxType, "COLUMNSTORE") {
+			if strings.HasPrefix(idxType, "CLUSTERED") {
+				b.WriteString("CLUSTERED COLUMNSTORE ")
+			} else {
+				b.WriteString("NONCLUSTERED COLUMNSTORE ")
+			}
+		} else {
+			if idx.Unique {
+				b.WriteString("UNIQUE ")
+			}
+			if idxType == "CLUSTERED" {
+				b.WriteString("CLUSTERED ")
+			}
+		}
+		fmt.Fprintf(&b, "INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
+		if whereClause != "" {
+			fmt.Fprintf(&b, " WHERE %s", whereClause)
+		}
+		return b.String()
+
+	case core.FamilyOracleLike:
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		if idxType == "BITMAP" {
+			b.WriteString("BITMAP ")
+		} else if idx.Unique {
+			b.WriteString("UNIQUE ")
+		}
+		fmt.Fprintf(&b, "INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
+		if idxType == "REVERSE" || idxType == "NORMAL/REV" {
+			b.WriteString(" REVERSE")
+		}
+		return b.String()
+
+	default:
+		// SQLite 及其他 ANSI 方言
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		if idx.Unique {
+			b.WriteString("UNIQUE ")
+		}
+		fmt.Fprintf(&b, "INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
+		if whereClause != "" {
+			fmt.Fprintf(&b, " WHERE %s", whereClause)
+		}
+		return b.String()
+	}
+}
+
+func formatCreateIndexStmts(schema, table string, idx catalog.IndexDef, opts EmitOptions) []string {
+	stmts := []string{formatCreateIndex(schema, table, idx, opts)}
+	if opts.Dialect.Family() == core.FamilyPGLike && strings.TrimSpace(idx.Comment) != "" {
+		idxRef := qIdent(idx.Name, opts)
+		if strings.TrimSpace(schema) != "" {
+			idxRef = qTable(schema, idx.Name, opts)
+		}
+		stmts = append(stmts, fmt.Sprintf("COMMENT ON INDEX %s IS '%s'", idxRef, escapeSQLText(idx.Comment)))
+	}
+	return stmts
 }
 
 func emitDropIndex(schema, table, idxName string, opts EmitOptions) string {
@@ -713,6 +896,31 @@ func emitAlterColumn(tblRef, schema, table string, oldCol, newCol catalog.Column
 	return stmts, warns
 }
 
+func resolveColumnRenames(before, after catalog.TableSchema) (renamedFrom map[string]string, renamedOldSet map[string]bool) {
+	beforeCols := make(map[string]catalog.ColumnDef, len(before.Columns))
+	for _, c := range before.Columns {
+		beforeCols[strings.ToLower(c.Name)] = c
+	}
+	renamedFrom = make(map[string]string)
+	renamedOldSet = make(map[string]bool)
+	for _, nc := range after.Columns {
+		orig := strings.TrimSpace(nc.OriginalName)
+		if orig == "" || strings.EqualFold(orig, nc.Name) {
+			continue
+		}
+		origKey := strings.ToLower(orig)
+		newKey := strings.ToLower(nc.Name)
+		oldCol, ok := beforeCols[origKey]
+		if !ok || renamedOldSet[origKey] {
+			continue
+		}
+		// 若已有新列仍叫原名且未改名，则避免冲突
+		renamedFrom[newKey] = oldCol.Name
+		renamedOldSet[origKey] = true
+	}
+	return renamedFrom, renamedOldSet
+}
+
 func sqliteNeedsRebuild(before, after catalog.TableSchema) bool {
 	if !strSliceEqualFold(resolvePrimaryKey(before), resolvePrimaryKey(after)) {
 		return true
@@ -724,20 +932,32 @@ func sqliteNeedsRebuild(before, after catalog.TableSchema) bool {
 	for _, c := range before.Columns {
 		beforeCols[strings.ToLower(c.Name)] = c
 	}
+	renamedFrom, renamedOldSet := resolveColumnRenames(before, after)
 	for _, nc := range after.Columns {
-		if oc, ok := beforeCols[strings.ToLower(nc.Name)]; ok {
+		newKey := strings.ToLower(nc.Name)
+		if origName, ok := renamedFrom[newKey]; ok {
+			if oc, exists := beforeCols[strings.ToLower(origName)]; exists && colStructChanged(oc, nc) {
+				return true
+			}
+			continue
+		}
+		if oc, ok := beforeCols[newKey]; ok {
 			if colStructChanged(oc, nc) {
 				return true
 			}
 		}
 	}
-	// SQLite 删除列在旧版或涉及索引约束时也统一走安全整表重建
+	// SQLite 删除列在旧版或涉及索引约束时也统一走安全整表重建（重命名列不算删列）
 	afterCols := make(map[string]bool, len(after.Columns))
 	for _, c := range after.Columns {
 		afterCols[strings.ToLower(c.Name)] = true
 	}
 	for _, oc := range before.Columns {
-		if !afterCols[strings.ToLower(oc.Name)] {
+		oldKey := strings.ToLower(oc.Name)
+		if renamedOldSet[oldKey] {
+			continue
+		}
+		if !afterCols[oldKey] {
 			return true
 		}
 	}
@@ -752,25 +972,31 @@ func emitSQLiteRebuild(before, after catalog.TableSchema, opts EmitOptions) DDLP
 
 	tmpPlan := EmitCreateTable(tmpSchema, opts)
 
-	// 计算公共列列表，安全搬迁既有数据
-	beforeSet := make(map[string]bool, len(before.Columns))
+	// 计算公共列及重命名列映射，安全搬迁既有数据不丢列
+	beforeMap := make(map[string]string, len(before.Columns))
 	for _, c := range before.Columns {
-		beforeSet[strings.ToLower(c.Name)] = true
+		beforeMap[strings.ToLower(c.Name)] = c.Name
 	}
-	var commonCols []string
+	renamedFrom, _ := resolveColumnRenames(before, after)
+	var dstCols []string
+	var srcCols []string
 	for _, c := range after.Columns {
-		if beforeSet[strings.ToLower(c.Name)] {
-			commonCols = append(commonCols, c.Name)
+		key := strings.ToLower(c.Name)
+		if origName, isRenamed := renamedFrom[key]; isRenamed {
+			dstCols = append(dstCols, c.Name)
+			srcCols = append(srcCols, origName)
+		} else if origName, ok := beforeMap[key]; ok {
+			dstCols = append(dstCols, c.Name)
+			srcCols = append(srcCols, origName)
 		}
 	}
 
 	stmts := []string{"PRAGMA foreign_keys = OFF"}
 	stmts = append(stmts, tmpPlan.Statements...)
-	if len(commonCols) > 0 {
-		colList := qCols(commonCols, opts)
+	if len(dstCols) > 0 {
 		stmts = append(stmts, fmt.Sprintf(
 			"INSERT INTO %s (%s) SELECT %s FROM %s",
-			qIdent(tmpName, opts), colList, colList, qIdent(before.Name, opts),
+			qIdent(tmpName, opts), qCols(dstCols, opts), qCols(srcCols, opts), qIdent(before.Name, opts),
 		))
 	}
 	stmts = append(stmts, "DROP TABLE "+qIdent(before.Name, opts))
@@ -779,13 +1005,13 @@ func emitSQLiteRebuild(before, after catalog.TableSchema, opts EmitOptions) DDLP
 		if idx.Primary || len(idx.Columns) == 0 {
 			continue
 		}
-		stmts = append(stmts, formatCreateIndex("", after.Name, idx, opts))
+		stmts = append(stmts, formatCreateIndexStmts("", after.Name, idx, opts)...)
 	}
 	stmts = append(stmts, "PRAGMA foreign_keys = ON")
 
 	return DDLPlan{
 		Statements:      stmts,
-		Warnings:        []string{"SQLite 不支持原地修改列/主键/外键，已自动生成事务安全的整表重建迁移脚本（保留全部公共列数据）"},
+		Warnings:        []string{"SQLite 不支持原地修改列/主键/外键，已自动生成事务安全的整表重建迁移脚本（保留全部公共列及重命名列数据）"},
 		RequiresRebuild: true,
 	}
 }
@@ -872,8 +1098,73 @@ func indexIndexes(list []catalog.IndexDef) map[string]catalog.IndexDef {
 	return m
 }
 
-func idxEqual(a, b catalog.IndexDef) bool {
-	return a.Unique == b.Unique && strSliceEqualFold(a.Columns, b.Columns)
+func normalizeIndexType(raw string, fam core.DialectFamily) string {
+	t := strings.ToUpper(strings.TrimSpace(raw))
+	switch fam {
+	case core.FamilyPGLike, core.FamilyMySQLLike:
+		if t == "" {
+			return "BTREE"
+		}
+		return t
+	case core.FamilyTSQL:
+		if t == "" {
+			return "NONCLUSTERED"
+		}
+		return t
+	case core.FamilyOracleLike:
+		if t == "" {
+			return "NORMAL"
+		}
+		if t == "NORMAL/REV" {
+			return "REVERSE"
+		}
+		return t
+	case core.FamilySQLite:
+		return ""
+	default:
+		return t
+	}
+}
+
+func normalizeIndexWhere(raw string) string {
+	s := strings.TrimSpace(raw)
+	for len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		depth := 0
+		wrapped := true
+		inSingle := false
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if ch == '\'' {
+				inSingle = !inSingle
+				continue
+			}
+			if inSingle {
+				continue
+			}
+			if ch == '(' {
+				depth++
+			} else if ch == ')' {
+				depth--
+				if depth == 0 && i < len(s)-1 {
+					wrapped = false
+					break
+				}
+			}
+		}
+		if !wrapped {
+			break
+		}
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func idxEqual(a, b catalog.IndexDef, fam core.DialectFamily) bool {
+	return a.Unique == b.Unique &&
+		strSliceEqualFold(a.Columns, b.Columns) &&
+		normalizeIndexType(a.IndexType, fam) == normalizeIndexType(b.IndexType, fam) &&
+		normalizeIndexWhere(a.Where) == normalizeIndexWhere(b.Where) &&
+		strings.TrimSpace(a.Comment) == strings.TrimSpace(b.Comment)
 }
 
 func indexChecks(list []catalog.CheckDef) map[string]catalog.CheckDef {

@@ -7,6 +7,7 @@ import {
   FilePlus2,
   GitCompareArrows,
   Moon,
+  Network,
   PanelLeft,
   Plus,
   Search,
@@ -20,7 +21,14 @@ import { apiClient } from '@/shared/api/client';
 import { extractApiError } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { closeWorkbenchTab, openCompareTab, openDBAMonitorTab, openNewQueryTab } from '@/features/connections/sessionActions';
+import {
+  closeWorkbenchTab,
+  openCompareTab,
+  openDBAMonitorTab,
+  openNewQueryTab,
+  openQuickNewQuery,
+  openSavedERDiagramTab,
+} from '@/features/connections/sessionActions';
 
 interface PaletteAction {
   id: string;
@@ -28,7 +36,7 @@ interface PaletteAction {
   label: string;
   subtitle?: string;
   driver?: string;
-  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare' | 'dba' | 'ai';
+  icon?: 'plus' | 'query' | 'theme' | 'sidebar' | 'tab' | 'close' | 'transfer' | 'jobs' | 'compare' | 'dba' | 'ai' | 'er';
   run: () => void;
 }
 
@@ -48,6 +56,7 @@ export function CommandPalette() {
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const tabs = useWorkbenchStore((s) => s.tabs);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const erRefreshNonce = useWorkbenchStore((s) => s.erRefreshNonce);
 
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -62,6 +71,16 @@ export function CommandPalette() {
     enabled: open,
   });
 
+  const savedERsQuery = useQuery({
+    queryKey: ['saved-er-diagrams', erRefreshNonce],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/schema/er/saved');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.items;
+    },
+    enabled: open,
+  });
+
   useEffect(() => {
     if (open) {
       setQuery('');
@@ -71,6 +90,14 @@ export function CommandPalette() {
 
   const actions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
+      {
+        id: 'quick-new-query',
+        group: '工作台',
+        label: '新建 SQL 查询（沿用对象树当前选中上下文）',
+        subtitle: '自动绑定左侧树最后选中的连接 / 数据库 / 模式',
+        icon: 'query',
+        run: () => openQuickNewQuery(connsQuery.data ?? []),
+      },
       {
         id: 'new-conn',
         group: '工作台',
@@ -207,6 +234,19 @@ export function CommandPalette() {
       });
     }
 
+    for (const er of savedERsQuery.data ?? []) {
+      const scope = [er.conn_name, er.database, er.schema].filter(Boolean).join(' / ');
+      list.push({
+        id: `saved-er-${er.id}`,
+        group: '已保存 ER 图',
+        label: `打开 ER 图：${er.name}`,
+        subtitle: `${scope ? `${scope} · ` : ''}${er.node_count} 张表 · ${er.edge_count} 条连线`,
+        driver: er.driver || undefined,
+        icon: 'er',
+        run: () => openSavedERDiagramTab(er),
+      });
+    }
+
     for (const c of connsQuery.data ?? []) {
       list.push({
         id: `query-conn-${c.conn_id}`,
@@ -251,6 +291,7 @@ export function CommandPalette() {
     toggleSidebar,
     tabs,
     connsQuery.data,
+    savedERsQuery.data,
     setActiveTab,
     query,
   ]);
@@ -345,6 +386,8 @@ export function CommandPalette() {
                     <ArrowLeftRight className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
                   ) : item.icon === 'jobs' ? (
                     <Activity className="w-4 h-4 text-[var(--accent-success)] shrink-0" />
+                  ) : item.icon === 'er' ? (
+                    <Network className="w-4 h-4 text-emerald-400 shrink-0" />
                   ) : item.icon === 'query' ? (
                     <FilePlus2 className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
                   ) : (

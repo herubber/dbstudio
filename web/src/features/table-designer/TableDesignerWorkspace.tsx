@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
   Code2,
+  Filter,
   KeyRound,
   Link2,
   Loader2,
@@ -13,6 +14,7 @@ import {
   ShieldCheck,
   TableProperties,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
@@ -26,7 +28,7 @@ import {
   type TableSchema,
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
-import { toast } from '@/shared/ui/Toast';
+import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { ensureTabSession } from '@/features/connections/sessionActions';
 
@@ -35,6 +37,16 @@ interface TableDesignerWorkspaceProps {
 }
 
 type DesignerSubTab = 'columns' | 'indexes' | 'fks' | 'checks' | 'ddl';
+type DesignerDialectFamily = 'pg' | 'mysql' | 'mssql' | 'oracle' | 'sqlite';
+
+interface IndexDialectCaps {
+  family: DesignerDialectFamily;
+  types: Array<{ value: string; label: string }>;
+  defaultType: string;
+  supportsWhere: boolean;
+  supportsConcurrently: boolean;
+  supportsComment: boolean;
+}
 
 const COMMON_TYPES_BY_FAMILY: Record<string, string[]> = {
   mysql: ['BIGINT', 'INT', 'TINYINT', 'VARCHAR(64)', 'VARCHAR(255)', 'TEXT', 'DECIMAL(12,2)', 'DOUBLE', 'DATETIME', 'TIMESTAMP', 'DATE', 'BOOLEAN', 'JSON', 'BLOB'],
@@ -42,6 +54,115 @@ const COMMON_TYPES_BY_FAMILY: Record<string, string[]> = {
   mssql: ['BIGINT', 'INT', 'NVARCHAR(64)', 'NVARCHAR(255)', 'NVARCHAR(MAX)', 'DECIMAL(12,2)', 'FLOAT', 'DATETIME2', 'DATE', 'BIT', 'UNIQUEIDENTIFIER', 'VARBINARY(MAX)'],
   sqlite: ['INTEGER', 'TEXT', 'REAL', 'BLOB', 'NUMERIC', 'VARCHAR(255)'],
 };
+
+function resolveDialectFamily(driver: string): DesignerDialectFamily {
+  const d = driver.toLowerCase();
+  if (
+    d.includes('mysql') ||
+    d === 'mariadb' ||
+    d === 'tidb' ||
+    d === 'doris' ||
+    d === 'starrocks' ||
+    d === 'oceanbase-mysql' ||
+    d === 'polardb-x'
+  ) {
+    return 'mysql';
+  }
+  if (d === 'sqlserver' || d === 'mssql' || d === 'sybase') return 'mssql';
+  if (d === 'sqlite' || d === 'duckdb') return 'sqlite';
+  if (d === 'oracle' || d === 'dm' || d === 'oceanbase-oracle') return 'oracle';
+  return 'pg';
+}
+
+function resolveIndexCaps(driver: string): IndexDialectCaps {
+  const family = resolveDialectFamily(driver);
+  switch (family) {
+    case 'mysql':
+      return {
+        family,
+        defaultType: 'BTREE',
+        types: [
+          { value: 'BTREE', label: 'BTREE（默认）' },
+          { value: 'HASH', label: 'HASH' },
+          { value: 'FULLTEXT', label: 'FULLTEXT 全文' },
+          { value: 'SPATIAL', label: 'SPATIAL 空间' },
+        ],
+        supportsWhere: false,
+        supportsConcurrently: false,
+        supportsComment: true,
+      };
+    case 'mssql':
+      return {
+        family,
+        defaultType: 'NONCLUSTERED',
+        types: [
+          { value: 'NONCLUSTERED', label: 'NONCLUSTERED（默认）' },
+          { value: 'CLUSTERED', label: 'CLUSTERED 聚集' },
+          { value: 'NONCLUSTERED COLUMNSTORE', label: 'NONCLUSTERED COLUMNSTORE' },
+          { value: 'CLUSTERED COLUMNSTORE', label: 'CLUSTERED COLUMNSTORE' },
+        ],
+        supportsWhere: true,
+        supportsConcurrently: false,
+        supportsComment: false,
+      };
+    case 'oracle':
+      return {
+        family,
+        defaultType: 'NORMAL',
+        types: [
+          { value: 'NORMAL', label: 'NORMAL（B-Tree 默认）' },
+          { value: 'BITMAP', label: 'BITMAP 位图' },
+          { value: 'REVERSE', label: 'REVERSE 反向键' },
+        ],
+        supportsWhere: false,
+        supportsConcurrently: false,
+        supportsComment: false,
+      };
+    case 'sqlite':
+      return {
+        family,
+        defaultType: '',
+        types: [],
+        supportsWhere: true,
+        supportsConcurrently: false,
+        supportsComment: false,
+      };
+    default:
+      return {
+        family: 'pg',
+        defaultType: 'BTREE',
+        types: [
+          { value: 'BTREE', label: 'BTREE（默认）' },
+          { value: 'HASH', label: 'HASH 等值' },
+          { value: 'GIN', label: 'GIN（JSONB/数组/全文）' },
+          { value: 'GIST', label: 'GiST（范围/空间）' },
+          { value: 'BRIN', label: 'BRIN（时序大表）' },
+          { value: 'SPGIST', label: 'SP-GiST' },
+        ],
+        supportsWhere: true,
+        supportsConcurrently: true,
+        supportsComment: true,
+      };
+  }
+}
+
+/** 判断指定索引类型是否与 UNIQUE 互斥 */
+function isUniqueDisabledForType(indexType?: string): boolean {
+  const t = (indexType || '').toUpperCase().trim();
+  return t === 'FULLTEXT' || t === 'SPATIAL' || t === 'BITMAP' || t.includes('COLUMNSTORE');
+}
+
+/** 切换单个索引列条目的排序方向（表达式列保持原样不切换） */
+function toggleIndexColDirection(entry: string): string {
+  const trimmed = entry.trim();
+  if (!trimmed || trimmed.includes('(')) return trimmed;
+  const parts = trimmed.split(/\s+/);
+  if (parts.length === 1) return `${parts[0]} DESC`;
+  const dir = parts[1]?.toUpperCase();
+  if (dir === 'DESC') return parts[0]!;
+  if (dir === 'ASC') return `${parts[0]} DESC`;
+  return trimmed;
+}
 
 function resolveTypeSuggestions(driver: string): string[] {
   const d = driver.toLowerCase();
@@ -107,11 +228,43 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
   const [draft, setDraft] = useState<TableSchema>(() => createInitialNewTable(tab.schema, tab.driver));
   const [plan, setPlan] = useState<DDLPlan | null>(null);
   const [availableTables, setAvailableTables] = useState<string[]>([]);
+  const [indexExprInputs, setIndexExprInputs] = useState<Record<number, string>>({});
+  const [refColsCache, setRefColsCache] = useState<Record<string, string[]>>({});
+  const loadingRefTablesRef = useRef<Set<string>>(new Set());
 
   const typeList = useMemo(() => resolveTypeSuggestions(tab.driver), [tab.driver]);
-  const isMySQLLike = useMemo(
-    () => ['mysql', 'mariadb', 'tidb', 'oceanbase-mysql', 'doris', 'starrocks'].includes(tab.driver),
-    [tab.driver],
+  const indexCaps = useMemo(() => resolveIndexCaps(tab.driver), [tab.driver]);
+  const isMySQLLike = indexCaps.family === 'mysql';
+  const currentColNames = useMemo(
+    () => draft.columns.map((c) => c.name.trim()).filter(Boolean),
+    [draft.columns],
+  );
+
+  // 按需拉取外键引用表的字段清单，供可视化下拉选择
+  const ensureRefTableColumns = useCallback(
+    async (refTable: string, refSchema?: string) => {
+      const tbl = refTable.trim();
+      if (!tbl) return;
+      const cacheKey = `${refSchema || tab.schema || ''}::${tbl}`.toLowerCase();
+      if (refColsCache[cacheKey] || loadingRefTablesRef.current.has(cacheKey)) return;
+      loadingRefTablesRef.current.add(cacheKey);
+      try {
+        const sid = await ensureTabSession(tab.id);
+        if (!sid) return;
+        const { data } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+          params: {
+            path: { session_id: sid, table: tbl },
+            query: { schema: refSchema || tab.schema || undefined },
+          },
+        });
+        if (data?.columns) {
+          setRefColsCache((prev) => ({ ...prev, [cacheKey]: data.columns.map((c) => c.name) }));
+        }
+      } finally {
+        loadingRefTablesRef.current.delete(cacheKey);
+      }
+    },
+    [refColsCache, tab.id, tab.schema],
   );
 
   // 加载既有表权威结构 + 同模式表清单（供外键引用下拉）
@@ -137,8 +290,16 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
           toast.error(`加载表「${targetTable}」结构失败`, extractApiError(error));
           return;
         }
-        setDraft(data);
+        // 记录加载时的原始列名，改名时自动发射 RENAME / CHANGE COLUMN 避免删列丢数据
+        setDraft({
+          ...data,
+          columns: data.columns.map((c) => ({ ...c, original_name: c.name })),
+        });
         setOriginalTable(data.name);
+        // 预加载已有外键引用表的列列表
+        for (const fk of data.foreign_keys ?? []) {
+          if (fk.ref_table) void ensureRefTableColumns(fk.ref_table, fk.ref_schema);
+        }
       }
     } finally {
       setLoading(false);
@@ -204,6 +365,15 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
     if (currentPlan.statements.length === 0) {
       toast.info('表结构未检测到任何实质变更');
       return;
+    }
+    if (currentPlan.requires_rebuild || currentPlan.warnings.length > 0) {
+      const ok = await confirmAction({
+        title: currentPlan.requires_rebuild ? '确认执行整表重建迁移？' : '确认应用包含风险提示的表结构变更？',
+        message: currentPlan.warnings.map((w) => `• ${w}`).join('\n'),
+        confirmText: '确认应用',
+        danger: true,
+      });
+      if (!ok) return;
     }
     setSaving(true);
     try {
@@ -285,23 +455,36 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       columns: firstCol ? [firstCol] : [],
       unique: false,
       primary: false,
+      index_type: indexCaps.defaultType || undefined,
+      where: '',
+      concurrently: false,
+      comment: '',
     };
     setDraft((prev) => ({ ...prev, indexes: [...prev.indexes, nextIdx] }));
+  };
+
+  const updateIndexAt = (origPos: number, updater: (it: IndexDef) => IndexDef) => {
+    setDraft((prev) => ({
+      ...prev,
+      indexes: prev.indexes.map((it, i) => (i === origPos ? updater(it) : it)),
+    }));
   };
 
   // ---- 外键操作 ----
   const addFK = () => {
     const firstCol = draft.columns[0]?.name ?? '';
+    const defaultRef = availableTables[0] ?? '';
     const nextFK: ForeignKeyDef = {
       name: `fk_${draft.name || 'tbl'}_${draft.foreign_keys.length + 1}`,
       columns: firstCol ? [firstCol] : [],
       ref_schema: tab.schema || undefined,
-      ref_table: availableTables[0] ?? '',
+      ref_table: defaultRef,
       ref_columns: ['id'],
       on_delete: 'NO ACTION',
       on_update: 'NO ACTION',
     };
     setDraft((prev) => ({ ...prev, foreign_keys: [...prev.foreign_keys, nextFK] }));
+    if (defaultRef) void ensureRefTableColumns(defaultRef, tab.schema || undefined);
   };
 
   // ---- 检查约束操作 ----
@@ -470,6 +653,13 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                           onChange={(e) => updateCol(idx, { name: e.target.value })}
                           className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
                         />
+                        {col.original_name &&
+                          col.name.trim() !== '' &&
+                          col.original_name.toLowerCase() !== col.name.trim().toLowerCase() && (
+                            <div className="mt-0.5 text-[10px] text-[var(--accent-primary)] font-mono-code">
+                              重命名自 {col.original_name}（保留数据）
+                            </div>
+                          )}
                       </td>
                       <td className="py-1 px-2">
                         <input
@@ -584,69 +774,229 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
             {draft.indexes
               .map((idxObj, origPos) => ({ idxObj, origPos }))
               .filter(({ idxObj }) => !idxObj.primary)
-              .map(({ idxObj, origPos }) => (
-                <div
-                  key={origPos}
-                  className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
-                >
-                  <input
-                    type="text"
-                    value={idxObj.name}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        indexes: prev.indexes.map((it, i) => (i === origPos ? { ...it, name: e.target.value } : it)),
-                      }))
-                    }
-                    placeholder="索引名"
-                    className="w-44 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                  />
-                  <input
-                    type="text"
-                    value={idxObj.columns.join(', ')}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        indexes: prev.indexes.map((it, i) =>
-                          i === origPos
-                            ? {
-                                ...it,
-                                columns: e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
-                              }
-                            : it,
-                        ),
-                      }))
-                    }
-                    placeholder="索引列（逗号分隔，如 col1, col2）"
-                    className="flex-1 min-w-[200px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                  />
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={idxObj.unique}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          indexes: prev.indexes.map((it, i) => (i === origPos ? { ...it, unique: e.target.checked } : it)),
-                        }))
-                      }
-                    />
-                    唯一索引
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft((prev) => ({ ...prev, indexes: prev.indexes.filter((_, i) => i !== origPos) }))
-                    }
-                    className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--accent-danger)] cursor-pointer"
+              .map(({ idxObj, origPos }) => {
+                const curType = (idxObj.index_type || indexCaps.defaultType || '').toUpperCase();
+                const uniqueDisabled = isUniqueDisabledForType(curType);
+                const typeOptions = [...indexCaps.types];
+                if (curType && !typeOptions.some((o) => o.value.toUpperCase() === curType)) {
+                  typeOptions.push({ value: curType, label: curType });
+                }
+                const exprDraft = indexExprInputs[origPos] ?? '';
+                const addExprKey = () => {
+                  const v = exprDraft.trim();
+                  if (!v) return;
+                  updateIndexAt(origPos, (it) => ({ ...it, columns: [...it.columns, v] }));
+                  setIndexExprInputs((prev) => ({ ...prev, [origPos]: '' }));
+                };
+
+                return (
+                  <div
+                    key={origPos}
+                    className="space-y-2 p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    {/* 第一行：索引名、索引类型、唯一/并发选项、删除 */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={idxObj.name}
+                        onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, name: e.target.value }))}
+                        placeholder="索引名"
+                        className="w-48 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code focus:outline-none focus:border-[var(--accent-primary)]"
+                      />
+
+                      {indexCaps.types.length > 0 && (
+                        <select
+                          value={curType || indexCaps.defaultType}
+                          onChange={(e) => {
+                            const nextType = e.target.value;
+                            updateIndexAt(origPos, (it) => ({
+                              ...it,
+                              index_type: nextType,
+                              unique: isUniqueDisabledForType(nextType) ? false : it.unique,
+                            }));
+                          }}
+                          className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                          title="索引算法 / 类型"
+                        >
+                          {typeOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <label
+                        className={`inline-flex items-center gap-1.5 ${
+                          uniqueDisabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                        title={uniqueDisabled ? '当前索引类型不支持 UNIQUE 约束' : '唯一索引'}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!uniqueDisabled && idxObj.unique}
+                          disabled={uniqueDisabled}
+                          onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, unique: e.target.checked }))}
+                        />
+                        唯一
+                      </label>
+
+                      {indexCaps.supportsConcurrently && (
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-secondary)]"
+                          title="CONCURRENTLY：在线并发建索引不阻塞表读写（不能在显式事务块内执行）"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(idxObj.concurrently)}
+                            onChange={(e) =>
+                              updateIndexAt(origPos, (it) => ({ ...it, concurrently: e.target.checked }))
+                            }
+                          />
+                          CONCURRENTLY（不锁表）
+                        </label>
+                      )}
+
+                      <div className="flex-1" />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({ ...prev, indexes: prev.indexes.filter((_, i) => i !== origPos) }))
+                        }
+                        className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--accent-danger)] cursor-pointer"
+                        title="删除索引"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* 第二行：索引列可视化选择器（支持 ASC/DESC 切换与表达式键） */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-[var(--text-muted)] shrink-0">索引列：</span>
+                      {idxObj.columns.map((colKey, colIdx) => {
+                        const isExpr = colKey.includes('(');
+                        return (
+                          <span
+                            key={`${colKey}-${colIdx}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono-code text-[11px]"
+                          >
+                            <span>{colKey}</span>
+                            {!isExpr && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateIndexAt(origPos, (it) => ({
+                                    ...it,
+                                    columns: it.columns.map((c, ci) =>
+                                      ci === colIdx ? toggleIndexColDirection(c) : c,
+                                    ),
+                                  }))
+                                }
+                                className="px-1 rounded text-[10px] text-[var(--accent-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                title="点击切换 ASC / DESC 排序方向"
+                              >
+                                {colKey.toUpperCase().endsWith(' DESC') ? '↓' : '↑'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateIndexAt(origPos, (it) => ({
+                                  ...it,
+                                  columns: it.columns.filter((_, ci) => ci !== colIdx),
+                                }))
+                              }
+                              className="text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                              title="移除该列"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const picked = e.target.value;
+                          if (!picked) return;
+                          updateIndexAt(origPos, (it) => ({
+                            ...it,
+                            columns: it.columns.includes(picked) ? it.columns : [...it.columns, picked],
+                          }));
+                        }}
+                        className="px-1.5 py-0.5 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] text-[11px] text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        <option value="">+ 选择表列</option>
+                        {currentColNames.map((cn) => (
+                          <option key={cn} value={cn}>
+                            {cn}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="inline-flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={exprDraft}
+                          onChange={(e) => setIndexExprInputs((prev) => ({ ...prev, [origPos]: e.target.value }))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addExprKey();
+                            }
+                          }}
+                          placeholder="或输入表达式如 LOWER(email) 回车"
+                          className="w-52 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                        />
+                        {exprDraft.trim() && (
+                          <button
+                            type="button"
+                            onClick={addExprKey}
+                            className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-white text-[10px] cursor-pointer"
+                          >
+                            添加
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 第三行：条件索引 WHERE 谓词 + 可选索引注释 */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {indexCaps.supportsWhere ? (
+                        <div className="flex-1 min-w-[240px] flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-400 font-mono-code text-[10px] shrink-0">
+                            <Filter className="w-3 h-3" />
+                            WHERE
+                          </span>
+                          <input
+                            type="text"
+                            value={idxObj.where ?? ''}
+                            onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, where: e.target.value }))}
+                            placeholder="条件索引谓词（可选），如 deleted_at IS NULL"
+                            className="flex-1 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[10.5px] text-[var(--text-muted)]">
+                          当前方言不支持条件索引（Partial Index WHERE）
+                        </span>
+                      )}
+
+                      {indexCaps.supportsComment && (
+                        <input
+                          type="text"
+                          value={idxObj.comment ?? ''}
+                          onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, comment: e.target.value }))}
+                          placeholder="索引注释（可选）"
+                          className="w-52 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             <button
               type="button"
               onClick={addIndex}
@@ -658,113 +1008,182 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
           </div>
         ) : subTab === 'fks' ? (
           <div className="space-y-2.5">
-            {draft.foreign_keys.map((fk, idx) => (
-              <div
-                key={idx}
-                className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
-              >
-                <input
-                  type="text"
-                  value={fk.name}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) => (i === idx ? { ...it, name: e.target.value } : it)),
-                    }))
-                  }
-                  placeholder="外键名"
-                  className="col-span-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-                <input
-                  type="text"
-                  value={fk.columns.join(', ')}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) =>
-                        i === idx
-                          ? { ...it, columns: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) }
-                          : it,
-                      ),
-                    }))
-                  }
-                  placeholder="本表列"
-                  className="col-span-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-                <input
-                  type="text"
-                  list={`ref-tables-${tab.id}`}
-                  value={fk.ref_table}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) => (i === idx ? { ...it, ref_table: e.target.value } : it)),
-                    }))
-                  }
-                  placeholder="引用表名"
-                  className="col-span-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-                <input
-                  type="text"
-                  value={fk.ref_columns.join(', ')}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) =>
-                        i === idx
-                          ? { ...it, ref_columns: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) }
-                          : it,
-                      ),
-                    }))
-                  }
-                  placeholder="引用列"
-                  className="col-span-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
-                />
-                <select
-                  value={fk.on_delete || 'NO ACTION'}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) => (i === idx ? { ...it, on_delete: e.target.value } : it)),
-                    }))
-                  }
-                  className="col-span-2 px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
-                  title="ON DELETE 规则"
+            {draft.foreign_keys.map((fk, idx) => {
+              const refKey = `${fk.ref_schema || tab.schema || ''}::${fk.ref_table}`.toLowerCase();
+              const refColOptions = refColsCache[refKey] ?? [];
+              const updateFK = (patch: Partial<ForeignKeyDef>) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  foreign_keys: prev.foreign_keys.map((it, i) => (i === idx ? { ...it, ...patch } : it)),
+                }));
+
+              return (
+                <div
+                  key={idx}
+                  className="space-y-2 p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
                 >
-                  {['NO ACTION', 'CASCADE', 'SET NULL', 'RESTRICT'].map((r) => (
-                    <option key={r} value={r}>
-                      DEL: {r}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={fk.on_update || 'NO ACTION'}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      foreign_keys: prev.foreign_keys.map((it, i) => (i === idx ? { ...it, on_update: e.target.value } : it)),
-                    }))
-                  }
-                  className="col-span-1 px-1 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
-                  title="ON UPDATE 规则"
-                >
-                  {['NO ACTION', 'CASCADE', 'SET NULL', 'RESTRICT'].map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDraft((prev) => ({ ...prev, foreign_keys: prev.foreign_keys.filter((_, i) => i !== idx) }))
-                  }
-                  className="col-span-1 justify-self-center p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--accent-danger)] cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={fk.name}
+                      onChange={(e) => updateFK({ name: e.target.value })}
+                      placeholder="外键名"
+                      className="w-44 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                    />
+                    <input
+                      type="text"
+                      list={`ref-tables-${tab.id}`}
+                      value={fk.ref_table}
+                      onChange={(e) => {
+                        const nextRef = e.target.value;
+                        updateFK({ ref_table: nextRef });
+                        if (availableTables.includes(nextRef.trim())) {
+                          void ensureRefTableColumns(nextRef.trim(), fk.ref_schema);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (fk.ref_table.trim()) void ensureRefTableColumns(fk.ref_table, fk.ref_schema);
+                      }}
+                      placeholder="引用表名"
+                      className="w-44 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                    />
+                    <select
+                      value={fk.on_delete || 'NO ACTION'}
+                      onChange={(e) => updateFK({ on_delete: e.target.value })}
+                      className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                      title="ON DELETE 规则"
+                    >
+                      {['NO ACTION', 'CASCADE', 'SET NULL', 'RESTRICT'].map((r) => (
+                        <option key={r} value={r}>
+                          ON DELETE: {r}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={fk.on_update || 'NO ACTION'}
+                      onChange={(e) => updateFK({ on_update: e.target.value })}
+                      className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                      title="ON UPDATE 规则"
+                    >
+                      {['NO ACTION', 'CASCADE', 'SET NULL', 'RESTRICT'].map((r) => (
+                        <option key={r} value={r}>
+                          ON UPDATE: {r}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => ({ ...prev, foreign_keys: prev.foreign_keys.filter((_, i) => i !== idx) }))
+                      }
+                      className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--accent-danger)] cursor-pointer"
+                      title="删除外键"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* 本表列 ↔ 引用列可视化映射 */}
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1 flex-1 min-w-[200px]">
+                      <span className="text-[var(--text-muted)] shrink-0">本表列：</span>
+                      {fk.columns.map((c, ci) => (
+                        <span
+                          key={`${c}-${ci}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono-code"
+                        >
+                          {c}
+                          <button
+                            type="button"
+                            onClick={() => updateFK({ columns: fk.columns.filter((_, i) => i !== ci) })}
+                            className="text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (!e.target.value) return;
+                          updateFK({
+                            columns: fk.columns.includes(e.target.value)
+                              ? fk.columns
+                              : [...fk.columns, e.target.value],
+                          });
+                        }}
+                        className="px-1.5 py-0.5 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] text-[11px] cursor-pointer"
+                      >
+                        <option value="">+ 本表列</option>
+                        {currentColNames.map((cn) => (
+                          <option key={cn} value={cn}>
+                            {cn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <span className="text-[var(--text-muted)]">→</span>
+
+                    <div className="flex flex-wrap items-center gap-1 flex-1 min-w-[200px]">
+                      <span className="text-[var(--text-muted)] shrink-0">引用列：</span>
+                      {fk.ref_columns.map((c, ci) => (
+                        <span
+                          key={`${c}-${ci}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono-code"
+                        >
+                          {c}
+                          <button
+                            type="button"
+                            onClick={() => updateFK({ ref_columns: fk.ref_columns.filter((_, i) => i !== ci) })}
+                            className="text-[var(--text-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                      {refColOptions.length > 0 ? (
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            updateFK({
+                              ref_columns: fk.ref_columns.includes(e.target.value)
+                                ? fk.ref_columns
+                                : [...fk.ref_columns, e.target.value],
+                            });
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] text-[11px] cursor-pointer"
+                        >
+                          <option value="">+ 引用列</option>
+                          {refColOptions.map((cn) => (
+                            <option key={cn} value={cn}>
+                              {cn}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={fk.ref_columns.join(', ')}
+                          onChange={(e) =>
+                            updateFK({
+                              ref_columns: e.target.value
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          placeholder="引用列（逗号分隔）"
+                          className="w-36 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
             <datalist id={`ref-tables-${tab.id}`}>
               {availableTables.map((t) => (
                 <option key={t} value={t} />

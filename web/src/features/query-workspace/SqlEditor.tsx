@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import {
   EditorView,
@@ -36,6 +36,7 @@ import {
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { apiClient } from '@/shared/api/client';
+import type { DialectSpec } from '@/shared/api/types';
 import { toast } from '@/shared/ui/Toast';
 import type { ThemeMode } from '@/entities/workbench/store';
 import {
@@ -47,6 +48,12 @@ import {
   type EditorContextSnapshot,
   type EvaluatedDialectPack,
 } from './dialectKnowledge';
+import {
+  DBSTUDIO_DRAG_MIME,
+  formatDraggedObjectForEditor,
+  parseTreeObjectDragData,
+  resolveQuoteDialectInfo,
+} from './sqlQuote';
 import { buildEditorTheme, buildSqlLanguageExtension } from './sqlDialectExt';
 import { buildSqlSignatureTooltip } from './sqlSignatureTooltip';
 import { buildSqlHoverTooltip } from './sqlHoverTooltip';
@@ -78,7 +85,9 @@ interface SqlEditorProps {
   theme: ThemeMode;
   sessionId: string;
   sessionOpen: boolean;
+  database?: string;
   schema: string;
+  dialectSpec?: DialectSpec | null;
   knowledgePack?: EvaluatedDialectPack | null;
   editorContext?: EditorContextSnapshot | null;
   lintEnabled?: boolean;
@@ -91,7 +100,20 @@ interface SqlEditorProps {
   onToggleReference?: () => void;
 }
 
-const CLAUSE_SPACE_RE = /\b(FROM|JOIN|UPDATE|INTO|TABLE|SELECT|WHERE|ON|SET|BY|AND|OR|CALL|EXEC|EXECUTE)\s+$/i;
+/** 空格后应主动触发智能提示的高频上下文：子句词、SELECT *、表名延续、强配对关键字 */
+const CLAUSE_SPACE_RE =
+  /\b(FROM|JOIN|UPDATE|INTO|TABLE|SELECT|WHERE|ON|SET|BY|AND|OR|CALL|EXEC|EXECUTE|ORDER|GROUP|PARTITION|LEFT|RIGHT|INNER|FULL|CROSS|OUTER|NATURAL|DELETE|INSERT|IS)\s+$/i;
+const SELECT_STAR_SPACE_RE = /(?:^|[\s,(])(?:\*|[A-Za-z0-9_$\u4e00-\u9fa5"`[\]]+\.\*)\s+$/;
+const AFTER_TABLE_SPACE_RE =
+  /\b(?:FROM|JOIN|UPDATE)\s+(?:["`\[]?[A-Za-z0-9_$\u4e00-\u9fa5]+["`\]]?\.)?["`\[]?[A-Za-z0-9_$\u4e00-\u9fa5]+["`\]]?(?:\s+(?:AS\s+)?["`\[]?[A-Za-z0-9_$\u4e00-\u9fa5]+["`\]]?)?\s+$/i;
+
+function shouldTriggerCompletionAfterSpace(linePrefix: string): boolean {
+  return (
+    CLAUSE_SPACE_RE.test(linePrefix) ||
+    SELECT_STAR_SPACE_RE.test(linePrefix) ||
+    AFTER_TABLE_SPACE_RE.test(linePrefix)
+  );
+}
 
 function mapCompletionType(kind: string): string {
   switch (kind) {
@@ -253,7 +275,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     theme,
     sessionId,
     sessionOpen,
+    database = '',
     schema,
+    dialectSpec,
     knowledgePack,
     editorContext,
     lintEnabled = true,
@@ -269,14 +293,23 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // 记录编辑器自身最近一次发出的文本与在途补全请求，避免自身输入回流触发全量 doc.toString() 对比及旧请求竞态
+  const lastEmittedValueRef = useRef<string>(value);
+  const lastSelKeyRef = useRef<string>('');
+  const completeAbortRef = useRef<AbortController | null>(null);
 
   const langCompartment = useRef(new Compartment());
   const themeCompartment = useRef(new Compartment());
 
   const propsRef = useRef({
+    driver,
     sessionId,
     sessionOpen,
+    database,
     schema,
+    dialectSpec: dialectSpec ?? null,
     knowledgePack: knowledgePack ?? null,
     editorContext: editorContext ?? null,
     lintEnabled,
@@ -289,9 +322,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     onToggleReference,
   });
   propsRef.current = {
+    driver,
     sessionId,
     sessionOpen,
+    database,
     schema,
+    dialectSpec: dialectSpec ?? null,
     knowledgePack: knowledgePack ?? null,
     editorContext: editorContext ?? null,
     lintEnabled,
@@ -372,8 +408,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
       const { sessionId: sid, sessionOpen: isOpen, schema: curSchema, knowledgePack: pack } = propsRef.current;
 
       const beforeToken = ctx.matchBefore(/[A-Za-z0-9_$\u4e00-\u9fa5."`[\]]+$/);
-      const linePrefix = ctx.state.doc.sliceString(Math.max(0, ctx.pos - 80), ctx.pos);
-      const afterClauseSpace = CLAUSE_SPACE_RE.test(linePrefix);
+      const linePrefix = ctx.state.doc.sliceString(Math.max(0, ctx.pos - 120), ctx.pos);
+      const afterClauseSpace = shouldTriggerCompletionAfterSpace(linePrefix);
 
       if (!ctx.explicit && (!beforeToken || beforeToken.from === beforeToken.to) && !afterClauseSpace) {
         return null;
@@ -387,18 +423,40 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         return opts.length > 0 ? { from: word ? word.from : ctx.pos, options: opts } : null;
       }
 
+      // 取消上一条未返回的补全请求，彻底防止快速打字时请求堆积阻塞后端会话锁
+      completeAbortRef.current?.abort();
+      const controller = new AbortController();
+      completeAbortRef.current = controller;
+
       const fullDoc = ctx.state.doc.toString();
       const cursorBytes = utf16ToUtf8Bytes(fullDoc, ctx.pos);
 
-      const { data, error } = await apiClient.POST('/api/v1/query/complete', {
-        body: {
-          session_id: sid,
-          sql: fullDoc,
-          cursor_pos: cursorBytes,
-          schema: curSchema || undefined,
-          limit: 80,
-        },
-      });
+      let data: { prefix?: string; items?: CompletionItemDTO[]; truncated?: boolean } | undefined;
+      let error: unknown;
+      try {
+        const res = await apiClient.POST('/api/v1/query/complete', {
+          body: {
+            session_id: sid,
+            sql: fullDoc,
+            cursor_pos: cursorBytes,
+            schema: curSchema || undefined,
+            limit: 80,
+          },
+          signal: controller.signal,
+        });
+        data = res.data;
+        error = res.error;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || controller.signal.aborted) {
+          return null;
+        }
+        error = err;
+      }
+
+      if (controller.signal.aborted || ctx.aborted) {
+        return null;
+      }
+
       if (error || !data || !data.items || data.items.length === 0) {
         // 后端异常时优雅退回本地 0ms 方言知识包
         const word = ctx.matchBefore(/[A-Za-z_]+$/);
@@ -412,10 +470,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
       const from = Math.max(0, ctx.pos - (data.prefix?.length ?? 0));
       const options: Completion[] = data.items.map(buildCompletionOptionFromDTO);
 
+      // 关键：仅当结果未被后端 Limit 截断时启用 validFor 本地极速过滤；
+      // 若已被截断（如前 80 条未包含全量表/字段/关键字），不设 validFor 以便继续打字时重新精准请求。
       return {
         from,
         options,
-        validFor: /^[A-Za-z0-9_$\u4e00-\u9fa5"`[]*$/,
+        ...(data.truncated ? {} : { validFor: /^[A-Za-z0-9_$\u4e00-\u9fa5"`[]*$/ }),
       };
     };
 
@@ -522,18 +582,82 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
       const cb = propsRef.current.onSelectionChange;
       if (!cb) return;
       const sel = view.state.selection.main;
-      const docStr = view.state.doc.toString();
+      const selKey = `${sel.from}:${sel.to}:${view.state.doc.length}`;
+      if (selKey === lastSelKeyRef.current) return;
+      lastSelKeyRef.current = selKey;
+
       const lineInfo = view.state.doc.lineAt(sel.head);
       const selectedText = sel.empty ? '' : view.state.sliceDoc(sel.from, sel.to);
+      // 仅切片光标之前的文本计算 UTF-8 字节偏移，避免每次光标移动执行全量 doc.toString()
+      const prefixText = view.state.doc.sliceString(0, sel.head);
       cb({
         cursorUtf16: sel.head,
-        cursorBytes: utf16ToUtf8Bytes(docStr, sel.head),
+        cursorBytes: utf16ToUtf8Bytes(prefixText, prefixText.length),
         selectedText,
         selectedLength: selectedText.length,
         line: lineInfo.number,
         col: sel.head - lineInfo.from + 1,
       });
     };
+
+    // 支持从左侧对象树拖拽表/视图/列/模式/库/函数到编辑面板精确落点，按目标方言自动决定是否加引号
+    const dragDropHandlers = EditorView.domEventHandlers({
+      dragover(event, view) {
+        if (!event.dataTransfer?.types.includes(DBSTUDIO_DRAG_MIME)) {
+          return false;
+        }
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setIsDragOver(true);
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (pos !== null && pos !== view.state.selection.main.head) {
+          view.dispatch({ selection: { anchor: pos } });
+        }
+        return true;
+      },
+      dragleave(event) {
+        const nextTarget = event.relatedTarget as Node | null;
+        if (!nextTarget || !host.contains(nextTarget)) {
+          setIsDragOver(false);
+        }
+        return false;
+      },
+      drop(event, view) {
+        const payload = parseTreeObjectDragData(event.dataTransfer);
+        setIsDragOver(false);
+        if (!payload) {
+          return false;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+
+        const {
+          driver: targetDriver,
+          database: targetDB,
+          schema: targetSchema,
+          dialectSpec: spec,
+          knowledgePack: pack,
+        } = propsRef.current;
+        const info = resolveQuoteDialectInfo(targetDriver, pack, spec);
+        const insertText = formatDraggedObjectForEditor(payload, {
+          info,
+          database: targetDB,
+          schema: targetSchema,
+          shiftKey: event.shiftKey,
+        });
+        if (!insertText) return true;
+
+        const dropPos =
+          view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: dropPos, to: dropPos, insert: insertText },
+          selection: { anchor: dropPos + insertText.length },
+          scrollIntoView: true,
+        });
+        view.focus();
+        return true;
+      },
+    });
 
     const state = EditorState.create({
       doc: value,
@@ -590,9 +714,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
           buildSqlLanguageExtension(driver, propsRef.current.knowledgePack, propsRef.current.editorContext),
         ),
         themeCompartment.current.of(buildEditorTheme(theme)),
+        dragDropHandlers,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            propsRef.current.onChange(update.state.doc.toString());
+            const nextText = update.state.doc.toString();
+            lastEmittedValueRef.current = nextText;
+            propsRef.current.onChange(nextText);
           }
           if (update.selectionSet || update.docChanged) {
             emitSelection(update.view);
@@ -606,6 +733,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     emitSelection(view);
 
     return () => {
+      completeAbortRef.current?.abort();
       view.destroy();
       viewRef.current = null;
     };
@@ -613,10 +741,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 同步外部受控 value（如格式化 SQL、AI 写回、打开历史记录）
+  // 同步外部受控 value（如格式化 SQL、AI 写回、打开历史记录）；忽略自身输入回流以消除冗余全量字符串比较
   useEffect(() => {
+    if (value === lastEmittedValueRef.current) return;
     const view = viewRef.current;
     if (!view) return;
+    lastEmittedValueRef.current = value;
     const cur = view.state.doc.toString();
     if (cur !== value) {
       view.dispatch({
@@ -645,5 +775,18 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     });
   }, [theme]);
 
-  return <div ref={hostRef} className="h-full w-full overflow-hidden text-[13px]" />;
+  return (
+    <div
+      className={`relative h-full w-full overflow-hidden text-[13px] transition-shadow ${
+        isDragOver ? 'ring-2 ring-inset ring-[var(--accent-primary)] bg-[var(--accent-primary)]/5' : ''
+      }`}
+    >
+      <div ref={hostRef} className="h-full w-full overflow-hidden" />
+      {isDragOver && (
+        <div className="pointer-events-none absolute bottom-2 right-3 z-20 px-2.5 py-1 rounded-md bg-[var(--accent-primary)] text-white text-[11px] font-medium shadow-lg">
+          松手插入对象名（按住 Shift 插入完整限定名）
+        </div>
+      )}
+    </div>
+  );
 });

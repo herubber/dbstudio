@@ -27,6 +27,17 @@ function wordBoundsAt(docText: string, pos: number): { from: number; to: number;
   return { from, to, word: docText.slice(from, to) };
 }
 
+/** 高频纯 SQL 子句关键字：悬停时无需打后端 /api/v1/query/hover，避免无谓查库与网络抖动 */
+const SKIP_HOVER_KEYWORDS = new Set([
+  'SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'NOT', 'IN', 'IS', 'NULL', 'TRUE', 'FALSE',
+  'AS', 'ON', 'BY', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'FULL', 'CROSS', 'NATURAL',
+  'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'FETCH', 'NEXT', 'ONLY', 'ROWS', 'ASC', 'DESC',
+  'UNION', 'INTERSECT', 'EXCEPT', 'ALL', 'DISTINCT', 'INTO', 'VALUES', 'SET', 'UPDATE',
+  'DELETE', 'INSERT', 'CREATE', 'ALTER', 'DROP', 'TABLE', 'VIEW', 'INDEX', 'SCHEMA',
+  'DATABASE', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'LIKE', 'ILIKE', 'BETWEEN', 'EXISTS',
+  'WITH', 'RECURSIVE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'EXPLAIN', 'ANALYZE', 'RETURNING',
+]);
+
 /**
  * 上下文富文本 Hover 扩展（双轨零延迟）：
  * - 已连库时优先调后端 `/api/v1/query/hover` 解析表/视图/别名/列/外键指向/CTE/存储过程/内置函数；
@@ -39,8 +50,17 @@ export function buildSqlHoverTooltip(source: HoverHelpSource): Extension {
       const bounds = wordBoundsAt(docText, pos);
       if (!bounds || bounds.word.length < 2) return null;
 
+      const upperWord = bounds.word.toUpperCase();
+      // 跳过纯数字字面量及常见非函数 SQL 保留字（无函数文档时直接返回，节省网络和数据库锁）
+      if (/^\d+$/.test(bounds.word)) return null;
+
       const pack = source.getPack();
       const editorCtx = source.getEditorContext();
+
+      if (SKIP_HOVER_KEYWORDS.has(upperWord)) {
+        const callable = lookupCallableDoc(pack, editorCtx, bounds.word);
+        if (!callable) return null;
+      }
 
       // 若已连接会话，请求服务端语义 Hover（含真实表结构、外键指向与存储过程签名）
       if (source.isSessionOpen() && source.getSessionId()) {

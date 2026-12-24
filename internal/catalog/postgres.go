@@ -269,18 +269,24 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		}
 	}
 
-	// 4. 索引（含唯一索引，跳过已计入 PrimaryKey 的主键索引）
+	// 4. 索引（含唯一索引、表达式索引、条件索引 WHERE 与注释，跳过已计入 PrimaryKey 的主键索引）
 	idxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT ic.relname,
 		       ix.indisunique,
 		       ix.indisprimary,
 		       am.amname,
 		       (
-		         SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+		         SELECT string_agg(
+		           CASE WHEN k.attnum > 0 THEN a.attname
+		                ELSE COALESCE(pg_catalog.pg_get_indexdef(ix.indexrelid, k.ord::int4, true), '')
+		           END,
+		           chr(31) ORDER BY k.ord
+		         )
 		         FROM unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
-		         JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
-		         WHERE k.attnum > 0
-		       )
+		         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+		       ),
+		       COALESCE(pg_catalog.pg_get_expr(ix.indpred, ix.indrelid), ''),
+		       COALESCE(pg_catalog.obj_description(ic.oid, 'pg_class'), '')
 		FROM pg_catalog.pg_index ix
 		JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
 		JOIN pg_catalog.pg_am am ON am.oid = ic.relam
@@ -290,16 +296,28 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	if err == nil {
 		for _, r := range idxRows {
 			name := valStr(r, 0)
-			colsCSV := valStr(r, 4)
-			if name == "" || colsCSV == "" {
+			rawCols := valStr(r, 4)
+			if name == "" || rawCols == "" {
+				continue
+			}
+			parts := strings.Split(rawCols, "\x1f")
+			cols := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					cols = append(cols, trimmed)
+				}
+			}
+			if len(cols) == 0 {
 				continue
 			}
 			ts.Indexes = append(ts.Indexes, IndexDef{
 				Name:      name,
-				Columns:   strings.Split(colsCSV, ","),
+				Columns:   cols,
 				Unique:    valBool(r, 1),
 				Primary:   valBool(r, 2),
 				IndexType: valStr(r, 3),
+				Where:     strings.TrimSpace(valStr(r, 5)),
+				Comment:   strings.TrimSpace(valStr(r, 6)),
 			})
 		}
 	}

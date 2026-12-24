@@ -27,6 +27,7 @@ type OpenSessionRequest struct {
 		Profile       *core.ConnectionProfile `json:"profile,omitempty" doc:"可选：未保存配置直连"`
 		Mode          session.SessionMode     `json:"mode,omitempty" enum:"persistent,ephemeral,maintenance" doc:"会话生命周期模式"`
 		Database      string                  `json:"database,omitempty" doc:"可选：覆盖目标数据库"`
+		Schema        string                  `json:"schema,omitempty" doc:"可选：目标默认模式名（PG/Kingbase/Oracle/DM 建连后自动同步搜索路径）"`
 		OwnerClientID string                  `json:"owner_client_id,omitempty" doc:"归属 WS 客户端 ID（用于断连清理与防抢占）"`
 	}
 }
@@ -59,6 +60,13 @@ type RebindSessionRequest struct {
 	SessionID string `path:"session_id"`
 	Body      struct {
 		Database string `json:"database" doc:"要切换的目标数据库名"`
+	}
+}
+
+type SetSessionSchemaRequest struct {
+	SessionID string `path:"session_id"`
+	Body      struct {
+		Schema string `json:"schema" doc:"要切换的目标模式名（为空时重置）"`
 	}
 }
 
@@ -129,6 +137,7 @@ func (s *Server) registerSessionRoutes() {
 			Profile:       req.Body.Profile,
 			Mode:          req.Body.Mode,
 			Database:      req.Body.Database,
+			Schema:        req.Body.Schema,
 			OwnerClientID: req.Body.OwnerClientID,
 		})
 		if err != nil {
@@ -189,6 +198,26 @@ func (s *Server) registerSessionRoutes() {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "会话管理器未初始化", nil))
 		}
 		snap, err := s.sessions.RebindDatabase(ctx, req.SessionID, req.Body.Database)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		if s.completer != nil {
+			s.completer.InvalidateSession(req.SessionID)
+		}
+		return &SessionSummaryResponse{Body: snap}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "setSessionSchema",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/sessions/{session_id}/schema",
+		Summary:     "空闲态切换当前会话默认模式（PG/Kingbase 同步 search_path，Oracle/DM 同步 CURRENT_SCHEMA）",
+		Tags:        []string{"Sessions"},
+	}, func(ctx context.Context, req *SetSessionSchemaRequest) (*SessionSummaryResponse, error) {
+		if s.sessions == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "会话管理器未初始化", nil))
+		}
+		snap, err := s.sessions.SetSchema(ctx, req.SessionID, req.Body.Schema)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}

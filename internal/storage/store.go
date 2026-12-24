@@ -222,6 +222,25 @@ func (s *Store) migrate() error {
 			created_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_auth_audit_time ON auth_audit_logs(created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS er_diagrams (
+			id             TEXT PRIMARY KEY,
+			name           TEXT NOT NULL,
+			description    TEXT NOT NULL DEFAULT '',
+			conn_id        TEXT NOT NULL DEFAULT '',
+			conn_name      TEXT NOT NULL DEFAULT '',
+			driver         TEXT NOT NULL DEFAULT '',
+			database_name  TEXT NOT NULL DEFAULT '',
+			schema_name    TEXT NOT NULL DEFAULT '',
+			node_count     INTEGER NOT NULL DEFAULT 0,
+			edge_count     INTEGER NOT NULL DEFAULT 0,
+			payload_json   TEXT NOT NULL DEFAULT '{}',
+			owner_user_id  TEXT NOT NULL DEFAULT '',
+			owner_username TEXT NOT NULL DEFAULT '',
+			created_at     INTEGER NOT NULL,
+			updated_at     INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_er_diagrams_scope ON er_diagrams(conn_id, database_name, schema_name, updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_er_diagrams_updated ON er_diagrams(updated_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

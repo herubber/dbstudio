@@ -170,3 +170,27 @@ func TestEmbeddedFunctionsAndRules(t *testing.T) {
 		t.Fatalf("PG geography 正则匹配异常: %+v", m)
 	}
 }
+
+func TestSwitchSchemaSQL(t *testing.T) {
+	if got := SpecFor(core.DialectPostgres).SwitchSchemaSQL("analytics"); got != `SET search_path TO "analytics", public` {
+		t.Errorf("PG SwitchSchemaSQL(analytics) = %q", got)
+	}
+	if got := SpecFor(core.DialectPostgres).SwitchSchemaSQL("public"); got != `SET search_path TO "public"` {
+		t.Errorf("PG SwitchSchemaSQL(public) = %q", got)
+	}
+	if got := SpecFor(core.DialectKingbase).SwitchSchemaSQL("BizSchema"); got != `SET search_path TO "BizSchema", public` {
+		t.Errorf("Kingbase SwitchSchemaSQL(BizSchema) = %q", got)
+	}
+	if got := SpecFor(core.DialectDM).SwitchSchemaSQL("APP_USER"); got != `ALTER SESSION SET CURRENT_SCHEMA = APP_USER` {
+		t.Errorf("DM SwitchSchemaSQL(APP_USER) = %q", got)
+	}
+	if got := SpecFor(core.DialectOracle).SwitchSchemaSQL("AppUser"); got != `ALTER SESSION SET CURRENT_SCHEMA = "AppUser"` {
+		t.Errorf("Oracle SwitchSchemaSQL(AppUser) = %q", got)
+	}
+	if got := SpecFor(core.DialectMySQL).SwitchSchemaSQL("shop"); got != "" {
+		t.Errorf("MySQL 不应生成 SwitchSchemaSQL，实际 %q", got)
+	}
+	if got := SpecFor(core.DialectSQLServer).SwitchSchemaSQL("dbo"); got != "" {
+		t.Errorf("SQLServer 不应生成会话级 SwitchSchemaSQL，实际 %q", got)
+	}
+}

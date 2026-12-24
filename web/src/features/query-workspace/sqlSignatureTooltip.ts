@@ -26,8 +26,11 @@ function pickBestOverload(overloads: FuncOverload[], argIndex: number): FuncOver
  * 实时在光标上方展示签名并高亮当前正在输入的第 N 个参数及其中文说明。
  */
 export function buildSqlSignatureTooltip(source: SignatureHelpSource): Extension {
-  const computeTooltip = (docText: string, head: number): Tooltip | null => {
-    const call = findActiveCallAtCursor(docText, head);
+  const computeTooltip = (state: { doc: { sliceString: (from: number, to: number) => string } }, head: number): Tooltip | null => {
+    // 仅切片光标前 2000 字符，避免大脚本文档每次移动光标/敲字执行全量 doc.toString()
+    const windowStart = Math.max(0, head - 2000);
+    const slice = state.doc.sliceString(windowStart, head);
+    const call = findActiveCallAtCursor(slice, slice.length);
     if (!call) return null;
 
     const doc = lookupCallableDoc(source.getPack(), source.getEditorContext(), call.funcName);
@@ -37,7 +40,7 @@ export function buildSqlSignatureTooltip(source: SignatureHelpSource): Extension
     if (!activeOverload) return null;
 
     return {
-      pos: call.openParenPos,
+      pos: windowStart + call.openParenPos,
       above: true,
       strictSide: false,
       arrow: true,
@@ -110,12 +113,12 @@ export function buildSqlSignatureTooltip(source: SignatureHelpSource): Extension
   return StateField.define<Tooltip | null>({
     create(state) {
       if (!state.selection.main.empty) return null;
-      return computeTooltip(state.doc.toString(), state.selection.main.head);
+      return computeTooltip(state, state.selection.main.head);
     },
     update(prev, tr) {
       if (!tr.docChanged && !tr.selection) return prev;
       if (!tr.state.selection.main.empty) return null;
-      return computeTooltip(tr.state.doc.toString(), tr.state.selection.main.head);
+      return computeTooltip(tr.state, tr.state.selection.main.head);
     },
     provide: (f) => showTooltip.from(f),
   });

@@ -81,6 +81,31 @@ func (s Spec) SwitchDatabaseSQL(db string) string {
 	}
 }
 
+// SwitchSchemaSQL 返回该方言在当前会话切换默认模式（search_path / CURRENT_SCHEMA）的 SQL。
+// 不支持独立会话级模式切换的方言（如 MySQL/SQLite/SQL Server）返回空串。
+func (s Spec) SwitchSchemaSQL(schema string) string {
+	schema = strings.TrimSpace(schema)
+	if schema == "" || !s.SupportsSchema {
+		return ""
+	}
+	switch s.Family {
+	case core.FamilyPGLike:
+		quoted := QuoteIdent(schema, s.ID, core.QuoteAlways)
+		if strings.EqualFold(schema, "public") {
+			return "SET search_path TO " + quoted
+		}
+		// 保留 public 在搜索路径末尾，避免切换业务模式后丢失公共扩展函数（如 PostGIS/uuid）
+		return "SET search_path TO " + quoted + ", public"
+	case core.FamilyOracleLike:
+		return "ALTER SESSION SET CURRENT_SCHEMA = " + QuoteIdent(schema, s.ID, core.QuoteAuto)
+	default:
+		if s.ID == core.DialectSnowflake {
+			return "USE SCHEMA " + QuoteIdent(schema, s.ID, core.QuoteAlways)
+		}
+		return ""
+	}
+}
+
 // Paginate 为简单 SELECT 追加目标方言的分页子句；无法安全改写（如无 FROM 标量查询、已自带 LIMIT/TOP/OFFSET 等）时返回 ("", false)
 func (s Spec) Paginate(sql string, offset, limit int) (string, bool) {
 	cleaned := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sql), ";"))

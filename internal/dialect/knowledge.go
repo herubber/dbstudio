@@ -92,6 +92,7 @@ type EvaluatedDialectPack struct {
 	DialectName        string                 `json:"dialect_name"`
 	PackKey            string                 `json:"pack_key"`
 	QuoteStyle         QuoteStyle             `json:"quote_style"`
+	UnquotedFold       CaseFold               `json:"unquoted_fold"`
 	ConcatOp           string                 `json:"concat_op"`
 	ServerVersion      string                 `json:"server_version,omitempty"`
 	ServerVersionShort string                 `json:"server_version_short,omitempty"`
@@ -467,6 +468,7 @@ func EvaluatePackForVersion(id core.DialectId, serverVersion string) EvaluatedDi
 		DialectName:        spec.Label,
 		PackKey:            pack.PackKey,
 		QuoteStyle:         spec.QuoteStyle,
+		UnquotedFold:       spec.UnquotedFold,
 		ConcatOp:           spec.ConcatOp,
 		ServerVersion:      strings.TrimSpace(serverVersion),
 		ServerVersionShort: shortVer,

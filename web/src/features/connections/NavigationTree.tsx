@@ -15,6 +15,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  MessageSquareText,
   Network,
   Pencil,
   PlugZap,
@@ -33,15 +34,24 @@ import {
   extractApiError,
   type ConnectionProfile,
   type DatabaseInfo,
+  type DialectSpec,
   type RoutineInfo,
+  type SavedERDiagramSummary,
   type SchemaInfo,
   type TableSchema,
   type TableSummary,
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
+import { Modal } from '@/shared/ui/Modal';
 import { confirmAction, toast } from '@/shared/ui/Toast';
-import { useWorkbenchStore } from '@/entities/workbench/store';
+import { useWorkbenchStore, type TreeSelectionContext } from '@/entities/workbench/store';
+import { safeCopyText } from '@/shared/lib/clipboard';
 import { downloadTextFile } from '@/features/result-grid/cellFormat';
+import {
+  quoteIdentifierAuto,
+  resolveQuoteDialectInfo,
+  setTreeObjectDragData,
+} from '@/features/query-workspace/sqlQuote';
 import { ObjectOpsModal, type ObjectOpTarget } from './ObjectOpsModal';
 import {
   closeConnectionScope,
@@ -50,9 +60,12 @@ import {
   openDBAMonitorTab,
   openERDiagramTab,
   openNewQueryTab,
+  openQuickNewQuery,
   openRoutineEditorTab,
+  openSavedERDiagramTab,
   openTableDataTab,
   openTableDesignerTab,
+  resolveNewQueryTarget,
 } from './sessionActions';
 
 interface DbObjectsCache {
@@ -76,11 +89,36 @@ export function NavigationTree() {
   const openSourceViewer = useWorkbenchStore((s) => s.openSourceViewer);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const catalogRefreshNonce = useWorkbenchStore((s) => s.catalogRefreshNonce);
+  const erRefreshNonce = useWorkbenchStore((s) => s.erRefreshNonce);
+  const bumpERRefresh = useWorkbenchStore((s) => s.bumpERRefresh);
+  const selectedTreeContext = useWorkbenchStore((s) => s.selectedTreeContext);
+  const setSelectedTreeContext = useWorkbenchStore((s) => s.setSelectedTreeContext);
+  const setDefaultSchemaForDb = useWorkbenchStore((s) => s.setDefaultSchemaForDb);
 
   const [filter, setFilter] = useState('');
+  const [showTreeComments, setShowTreeComments] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('dbstudio.tree.comments.v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleTreeComments = () => {
+    setShowTreeComments((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('dbstudio.tree.comments.v1', next ? '1' : '0');
+      } catch {
+        // 忽略存储限制
+      }
+      return next;
+    });
+  };
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingKeys, setLoadingKeys] = useState<Record<string, boolean>>({});
   const [opTarget, setOpTarget] = useState<ObjectOpTarget | null>(null);
+  const [renamingER, setRenamingER] = useState<{ id: string; name: string; saving: boolean } | null>(null);
   const [treeMenu, setTreeMenu] = useState<{
     x: number;
     y: number;
@@ -122,6 +160,36 @@ export function NavigationTree() {
     staleTime: Infinity,
   });
 
+  // 轻量加载全部已保存 ER 图摘要（不含大图载荷），按 连接+库+模式 分组挂入左侧树同级「ER 图」文件夹
+  const savedERsQuery = useQuery({
+    queryKey: ['saved-er-diagrams', erRefreshNonce],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/schema/er/saved');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.items;
+    },
+    staleTime: 30_000,
+  });
+
+  const savedERsByScope = useMemo(() => {
+    const map = new Map<string, SavedERDiagramSummary[]>();
+    for (const item of savedERsQuery.data ?? []) {
+      const key = `${item.conn_id || ''}::${(item.database || '').toLowerCase()}::${(item.schema || '').toLowerCase()}`;
+      const list = map.get(key) ?? [];
+      list.push(item);
+      map.set(key, list);
+    }
+    return map;
+  }, [savedERsQuery.data]);
+
+  const dialectSpecById = useMemo(() => {
+    const map = new Map<string, DialectSpec>();
+    for (const d of dialectsQuery.data ?? []) {
+      map.set(d.id, d);
+    }
+    return map;
+  }, [dialectsQuery.data]);
+
   const dialectSupportsSchema = useMemo(() => {
     const map = new Map<string, boolean>();
     for (const d of dialectsQuery.data ?? []) {
@@ -129,6 +197,37 @@ export function NavigationTree() {
     }
     return map;
   }, [dialectsQuery.data]);
+
+  const selectTreeNode = (
+    nodeKey: string,
+    kind: TreeSelectionContext['kind'],
+    connId: string,
+    database?: string,
+    schema?: string,
+  ) => {
+    setSelectedTreeContext({ nodeKey, kind, connId, database, schema });
+  };
+
+  const isNodeSelected = (nodeKey: string) => selectedTreeContext?.nodeKey === nodeKey;
+
+  const selectedRowClass = (nodeKey: string) =>
+    isNodeSelected(nodeKey)
+      ? 'bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-primary)]/40'
+      : 'hover:bg-[var(--bg-hover)]';
+
+  const quickQueryTarget = useMemo(() => {
+    void selectedTreeContext;
+    void openedDatabases;
+    return resolveNewQueryTarget(connsQuery.data ?? []);
+  }, [connsQuery.data, selectedTreeContext, openedDatabases]);
+
+  const quickQueryTooltip = quickQueryTarget
+    ? `新建查询（${quickQueryTarget.conn.name}${
+        quickQueryTarget.database
+          ? ` / ${quickQueryTarget.database}${quickQueryTarget.schema ? `.${quickQueryTarget.schema}` : ''}`
+          : ''
+      }）`
+    : '新建查询（请先添加连接）';
 
   const connections = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -142,21 +241,67 @@ export function NavigationTree() {
       ) {
         return true;
       }
-      // 若已展开库中存在匹配表名/视图名/函数名，同样保留所属连接
+      // 若已展开库中存在匹配表名/表注释/视图/函数/ER 图名，同样保留所属连接
       const cid = c.conn_id ?? '';
       const prefix = `${cid}::`;
       for (const [k, cache] of Object.entries(dbObjects)) {
         if (!k.startsWith(prefix)) continue;
         for (const tbls of Object.values(cache.tablesBySchema)) {
-          if (tbls.some((t) => t.name.toLowerCase().includes(q))) return true;
+          if (
+            tbls.some(
+              (t) =>
+                t.name.toLowerCase().includes(q) ||
+                (t.comment ?? '').toLowerCase().includes(q),
+            )
+          ) {
+            return true;
+          }
         }
         for (const rts of Object.values(cache.routinesBySchema)) {
-          if (rts.some((r) => r.name.toLowerCase().includes(q))) return true;
+          if (
+            rts.some(
+              (r) =>
+                r.name.toLowerCase().includes(q) ||
+                (r.comment ?? '').toLowerCase().includes(q),
+            )
+          ) {
+            return true;
+          }
         }
+      }
+      if (
+        (savedERsQuery.data ?? []).some(
+          (er) =>
+            er.conn_id === cid &&
+            (er.name.toLowerCase().includes(q) || (er.description ?? '').toLowerCase().includes(q)),
+        )
+      ) {
+        return true;
       }
       return false;
     });
-  }, [connsQuery.data, filter, dbObjects]);
+  }, [connsQuery.data, filter, dbObjects, savedERsQuery.data]);
+
+  /** 按当前连接方言规则复制对象名（自动判断是否加引号） */
+  const handleCopyQuotedObjectName = async (
+    driver: string,
+    schemaName: string,
+    objName: string,
+    withSchema: boolean,
+  ) => {
+    const info = resolveQuoteDialectInfo(driver, null, dialectSpecById.get(driver));
+    const quotedName = quoteIdentifierAuto(objName, info);
+    const text =
+      withSchema && schemaName
+        ? `${quoteIdentifierAuto(schemaName, info)}.${quotedName}`
+        : quotedName;
+    const ok = await safeCopyText(text);
+    if (ok) {
+      toast.success(`已复制：${text}`);
+    } else {
+      toast.warning('剪贴板不可用，请手动拖拽该对象到 SQL 编辑器');
+    }
+  };
 
   const groupedConnections = useMemo(() => {
     const groups = new Map<string, ConnectionProfile[]>();
@@ -269,6 +414,9 @@ export function NavigationTree() {
       }
 
       const defaultSchema = schemas[0]?.name ?? '';
+      if (defaultSchema) {
+        setDefaultSchemaForDb(dbKey, defaultSchema);
+      }
       const [tblRes, rtRes] = await Promise.all([
         apiClient.GET('/api/v1/sessions/{session_id}/tables', {
           params: { path: { session_id: sid }, query: { schema: defaultSchema || undefined } },
@@ -532,6 +680,55 @@ export function NavigationTree() {
     toast.success(`已删除连接「${conn.name}」`);
   };
 
+  const handleDeleteSavedER = async (er: SavedERDiagramSummary) => {
+    const ok = await confirmAction({
+      title: '删除已保存的 ER 图',
+      message: `确认删除 ER 图「${er.name}」？此操作不会影响数据库中的实际表结构。`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    const { error } = await apiClient.DELETE('/api/v1/schema/er/saved/{diagram_id}', {
+      params: { path: { diagram_id: er.id } },
+    });
+    if (error) {
+      toast.error('删除 ER 图失败', extractApiError(error));
+      return;
+    }
+    bumpERRefresh();
+    toast.success(`已删除 ER 图「${er.name}」`);
+  };
+
+  const handleConfirmRenameER = async () => {
+    if (!renamingER || renamingER.saving) return;
+    const nextName = renamingER.name.trim();
+    if (!nextName) {
+      toast.warning('ER 图名称不能为空');
+      return;
+    }
+    setRenamingER((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/schema/er/saved', {
+        body: { id: renamingER.id, name: nextName },
+      });
+      if (error || !data) {
+        toast.error('重命名 ER 图失败', extractApiError(error));
+        return;
+      }
+      // 同步更新已打开的同 ID 页签标题
+      const st = useWorkbenchStore.getState();
+      const openTab = st.tabs.find((t) => t.kind === 'er-diagram' && t.erDiagramId === data.id);
+      if (openTab) {
+        st.updateTab(openTab.id, { title: `ER · ${data.name}` });
+      }
+      bumpERRefresh();
+      setRenamingER(null);
+      toast.success(`已重命名为「${data.name}」`);
+    } finally {
+      setRenamingER((prev) => (prev ? { ...prev, saving: false } : null));
+    }
+  };
+
   const renderSchemaContent = (conn: ConnectionProfile, dbName: string, dbKey: string, schemaName: string) => {
     const cache = dbObjects[dbKey];
     const allTables = cache?.tablesBySchema[schemaName] ?? [];
@@ -550,31 +747,62 @@ export function NavigationTree() {
     const rawViews = allTables.filter((t) => t.kind !== 'table');
     const rawFuncs = allRoutines.filter((r) => r.kind !== 'trigger');
     const rawTriggers = allRoutines.filter((r) => r.kind === 'trigger');
+    const erScopeKey = `${conn.conn_id ?? ''}::${dbName.toLowerCase()}::${schemaName.toLowerCase()}`;
+    const rawSavedERs = savedERsByScope.get(erScopeKey) ?? [];
 
     const baseTables = objQuery
-      ? rawBaseTables.filter((t) => t.name.toLowerCase().includes(objQuery))
+      ? rawBaseTables.filter(
+          (t) =>
+            t.name.toLowerCase().includes(objQuery) ||
+            (t.comment ?? '').toLowerCase().includes(objQuery),
+        )
       : rawBaseTables;
     const views = objQuery
-      ? rawViews.filter((v) => v.name.toLowerCase().includes(objQuery))
+      ? rawViews.filter(
+          (v) =>
+            v.name.toLowerCase().includes(objQuery) ||
+            (v.comment ?? '').toLowerCase().includes(objQuery),
+        )
       : rawViews;
     const funcs = objQuery
-      ? rawFuncs.filter((r) => r.name.toLowerCase().includes(objQuery))
+      ? rawFuncs.filter(
+          (r) =>
+            r.name.toLowerCase().includes(objQuery) ||
+            (r.comment ?? '').toLowerCase().includes(objQuery),
+        )
       : rawFuncs;
     const triggers = objQuery
-      ? rawTriggers.filter((r) => r.name.toLowerCase().includes(objQuery))
+      ? rawTriggers.filter(
+          (r) =>
+            r.name.toLowerCase().includes(objQuery) ||
+            (r.comment ?? '').toLowerCase().includes(objQuery),
+        )
       : rawTriggers;
+    const savedERs = objQuery
+      ? rawSavedERs.filter(
+          (er) =>
+            er.name.toLowerCase().includes(objQuery) ||
+            (er.description ?? '').toLowerCase().includes(objQuery),
+        )
+      : rawSavedERs;
 
     const catPrefix = `cat:${dbKey}:${schemaName}`;
     const tablesCatKey = `${catPrefix}:tables`;
     const viewsCatKey = `${catPrefix}:views`;
     const funcsCatKey = `${catPrefix}:funcs`;
     const triggersCatKey = `${catPrefix}:triggers`;
+    const erCatKey = `${catPrefix}:er-diagrams`;
 
-    // 推荐折叠策略：表文件夹默认自动展开，其余分类默认折叠；输入对象过滤词命中时自动展开对应文件夹
+    // 推荐折叠策略：表文件夹默认展开；ER 图文件夹在已有保存图时默认展开，其余分类默认折叠
     const tablesOpen = objQuery ? baseTables.length > 0 : expanded[tablesCatKey] !== false;
     const viewsOpen = objQuery ? views.length > 0 : Boolean(expanded[viewsCatKey]);
     const funcsOpen = objQuery ? funcs.length > 0 : Boolean(expanded[funcsCatKey]);
     const triggersOpen = objQuery ? triggers.length > 0 : Boolean(expanded[triggersCatKey]);
+    const erOpen = objQuery
+      ? savedERs.length > 0
+      : expanded[erCatKey] !== undefined
+        ? Boolean(expanded[erCatKey])
+        : rawSavedERs.length > 0;
 
     const toggleCategory = (key: string, currentOpen: boolean) => {
       setExpanded((prev) => ({ ...prev, [key]: !currentOpen }));
@@ -586,8 +814,12 @@ export function NavigationTree() {
         <div>
           <div
             data-testid={`tree-folder-tables-${dbName}`}
-            onClick={() => toggleCategory(tablesCatKey, tablesOpen)}
+            onClick={() => {
+              selectTreeNode(tablesCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              toggleCategory(tablesCatKey, tablesOpen);
+            }}
             onContextMenu={(e) => {
+              selectTreeNode(tablesCatKey, 'folder', conn.conn_id!, dbName, schemaName);
               showTreeMenu(e, [
                 { label: '新建表（可视化设计表）', onClick: () => openTableDesignerTab(conn, dbName, schemaName, '', 'create') },
                 { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, dbName, schemaName) },
@@ -605,7 +837,7 @@ export function NavigationTree() {
                 { label: '刷新表目录', divider: true, onClick: () => void openDatabaseNode(conn, dbName, true) },
               ]);
             }}
-            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(tablesCatKey)}`}
           >
             {tablesOpen ? (
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
@@ -645,14 +877,48 @@ export function NavigationTree() {
                   return (
                     <div key={`t-${tbl.name}`}>
                       <div
-                        onClick={() => handleToggleTable(dbKey, schemaName, tbl.name)}
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setTreeObjectDragData(
+                            e.dataTransfer,
+                            {
+                              kind: 'table',
+                              connId: conn.conn_id!,
+                              driver: conn.driver,
+                              database: dbName,
+                              schema: schemaName,
+                              name: tbl.name,
+                            },
+                            dialectSpecById.get(conn.driver),
+                          );
+                        }}
+                        onClick={() => {
+                          selectTreeNode(tNodeKey, 'table', conn.conn_id!, dbName, schemaName);
+                          void handleToggleTable(dbKey, schemaName, tbl.name);
+                        }}
                         onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, tbl.name)}
                         onContextMenu={(e) => {
+                          selectTreeNode(tNodeKey, 'table', conn.conn_id!, dbName, schemaName);
                           const opened = openedDatabases[dbKey];
                           if (!opened) return;
                           showTreeMenu(e, [
                             { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
                             { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
+                            {
+                              label: '复制表名（带方言引号）',
+                              divider: true,
+                              onClick: () => void handleCopyQuotedObjectName(conn.driver, schemaName, tbl.name, false),
+                            },
+                            ...(schemaName
+                              ? [
+                                  {
+                                    label: '复制全限定表名（含模式）',
+                                    onClick: () =>
+                                      void handleCopyQuotedObjectName(conn.driver, schemaName, tbl.name, true),
+                                  },
+                                ]
+                              : []),
                             { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'select') },
                             { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'insert') },
                             { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'update') },
@@ -768,8 +1034,8 @@ export function NavigationTree() {
                             },
                           ]);
                         }}
-                        className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                        title={tbl.comment ? `${tbl.name} — ${tbl.comment}（右键运维 / 双击看数据）` : `${tbl.name}（右键运维 / 双击查看数据）`}
+                        className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(tNodeKey)}`}
+                        title={tbl.comment ? `${tbl.name} — ${tbl.comment}（可拖拽至 SQL 编辑器 / 右键运维 / 双击看数据）` : `${tbl.name}（可拖拽至 SQL 编辑器 / 右键运维 / 双击查看数据）`}
                       >
                         {loadingKeys[tNodeKey] ? (
                           <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
@@ -779,7 +1045,14 @@ export function NavigationTree() {
                           <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                         )}
                         <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
-                        <span className="truncate flex-1 text-xs">{tbl.name}</span>
+                        <div className="min-w-0 flex-1 flex items-baseline gap-1.5 overflow-hidden">
+                          <span className="truncate text-xs">{tbl.name}</span>
+                          {showTreeComments && tbl.comment && (
+                            <span className="truncate text-[10px] text-[var(--text-muted)] shrink">
+                              {tbl.comment}
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -806,19 +1079,49 @@ export function NavigationTree() {
 
                       {isOpen && ts && (
                         <div className="pl-5 py-0.5 space-y-0.5 border-l border-[var(--border-subtle)] ml-2.5 text-[11px] text-[var(--text-secondary)]">
-                          {ts.columns.map((col) => (
-                            <div key={col.name} className="flex items-center gap-1.5 py-0.5 px-1 rounded hover:bg-[var(--bg-hover)]">
-                              {col.is_primary_key ? (
-                                <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />
-                              ) : (
-                                <Columns3 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                              )}
-                              <span className="text-[var(--text-primary)] truncate">{col.name}</span>
-                              <span className="text-[10px] text-[var(--text-muted)] font-mono-code truncate ml-auto">
-                                {col.data_type}
-                              </span>
-                            </div>
-                          ))}
+                          {ts.columns.map((col) => {
+                            const colNodeKey = `col:${tKey}:${col.name}`;
+                            return (
+                              <div
+                                key={col.name}
+                                draggable
+                                onDragStart={(e) => {
+                                  e.stopPropagation();
+                                  setTreeObjectDragData(
+                                    e.dataTransfer,
+                                    {
+                                      kind: 'column',
+                                      connId: conn.conn_id!,
+                                      driver: conn.driver,
+                                      database: dbName,
+                                      schema: schemaName,
+                                      table: tbl.name,
+                                      name: col.name,
+                                    },
+                                    dialectSpecById.get(conn.driver),
+                                  );
+                                }}
+                                onClick={() => selectTreeNode(colNodeKey, 'column', conn.conn_id!, dbName, schemaName)}
+                                className={`flex items-center gap-1.5 py-0.5 px-1 rounded cursor-grab active:cursor-grabbing ${selectedRowClass(colNodeKey)}`}
+                                title={col.comment ? `${col.name} (${col.data_type}) — ${col.comment}（可拖拽至 SQL 编辑器）` : `${col.name} (${col.data_type})（可拖拽至 SQL 编辑器）`}
+                              >
+                                {col.is_primary_key ? (
+                                  <KeyRound className="w-3 h-3 text-[var(--accent-warning)] shrink-0" />
+                                ) : (
+                                  <Columns3 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                                )}
+                                <span className="text-[var(--text-primary)] truncate">{col.name}</span>
+                                {showTreeComments && col.comment && (
+                                  <span className="text-[10px] text-[var(--text-muted)] truncate max-w-[90px]">
+                                    {col.comment}
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-[var(--text-muted)] font-mono-code truncate ml-auto shrink-0">
+                                  {col.data_type}
+                                </span>
+                              </div>
+                            );
+                          })}
                           {ts.indexes.map((idx) => (
                             <div key={`idx-${idx.name}`} className="flex items-center gap-1.5 py-0.5 px-1 text-[var(--text-muted)]">
                               <Zap className="w-3 h-3 text-sky-400 shrink-0" />
@@ -856,8 +1159,11 @@ export function NavigationTree() {
         <div>
           <div
             data-testid={`tree-folder-views-${dbName}`}
-            onClick={() => toggleCategory(viewsCatKey, viewsOpen)}
-            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            onClick={() => {
+              selectTreeNode(viewsCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              toggleCategory(viewsCatKey, viewsOpen);
+            }}
+            className={`flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(viewsCatKey)}`}
           >
             {viewsOpen ? (
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
@@ -880,16 +1186,41 @@ export function NavigationTree() {
               ) : (
                 views.map((v) => {
                   const objKind = v.kind === 'mview' ? 'mview' : 'view';
+                  const vNodeKey = `view:${dbKey}:${schemaName}:${v.name}`;
                   return (
                     <div
                       key={`v-${v.name}`}
+                      draggable
+                      onDragStart={(e) => {
+                        e.stopPropagation();
+                        setTreeObjectDragData(
+                          e.dataTransfer,
+                          {
+                            kind: objKind,
+                            connId: conn.conn_id!,
+                            driver: conn.driver,
+                            database: dbName,
+                            schema: schemaName,
+                            name: v.name,
+                          },
+                          dialectSpecById.get(conn.driver),
+                        );
+                      }}
+                      onClick={() => selectTreeNode(vNodeKey, 'view', conn.conn_id!, dbName, schemaName)}
                       onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
                       onContextMenu={(e) => {
+                        selectTreeNode(vNodeKey, 'view', conn.conn_id!, dbName, schemaName);
                         const opened = openedDatabases[dbKey];
                         if (!opened) return;
                         showTreeMenu(e, [
                           { label: '打开视图数据', onClick: () => openTableDataTab(conn, dbName, schemaName, v.name) },
                           { label: '查看视图源码', onClick: () => void handleViewSource(dbKey, objKind, schemaName, v.name) },
+                          {
+                            label: '复制视图名（带方言引号）',
+                            divider: true,
+                            onClick: () =>
+                              void handleCopyQuotedObjectName(conn.driver, schemaName, v.name, Boolean(schemaName)),
+                          },
                           {
                             label: '删除视图 (DROP)',
                             danger: true,
@@ -909,10 +1240,18 @@ export function NavigationTree() {
                           },
                         ]);
                       }}
-                      className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                      className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(vNodeKey)}`}
+                      title={`${v.name}（可拖拽至 SQL 编辑器 / 双击看数据）`}
                     >
                       <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="truncate flex-1 text-xs">{v.name}</span>
+                      <div className="min-w-0 flex-1 flex items-baseline gap-1.5 overflow-hidden">
+                        <span className="truncate text-xs">{v.name}</span>
+                        {showTreeComments && v.comment && (
+                          <span className="truncate text-[10px] text-[var(--text-muted)] shrink">
+                            {v.comment}
+                          </span>
+                        )}
+                      </div>
                       {v.kind === 'mview' && (
                         <span className="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-400">MV</span>
                       )}
@@ -939,8 +1278,12 @@ export function NavigationTree() {
         <div>
           <div
             data-testid={`tree-folder-routines-${dbName}`}
-            onClick={() => toggleCategory(funcsCatKey, funcsOpen)}
+            onClick={() => {
+              selectTreeNode(funcsCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              toggleCategory(funcsCatKey, funcsOpen);
+            }}
             onContextMenu={(e) => {
+              selectTreeNode(funcsCatKey, 'folder', conn.conn_id!, dbName, schemaName);
               showTreeMenu(e, [
                 {
                   label: '新建函数 (FUNCTION)',
@@ -960,7 +1303,7 @@ export function NavigationTree() {
                 },
               ]);
             }}
-            className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(funcsCatKey)}`}
             title="点击展开；右键可新建存储过程或函数"
           >
             {funcsOpen ? (
@@ -996,9 +1339,28 @@ export function NavigationTree() {
               {funcs.length === 0 ? (
                 <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无函数或存储过程</div>
               ) : (
-                funcs.map((rt) => (
+                funcs.map((rt) => {
+                  const rtNodeKey = `rt:${dbKey}:${schemaName}:${rt.kind}:${rt.name}:${rt.oid ?? ''}`;
+                  return (
                   <div
                     key={`r-${rt.kind}-${rt.name}-${rt.oid ?? rt.signature ?? ''}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      setTreeObjectDragData(
+                        e.dataTransfer,
+                        {
+                          kind: rt.kind === 'procedure' ? 'procedure' : 'function',
+                          connId: conn.conn_id!,
+                          driver: conn.driver,
+                          database: dbName,
+                          schema: schemaName,
+                          name: rt.name,
+                        },
+                        dialectSpecById.get(conn.driver),
+                      );
+                    }}
+                    onClick={() => selectTreeNode(rtNodeKey, 'routine', conn.conn_id!, dbName, schemaName)}
                     onDoubleClick={() =>
                       openRoutineEditorTab(conn, dbName, schemaName, {
                         mode: 'edit',
@@ -1008,6 +1370,7 @@ export function NavigationTree() {
                       })
                     }
                     onContextMenu={(e) => {
+                      selectTreeNode(rtNodeKey, 'routine', conn.conn_id!, dbName, schemaName);
                       const opened = openedDatabases[dbKey];
                       if (!opened) return;
                       showTreeMenu(e, [
@@ -1053,8 +1416,8 @@ export function NavigationTree() {
                         },
                       ]);
                     }}
-                    className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                    title={rt.signature ? `${rt.signature} — 双击打开程序体编辑与调试工作台` : '双击打开程序体编辑与调试工作台'}
+                    className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(rtNodeKey)}`}
+                    title={rt.signature ? `${rt.signature} — 可拖拽至 SQL 编辑器 / 双击打开程序体编辑与调试工作台` : '可拖拽至 SQL 编辑器 / 双击打开程序体编辑与调试工作台'}
                   >
                     <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span className="truncate flex-1 text-xs">{rt.name}</span>
@@ -1065,7 +1428,8 @@ export function NavigationTree() {
                     )}
                     <span className="text-[10px] text-[var(--text-muted)] uppercase">{rt.kind.slice(0, 4)}</span>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1075,8 +1439,12 @@ export function NavigationTree() {
         <div>
           <div
             data-testid={`tree-folder-triggers-${dbName}`}
-            onClick={() => toggleCategory(triggersCatKey, triggersOpen)}
+            onClick={() => {
+              selectTreeNode(triggersCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              toggleCategory(triggersCatKey, triggersOpen);
+            }}
             onContextMenu={(e) => {
+              selectTreeNode(triggersCatKey, 'folder', conn.conn_id!, dbName, schemaName);
               showTreeMenu(e, [
                 {
                   label: '新建触发器 (TRIGGER)',
@@ -1088,7 +1456,7 @@ export function NavigationTree() {
                 },
               ]);
             }}
-            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none text-[var(--text-secondary)]"
+            className={`flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(triggersCatKey)}`}
             title="点击展开；右键可新建触发器"
           >
             {triggersOpen ? (
@@ -1110,9 +1478,28 @@ export function NavigationTree() {
               {triggers.length === 0 ? (
                 <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">无触发器</div>
               ) : (
-                triggers.map((rt) => (
+                triggers.map((rt) => {
+                  const trNodeKey = `tr:${dbKey}:${schemaName}:${rt.name}`;
+                  return (
                   <div
                     key={`tr-${rt.name}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      setTreeObjectDragData(
+                        e.dataTransfer,
+                        {
+                          kind: 'trigger',
+                          connId: conn.conn_id!,
+                          driver: conn.driver,
+                          database: dbName,
+                          schema: schemaName,
+                          name: rt.name,
+                        },
+                        dialectSpecById.get(conn.driver),
+                      );
+                    }}
+                    onClick={() => selectTreeNode(trNodeKey, 'trigger', conn.conn_id!, dbName, schemaName)}
                     onDoubleClick={() =>
                       openRoutineEditorTab(conn, dbName, schemaName, {
                         mode: 'edit',
@@ -1122,6 +1509,7 @@ export function NavigationTree() {
                       })
                     }
                     onContextMenu={(e) => {
+                      selectTreeNode(trNodeKey, 'trigger', conn.conn_id!, dbName, schemaName);
                       const opened = openedDatabases[dbKey];
                       if (!opened) return;
                       showTreeMenu(e, [
@@ -1155,13 +1543,111 @@ export function NavigationTree() {
                         },
                       ]);
                     }}
-                    className="group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer select-none"
-                    title="双击查看触发器源码，右键可删除"
+                    className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(trNodeKey)}`}
+                    title="可拖拽至 SQL 编辑器 / 双击查看触发器源码，右键可删除"
                   >
                     <Zap className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                     <span className="truncate flex-1 text-xs">{rt.name}</span>
                   </div>
-                ))
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 分类文件夹 5：已保存的 ER 关系图（与表/视图/函数/触发器同级） */}
+        <div>
+          <div
+            data-testid={`tree-folder-er-${dbName}`}
+            onClick={() => {
+              selectTreeNode(erCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              toggleCategory(erCatKey, erOpen);
+            }}
+            onContextMenu={(e) => {
+              selectTreeNode(erCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              showTreeMenu(e, [
+                { label: '新建 ER 关系图', onClick: () => openERDiagramTab(conn, dbName, schemaName) },
+              ]);
+            }}
+            className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(erCatKey)}`}
+            title="已保存的 ER 关系图（点击 + 或右键可新建）"
+          >
+            {erOpen ? (
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            )}
+            {erOpen ? (
+              <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">ER 图</span>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({savedERs.length})</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openERDiagramTab(conn, dbName, schemaName);
+              }}
+              className="ml-auto opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-sky-400 cursor-pointer"
+              title="新建 ER 关系图"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+
+          {erOpen && (
+            <div className="pl-3 space-y-0.5 border-l border-[var(--border-subtle)]/60 ml-2.5">
+              {savedERs.length === 0 ? (
+                <div className="px-3 py-0.5 text-[11px] text-[var(--text-muted)]">暂无已保存 ER 图</div>
+              ) : (
+                savedERs.map((er) => {
+                  const erNodeKey = `er:${er.id}`;
+                  return (
+                    <div
+                      key={er.id}
+                      onClick={() => selectTreeNode(erNodeKey, 'er-diagram', conn.conn_id!, dbName, schemaName)}
+                      onDoubleClick={() => openSavedERDiagramTab(er)}
+                      onContextMenu={(e) => {
+                        selectTreeNode(erNodeKey, 'er-diagram', conn.conn_id!, dbName, schemaName);
+                        showTreeMenu(e, [
+                          { label: '打开 ER 关系图', onClick: () => openSavedERDiagramTab(er) },
+                          {
+                            label: '重命名 ER 图...',
+                            onClick: () => setRenamingER({ id: er.id, name: er.name, saving: false }),
+                          },
+                          {
+                            label: '删除 ER 图',
+                            danger: true,
+                            divider: true,
+                            onClick: () => void handleDeleteSavedER(er),
+                          },
+                        ]);
+                      }}
+                      className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(erNodeKey)}`}
+                      title={`${er.name}${er.description ? ` — ${er.description}` : ''}（${er.node_count} 张表 · ${er.edge_count} 条连线，双击打开）`}
+                    >
+                      <Network className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="truncate flex-1 text-xs">{er.name}</span>
+                      <span className="text-[10px] text-[var(--text-muted)] font-mono-code shrink-0">
+                        {er.node_count}表
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openSavedERDiagramTab(er);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                        title="打开 ER 图"
+                      >
+                        <Eye className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
           )}
@@ -1172,28 +1658,54 @@ export function NavigationTree() {
 
   return (
     <aside className="h-full flex flex-col bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] select-none">
-      {/* 导航栏头：新建连接 + 过滤 */}
+      {/* 导航栏头：数据库对象 + 新建查询 + 新建连接 + 过滤 */}
       <div className="p-2 border-b border-[var(--border-subtle)] space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider truncate">
             数据库对象
           </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => openQuickNewQuery(connsQuery.data ?? [])}
+              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+              title={quickQueryTooltip}
+            >
+              <FilePlus2 className="w-3 h-3 text-[var(--accent-primary)]" /> 新建查询
+            </button>
+            <button
+              type="button"
+              onClick={() => openConnectionDialog(null)}
+              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer"
+              title="新建数据库连接"
+            >
+              <Plus className="w-3 h-3" /> 新建连接
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 absolute left-2 top-1.5 text-[var(--text-muted)]" />
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="过滤连接 / 表名 / 注释 / 对象..."
+              className="w-full pl-7 pr-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border-subtle)] focus:border-[var(--accent-primary)] focus:outline-none"
+            />
+          </div>
           <button
             type="button"
-            onClick={() => openConnectionDialog(null)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer"
+            onClick={toggleTreeComments}
+            className={`p-1 rounded border cursor-pointer shrink-0 ${
+              showTreeComments
+                ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={showTreeComments ? '隐藏表与字段注释' : '显示表与字段注释'}
+            aria-label="切换对象树注释显示"
           >
-            <Plus className="w-3 h-3" /> 新建连接
+            <MessageSquareText className="w-3.5 h-3.5" />
           </button>
-        </div>
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-2 top-1.5 text-[var(--text-muted)]" />
-          <input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤连接 / 分组 / 方言 / 表与对象名..."
-            className="w-full pl-7 pr-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border-subtle)] focus:border-[var(--accent-primary)] focus:outline-none"
-          />
         </div>
       </div>
 
@@ -1239,8 +1751,24 @@ export function NavigationTree() {
               return (
                 <div key={connId}>
                   <div
-                    onClick={() => void handleToggleConnection(conn)}
+                    onClick={() => {
+                      selectTreeNode(
+                        nodeKey,
+                        'connection',
+                        connId,
+                        conn.driver === 'sqlite' ? 'main' : undefined,
+                        undefined,
+                      );
+                      void handleToggleConnection(conn);
+                    }}
                     onContextMenu={(e) => {
+                      selectTreeNode(
+                        nodeKey,
+                        'connection',
+                        connId,
+                        conn.driver === 'sqlite' ? 'main' : undefined,
+                        undefined,
+                      );
                       const items: Array<{ label: string; danger?: boolean; divider?: boolean; onClick: () => void }> = [
                         {
                           label: '新建查询',
@@ -1329,7 +1857,7 @@ export function NavigationTree() {
                       items.push({ label: '删除连接', danger: true, onClick: () => void handleDeleteConn(conn) });
                       showTreeMenu(e, items);
                     }}
-                    className="group flex items-center gap-1.5 px-1.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                    className={`group flex items-center gap-1.5 px-1.5 py-1.5 rounded-md cursor-pointer ${selectedRowClass(nodeKey)}`}
                   >
                     {loadingKeys[nodeKey] ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)] shrink-0" />
@@ -1453,8 +1981,28 @@ export function NavigationTree() {
                         return (
                           <div key={db.name}>
                             <div
-                              onClick={() => void openDatabaseNode(conn, db.name)}
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setTreeObjectDragData(
+                                  e.dataTransfer,
+                                  {
+                                    kind: 'database',
+                                    connId,
+                                    driver: conn.driver,
+                                    database: db.name,
+                                    schema: '',
+                                    name: db.name,
+                                  },
+                                  dialectSpecById.get(conn.driver),
+                                );
+                              }}
+                              onClick={() => {
+                                selectTreeNode(dbNodeKey, 'database', connId, db.name, cache?.schemas[0]?.name ?? '');
+                                void openDatabaseNode(conn, db.name);
+                              }}
                               onContextMenu={(e) => {
+                                selectTreeNode(dbNodeKey, 'database', connId, db.name, cache?.schemas[0]?.name ?? '');
                                 const defSchema = cache?.schemas[0]?.name ?? '';
                                 const opened = openedDatabases[dbKey];
                                 const items: Array<{ label: string; danger?: boolean; divider?: boolean; onClick: () => void }> = [
@@ -1532,9 +2080,9 @@ export function NavigationTree() {
                                 }
                                 showTreeMenu(e, items);
                               }}
-                              className={`group flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
+                              className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer ${
                                 isDbOpen ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
-                              }`}
+                              } ${selectedRowClass(dbNodeKey)}`}
                             >
                               {loadingKeys[dbNodeKey] ? (
                                 <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-primary)] shrink-0" />
@@ -1609,8 +2157,28 @@ export function NavigationTree() {
                                       return (
                                         <div key={sch.name}>
                                           <div
-                                            onClick={() => void handleToggleSchema(dbKey, sch.name)}
+                                            draggable
+                                            onDragStart={(e) => {
+                                              e.stopPropagation();
+                                              setTreeObjectDragData(
+                                                e.dataTransfer,
+                                                {
+                                                  kind: 'schema',
+                                                  connId,
+                                                  driver: conn.driver,
+                                                  database: db.name,
+                                                  schema: sch.name,
+                                                  name: sch.name,
+                                                },
+                                                dialectSpecById.get(conn.driver),
+                                              );
+                                            }}
+                                            onClick={() => {
+                                              selectTreeNode(schNodeKey, 'schema', connId, db.name, sch.name);
+                                              void handleToggleSchema(dbKey, sch.name);
+                                            }}
                                             onContextMenu={(e) => {
+                                              selectTreeNode(schNodeKey, 'schema', connId, db.name, sch.name);
                                               const opened = openedDatabases[dbKey];
                                               if (!opened) return;
                                               showTreeMenu(e, [
@@ -1661,7 +2229,7 @@ export function NavigationTree() {
                                                 },
                                               ]);
                                             }}
-                                            className="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer text-xs text-[var(--text-secondary)]"
+                                            className={`flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer text-xs text-[var(--text-secondary)] ${selectedRowClass(schNodeKey)}`}
                                           >
                                             {loadingKeys[schNodeKey] ? (
                                               <Loader2 className="w-3 h-3 animate-spin shrink-0" />
@@ -1724,6 +2292,53 @@ export function NavigationTree() {
 
       {/* 对象运维安全 DDL 预览确认弹窗 */}
       <ObjectOpsModal target={opTarget} onClose={() => setOpTarget(null)} />
+
+      {/* 已保存 ER 图重命名弹窗 */}
+      <Modal
+        open={Boolean(renamingER)}
+        onOpenChange={(open) => {
+          if (!open) setRenamingER(null);
+        }}
+        title="重命名 ER 关系图"
+        widthClass="max-w-sm"
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs text-[var(--text-secondary)] mb-1">新名称</label>
+            <input
+              type="text"
+              autoFocus
+              value={renamingER?.name ?? ''}
+              onChange={(e) => setRenamingER((prev) => (prev ? { ...prev, name: e.target.value } : null))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleConfirmRenameER();
+                }
+              }}
+              placeholder="输入 ER 图名称..."
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRenamingER(null)}
+              className="px-3 py-1.5 rounded text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={renamingER?.saving}
+              onClick={() => void handleConfirmRenameER()}
+              className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white disabled:opacity-50 cursor-pointer"
+            >
+              {renamingER?.saving ? '保存中...' : '确认重命名'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </aside>
   );
 }

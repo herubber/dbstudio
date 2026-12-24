@@ -1474,6 +1474,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schema/er/saved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出已保存的 ER 关系图摘要（支持按连接/库/模式/关键词过滤） */
+        get: operations["listSavedERDiagrams"];
+        put?: never;
+        /** 命名保存、覆盖更新或重命名 ER 关系图 */
+        post: operations["saveERDiagram"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取指定已保存 ER 关系图的完整画布与连线快照 */
+        get: operations["getSavedERDiagram"];
+        put?: never;
+        post?: never;
+        /** 删除指定的已保存 ER 关系图 */
+        delete: operations["deleteSavedERDiagram"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schema/object/preview": {
         parameters: {
             query?: never;
@@ -1740,6 +1776,23 @@ export interface paths {
         put?: never;
         /** 按当前方言及数据库版本生成新建存储过程/函数/触发器模板 */
         post: operations["generateRoutineTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 空闲态切换当前会话默认模式（PG/Kingbase 同步 search_path，Oracle/DM 同步 CURRENT_SCHEMA） */
+        post: operations["setSessionSchema"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2472,6 +2525,7 @@ export interface components {
             nullable: boolean;
             /** Format: int64 */
             ordinal: number;
+            original_name?: string;
         };
         ColumnDiffStat: {
             column: string;
@@ -2643,6 +2697,7 @@ export interface components {
             elapsed_ms: number;
             items: components["schemas"]["CompletionItem"][];
             prefix: string;
+            truncated?: boolean;
         };
         ConnTestResult: {
             /** @description 能力清单 */
@@ -3058,6 +3113,9 @@ export interface components {
             closed_session_ids: string[];
             deleted: boolean;
         };
+        DeleteSavedERDiagramResponseBody: {
+            deleted: boolean;
+        };
         DeleteSnippetResponseBody: {
             deleted: boolean;
         };
@@ -3223,6 +3281,8 @@ export interface components {
             live_functions: components["schemas"]["LiveFunctionInfo"][];
             live_keywords: string[];
             routines: components["schemas"]["RoutineInfo"][];
+            schema?: string;
+            schemas: string[];
             server_version?: string;
             server_version_short?: string;
             session_id: string;
@@ -3304,6 +3364,7 @@ export interface components {
             server_version?: string;
             server_version_short?: string;
             snippets: components["schemas"]["DialectSnippet"][];
+            unquoted_fold: string;
         };
         EvaluatedFunctionDoc: {
             category: string;
@@ -3532,10 +3593,13 @@ export interface components {
         };
         IndexDef: {
             columns: string[];
+            comment?: string;
+            concurrently?: boolean;
             index_type?: string;
             name: string;
             primary: boolean;
             unique: boolean;
+            where?: string;
         };
         InspectCompareTablesRequest: {
             refresh?: boolean;
@@ -3562,6 +3626,9 @@ export interface components {
         };
         ListHistoryResponseBody: {
             items: components["schemas"]["SQLHistoryEntry"][];
+        };
+        ListSavedERDiagramsResponseBody: {
+            items: components["schemas"]["SavedERDiagramSummary"][];
         };
         ListSnippetsResponseBody: {
             items: components["schemas"]["SQLSnippet"][];
@@ -3657,6 +3724,7 @@ export interface components {
             database: string;
             dialect: string;
             mode: string;
+            schema?: string;
             server_version: string;
             session_id: string;
             tx: components["schemas"]["TxSnapshot"];
@@ -3675,6 +3743,8 @@ export interface components {
             owner_client_id?: string;
             /** @description 可选：未保存配置直连 */
             profile?: components["schemas"]["ConnectionProfile"];
+            /** @description 可选：目标默认模式名（PG/Kingbase/Oracle/DM 建连后自动同步搜索路径） */
+            schema?: string;
             /** @description 可选：页签指定会话 ID（刷新/重连时用于同 ID 收养） */
             session_id?: string;
         };
@@ -4101,6 +4171,77 @@ export interface components {
              */
             mode: "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
         };
+        SaveERDiagramRequestBody: {
+            /** @description 归属连接 ID */
+            conn_id?: string;
+            /** @description 归属连接名称 */
+            conn_name?: string;
+            /** @description 归属数据库名 */
+            database?: string;
+            /** @description 可选：ER 图用途说明 */
+            description?: string;
+            /** @description 数据库方言 */
+            driver?: string;
+            /**
+             * Format: int64
+             * @description 连线数量（含物理外键与自定义连线）
+             */
+            edge_count?: number;
+            /** @description 可选：传入已有 ID 时执行覆盖更新或重命名 */
+            id?: string;
+            /** @description ER 图保存名称 */
+            name: string;
+            /**
+             * Format: int64
+             * @description 表节点数量
+             */
+            node_count?: number;
+            /** @description ER 画布快照 JSON（仅重命名时可留空以保留原画布） */
+            payload_json?: string;
+            /** @description 归属模式名 */
+            schema?: string;
+        };
+        SavedERDiagram: {
+            conn_id?: string;
+            conn_name?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            database?: string;
+            description?: string;
+            driver?: string;
+            /** Format: int64 */
+            edge_count: number;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            node_count: number;
+            owner_user_id?: string;
+            owner_username?: string;
+            payload_json: string;
+            schema?: string;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
+        SavedERDiagramSummary: {
+            conn_id?: string;
+            conn_name?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            database?: string;
+            description?: string;
+            driver?: string;
+            /** Format: int64 */
+            edge_count: number;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            node_count: number;
+            owner_user_id?: string;
+            owner_username?: string;
+            schema?: string;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
         SavepointRequestBody: {
             /** @description 保存点名称（留空则自动生成 sp_N） */
             name?: string;
@@ -4225,12 +4366,17 @@ export interface components {
             /** Format: int64 */
             orphan_until_ms?: number;
             orphaned: boolean;
+            schema?: string;
             server_version?: string;
             session_id: string;
             tx: components["schemas"]["TxSnapshot"];
         };
         SessionsListResponseBody: {
             sessions: components["schemas"]["SessionSummary"][];
+        };
+        SetSessionSchemaRequestBody: {
+            /** @description 要切换的目标模式名（为空时重置） */
+            schema: string;
         };
         Spec: {
             analysis_only: boolean;
@@ -7767,6 +7913,141 @@ export interface operations {
             };
         };
     };
+    listSavedERDiagrams: {
+        parameters: {
+            query?: {
+                /** @description 可选：按连接 ID 过滤 */
+                conn_id?: string;
+                /** @description 可选：按数据库名过滤 */
+                database?: string;
+                /** @description 可选：按模式名过滤 */
+                schema?: string;
+                /** @description 可选：按名称、备注、库名或模式名搜索 */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSavedERDiagramsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    saveERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveERDiagramRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedERDiagram"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSavedERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedERDiagram"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteSavedERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteSavedERDiagramResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     previewObjectOp: {
         parameters: {
             query?: never;
@@ -8307,6 +8588,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    setSessionSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSessionSchemaRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSummary"];
                 };
             };
             /** @description Error */
