@@ -2,6 +2,44 @@
 
 本项目遵循语义化版本规范。
 
+## [0.2.0] - 2026-12-24
+
+重量级功能迭代版本：交付存储过程 IDE 与源码级单步调试器、统一认证与内置 MCP 服务、跨方言向量索引与离线 GIS 预览、ER 关系图/可视化建表全面增强以及 SQL 智能提示语义图标升级。
+
+### 核心特性
+
+- **存储过程工作台（Routine Studio）与源码级单步调试器**
+  - 新增 `internal/routine` 领域引擎：支持多方言/版本模板、精确行列编译诊断、IN/OUT/INOUT 多结果集参数化试跑及事务回滚沙箱。
+  - 新增 `internal/debugger` 双连接调试状态机：支持 PostgreSQL / KingbaseES / openGauss（`pldbgapi` / `dbe_pldebugger`）、Oracle / 达梦 DM8（`DBMS_DEBUG`）与 MySQL / MariaDB（可选沙箱插桩单步与自动清理）。
+  - Web Routine Studio IDE：集成 CodeMirror 6 断点槽、当前行高亮、编译错误波浪线、变量监视与改值、调用栈、线上源码 Diff 视图与实时 Notice / `DBMS_OUTPUT` 输出；驱动层补充 SSH `keyboard-interactive` 认证回退。
+- **访问安全、AI 智能建连与内置 MCP 服务**
+  - 统一多账号与单密码访问认证体系，内置四维防爆破保护（IP / 账号限流与锁定、可信反向代理真实 IP 链解析、跨站 WebSocket 劫持拦截）。
+  - 新增 AI 建连解析（支持直接粘贴 JDBC / DSN 连接串或自然语言描述一键生成连接配置），新增本机 Antigravity CLI（`agy`）AI 供应商支持。
+  - 内置只读 MCP 服务（`dbstudio mcp` / Streamable HTTP Bearer Token），支持主流 AI 编程客户端安全查询连接清单、表结构/DDL、存储过程源码、执行计划及受限只读 SQL。
+  - 文件上传链路升级为纯流式 `MultipartReader`，消除大文件导入内存峰值。
+- **可视化设计表、跨方言向量索引与离线 GIS 全链路**
+  - 表设计器新增表空间、表选项、生成列、模板建表、索引与安全改名，完整支持分区主表与 `PARTITION OF` 子表设计，对象树支持自动收纳分区子表。
+  - 新增跨方言向量类型与 HNSW / IVFFlat 向量索引支持（KingbaseES / pgvector / MySQL / MariaDB / TiDB / OceanBase / Oracle）以及 100% 离线纯 SVG 空间几何（GIS）图形可视化与结果网格增强。
+- **离线 ER 关系图全面增强**
+  - 新增可点击居中与拖动漫游的小地图（MiniMap）、分组框仅标题栏拖动且内部事件穿透、元件条拖放/点画拉框双模切换、冗长数据类型智能简写。
+  - 新增防重叠可调自定义连线、多字段联动高亮 / Shift 合并、标注与布局持久化，打通「从自定义连线一键创建真实物理外键」闭环。
+- **SQL 智能编写与主题交互打磨**
+  - SQL 补全与树对象拖拽引号优化；智能提示左侧默认 Unicode 字符升级为与对象树统一配色的 11 类离线 SVG 语义图标（自动识别主键 `PK`）。
+  - 内置 F1 可检索离线快捷帮助中心（Quick Help）。
+  - 反向代理长连接保活与自愈加固：服务端 30s WS Ping、客户端 20s 心跳与 50s 僵死断链重连、页面唤醒重连、断链后全页签会话自动收养与空闲非事务 DB 物理连接自动重连。
+
+### 问题修复
+
+- 修复自定义连线点击添加字段对时空白占位行被过滤导致无响应的问题。
+- 全局配置 `color-scheme` 与 `<select>/<option>` 主题配色，解决暗色模式下原生下拉菜单白底白字看不清的问题。
+
+## [0.1.1] - 2026-12-14
+
+### 问题修复与构建加固
+
+- 修复非 TTY CI 环境下 `scripts/package.sh` 中 `printf` 参数解析问题，并补齐 CI 非交互式离线打包烟雾测试。
+- 校正 Apache-2.0 协议文本，对齐 Go 1.27+ 文档与 CI 镜像/工具链配置（`GOTOOLCHAIN=auto`）。
+
 ## [0.1.0] - 2026-12-13
 
 首个公开发布版本，完整交付跨数据库查询分析、可视化建模、双向异构比对割接、DBA 运维与 AI 助手全链路能力。
