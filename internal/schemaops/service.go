@@ -85,7 +85,12 @@ func (s *Service) PreviewTableDesign(
 	if strings.TrimSpace(desired.Name) == "" {
 		return DDLPlan{}, core.NewError(core.CodeBadRequest, "表名不能为空", nil)
 	}
-	if len(desired.Columns) == 0 {
+	isPartChild := desired.Partition != nil && strings.EqualFold(strings.TrimSpace(desired.Partition.Mode), "child")
+	if isPartChild {
+		if strings.TrimSpace(desired.Partition.ParentTable) == "" {
+			return DDLPlan{}, core.NewError(core.CodeBadRequest, "分区子表必须指定父分区表", nil)
+		}
+	} else if len(desired.Columns) == 0 {
 		return DDLPlan{}, core.NewError(core.CodeBadRequest, "表至少需要定义一列", nil)
 	}
 	opts, _, err := s.resolveEmitOptions(ctx, sessionID, quoteMode)
@@ -219,6 +224,12 @@ func (s *Service) PreviewObjectOp(
 		}
 		cp := *ts
 		cp.Name = newName
+		// 复制分区主表结构时清空原表的具体子分区列表，避免与原表子分区重名冲突
+		if cp.Partition != nil {
+			partCopy := *cp.Partition
+			partCopy.Partitions = nil
+			cp.Partition = &partCopy
+		}
 		// 调整复制表的二级索引名称，避免同库/同模式索引重名报错
 		newIdxs := make([]catalog.IndexDef, 0, len(cp.Indexes))
 		for i, idx := range cp.Indexes {

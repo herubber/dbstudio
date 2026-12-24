@@ -92,26 +92,91 @@ func (postgresProvider) ListSchemas(ctx context.Context, conn driver.Conn) ([]Sc
 	return out, nil
 }
 
+func (postgresProvider) ListTablespaces(ctx context.Context, conn driver.Conn) ([]TablespaceInfo, error) {
+	rows, err := queryAllRows(ctx, conn, `
+		SELECT spcname,
+		       COALESCE(pg_catalog.pg_get_userbyid(spcowner), ''),
+		       COALESCE(pg_catalog.pg_tablespace_location(oid), ''),
+		       COALESCE(pg_catalog.shobj_description(oid, 'pg_tablespace'), '')
+		FROM pg_catalog.pg_tablespace
+		WHERE spcname <> 'pg_global'
+		ORDER BY CASE WHEN spcname = 'pg_default' THEN 0 ELSE 1 END, spcname
+	`)
+	if err != nil {
+		// 降级兼容受限权限账号或旧版 PG/Kingbase
+		rows, err = queryAllRows(ctx, conn, `
+			SELECT spcname
+			FROM pg_catalog.pg_tablespace
+			WHERE spcname <> 'pg_global'
+			ORDER BY CASE WHEN spcname = 'pg_default' THEN 0 ELSE 1 END, spcname
+		`)
+		if err != nil {
+			return []TablespaceInfo{}, nil
+		}
+	}
+	out := make([]TablespaceInfo, 0, len(rows))
+	for _, r := range rows {
+		name := strings.TrimSpace(valStr(r, 0))
+		if name == "" {
+			continue
+		}
+		out = append(out, TablespaceInfo{
+			Name:     name,
+			Owner:    strings.TrimSpace(valStr(r, 1)),
+			Location: strings.TrimSpace(valStr(r, 2)),
+			Comment:  strings.TrimSpace(valStr(r, 3)),
+		})
+	}
+	return out, nil
+}
+
 func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema string) ([]TableSummary, error) {
 	schExpr := "current_schema()"
 	if strings.TrimSpace(schema) != "" {
 		schExpr = "'" + escSQL(schema) + "'"
 	}
-	// 直查 pg_class + pg_namespace，彻底绕开 KingbaseES information_schema.tables table_type_enum 无 MATVIEW 的报错坑
-	rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT n.nspname,
-		       c.relname,
-		       c.relkind::text,
-		       COALESCE(obj_description(c.oid, 'pg_class'), ''),
-		       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END
-		FROM pg_catalog.pg_class c
-		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = %s
-		  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-		ORDER BY c.relname
-	`, schExpr))
-	if err != nil {
-		return nil, err
+	verNum := pgServerVersionNum(ctx, conn)
+	var rows [][]core.Value
+	var err error
+	if verNum >= 100000 {
+		// 直查 pg_class + pg_namespace + pg_tablespace + pg_partitioned_table，兼顾表空间与分区主表识别
+		rows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT n.nspname,
+			       c.relname,
+			       c.relkind::text,
+			       COALESCE(obj_description(c.oid, 'pg_class'), ''),
+			       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END,
+			       COALESCE(ts.spcname, ''),
+			       COALESCE(pt.partstrat::text, '')
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = c.reltablespace
+			LEFT JOIN pg_catalog.pg_partitioned_table pt ON pt.partrelid = c.oid
+			WHERE n.nspname = %s
+			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+			ORDER BY c.relname
+		`, schExpr))
+	}
+	if verNum < 100000 || err != nil {
+		// PG 9.6 或精简权限降级：不联 pg_partitioned_table
+		rows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT n.nspname,
+			       c.relname,
+			       c.relkind::text,
+			       COALESCE(obj_description(c.oid, 'pg_class'), ''),
+			       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END,
+			       COALESCE(ts.spcname, ''),
+			       ''
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = c.reltablespace
+			WHERE n.nspname = %s
+			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+			ORDER BY c.relname
+		`, schExpr))
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := make([]TableSummary, 0, len(rows))
 	for _, r := range rows {
@@ -119,19 +184,24 @@ func (postgresProvider) ListTables(ctx context.Context, conn driver.Conn, schema
 		if name == "" {
 			continue
 		}
+		relKind := strings.TrimSpace(valStr(r, 2))
 		kind := KindTable
-		switch strings.TrimSpace(valStr(r, 2)) {
+		switch relKind {
 		case "v":
 			kind = KindView
 		case "m":
 			kind = KindMView
 		}
+		partStrat := pgPartStrategyName(valStr(r, 6))
 		out = append(out, TableSummary{
-			Schema:        valStr(r, 0),
-			Name:          name,
-			Kind:          kind,
-			Comment:       valStr(r, 3),
-			EstimatedRows: valInt64Ptr(r, 4),
+			Schema:            valStr(r, 0),
+			Name:              name,
+			Kind:              kind,
+			Comment:           valStr(r, 3),
+			EstimatedRows:     valInt64Ptr(r, 4),
+			Tablespace:        strings.TrimSpace(valStr(r, 5)),
+			IsPartitioned:     relKind == "p",
+			PartitionStrategy: partStrat,
 		})
 	}
 	return out, nil
@@ -148,26 +218,49 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	}
 	escTable := escSQL(table)
 
-	// 1. 表 OID 与基础信息（优先精确匹配大小写，未命中时再忽略大小写回退，兼顾驼峰表名补全）
+	// 1. 表 OID 与基础信息（含表空间、UNLOGGED 持久性、reloptions 存储参数与分区标志）
+	verNum := pgServerVersionNum(ctx, conn)
+	isPartSelect := "false"
+	if verNum >= 100000 {
+		isPartSelect = "c.relispartition"
+	}
 	tRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
-		SELECT c.oid::bigint, n.nspname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), ''), c.relname
+		SELECT c.oid::bigint,
+		       n.nspname,
+		       c.relkind::text,
+		       COALESCE(obj_description(c.oid, 'pg_class'), ''),
+		       c.relname,
+		       COALESCE(ts.spcname, ''),
+		       c.relpersistence::text,
+		       COALESCE(array_to_string(c.reloptions, chr(31)), ''),
+		       %s
 		FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = c.reltablespace
 		WHERE n.nspname = %s AND c.relname = '%s'
 		  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-	`, schExpr, escTable))
+	`, isPartSelect, schExpr, escTable))
 	if err != nil {
 		return nil, err
 	}
 	if len(tRows) == 0 {
 		tRows, err = queryAllRows(ctx, conn, fmt.Sprintf(`
-			SELECT c.oid::bigint, n.nspname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), ''), c.relname
+			SELECT c.oid::bigint,
+			       n.nspname,
+			       c.relkind::text,
+			       COALESCE(obj_description(c.oid, 'pg_class'), ''),
+			       c.relname,
+			       COALESCE(ts.spcname, ''),
+			       c.relpersistence::text,
+			       COALESCE(array_to_string(c.reloptions, chr(31)), ''),
+			       %s
 			FROM pg_catalog.pg_class c
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = c.reltablespace
 			WHERE n.nspname = %s AND LOWER(c.relname) = LOWER('%s')
 			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
 			LIMIT 1
-		`, schExpr, escTable))
+		`, isPartSelect, schExpr, escTable))
 		if err != nil {
 			return nil, err
 		}
@@ -183,8 +276,9 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 
 	relOID := valStr(tRows[0], 0)
 	resolvedSchema := valStr(tRows[0], 1)
+	relKind := strings.TrimSpace(valStr(tRows[0], 2))
 	kind := KindTable
-	switch strings.TrimSpace(valStr(tRows[0], 2)) {
+	switch relKind {
 	case "v":
 		kind = KindView
 	case "m":
@@ -192,9 +286,14 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 	}
 	ts := initEmptyTableSchema(resolvedSchema, table, kind)
 	ts.Comment = valStr(tRows[0], 3)
+	ts.Tablespace = strings.TrimSpace(valStr(tRows[0], 5))
+	ts.Unlogged = strings.EqualFold(strings.TrimSpace(valStr(tRows[0], 6)), "u")
+	if opts := parsePGStorageOptions(valStr(tRows[0], 7)); len(opts) > 0 {
+		ts.StorageParams = opts
+	}
+	relIsPartition := valBool(tRows[0], 8)
 
 	// 2. 权威列信息（直查 pg_attribute + format_type，免疫 Kingbase character_maximum_length=-1 坑，同时兼容 PG 9.6 无 attidentity）
-	verNum := pgServerVersionNum(ctx, conn)
 	identitySelect := "''"
 	if verNum >= 100000 {
 		identitySelect = "a.attidentity::text"
@@ -269,7 +368,7 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		}
 	}
 
-	// 4. 索引（含唯一索引、表达式索引、条件索引 WHERE 与注释，跳过已计入 PrimaryKey 的主键索引）
+	// 4. 索引（含唯一索引、表达式索引、条件索引 WHERE、表空间与注释，跳过已计入 PrimaryKey 的主键索引）
 	idxRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT ic.relname,
 		       ix.indisunique,
@@ -286,10 +385,12 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
 		       ),
 		       COALESCE(pg_catalog.pg_get_expr(ix.indpred, ix.indrelid), ''),
-		       COALESCE(pg_catalog.obj_description(ic.oid, 'pg_class'), '')
+		       COALESCE(pg_catalog.obj_description(ic.oid, 'pg_class'), ''),
+		       COALESCE(its.spcname, '')
 		FROM pg_catalog.pg_index ix
 		JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
 		JOIN pg_catalog.pg_am am ON am.oid = ic.relam
+		LEFT JOIN pg_catalog.pg_tablespace its ON its.oid = ic.reltablespace
 		WHERE ix.indrelid = %s AND NOT ix.indisprimary
 		ORDER BY ic.relname
 	`, relOID))
@@ -311,13 +412,14 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 				continue
 			}
 			ts.Indexes = append(ts.Indexes, IndexDef{
-				Name:      name,
-				Columns:   cols,
-				Unique:    valBool(r, 1),
-				Primary:   valBool(r, 2),
-				IndexType: valStr(r, 3),
-				Where:     strings.TrimSpace(valStr(r, 5)),
-				Comment:   strings.TrimSpace(valStr(r, 6)),
+				Name:       name,
+				Columns:    cols,
+				Unique:     valBool(r, 1),
+				Primary:    valBool(r, 2),
+				IndexType:  valStr(r, 3),
+				Where:      strings.TrimSpace(valStr(r, 5)),
+				Tablespace: strings.TrimSpace(valStr(r, 7)),
+				Comment:    strings.TrimSpace(valStr(r, 6)),
 			})
 		}
 	}
@@ -394,7 +496,238 @@ func (postgresProvider) IntrospectTable(ctx context.Context, conn driver.Conn, s
 		}
 	}
 
+	// 8. 声明式分区自省（PG 10+ / KingbaseES V8/V9）：同时支持分区主表 (relkind='p') 与分区子表 (relispartition=true)
+	if verNum >= 100000 {
+		if relKind == "p" {
+			partDef := &TablePartitionDef{
+				Mode:       "parent",
+				Partitions: []PartitionChildDef{},
+			}
+			if pkRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+				SELECT COALESCE(pt.partstrat::text, ''), COALESCE(pg_catalog.pg_get_partkeydef(%s::oid), '')
+				FROM pg_catalog.pg_partitioned_table pt
+				WHERE pt.partrelid = %s
+			`, relOID, relOID)); err == nil && len(pkRows) > 0 {
+				strat := pgPartStrategyName(valStr(pkRows[0], 0))
+				defStrat, expr := parsePGPartitionKeyDef(valStr(pkRows[0], 1))
+				if strat == "" {
+					strat = defStrat
+				}
+				partDef.Strategy = strat
+				partDef.Expression = expr
+			}
+			if childRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+				SELECT cn.nspname,
+				       cc.relname,
+				       COALESCE(pg_catalog.pg_get_expr(cc.relpartbound, cc.oid), ''),
+				       COALESCE(cts.spcname, '')
+				FROM pg_catalog.pg_inherits i
+				JOIN pg_catalog.pg_class cc ON cc.oid = i.inhrelid
+				JOIN pg_catalog.pg_namespace cn ON cn.oid = cc.relnamespace
+				LEFT JOIN pg_catalog.pg_tablespace cts ON cts.oid = cc.reltablespace
+				WHERE i.inhparent = %s
+				ORDER BY cn.nspname, cc.relname
+			`, relOID)); err == nil {
+				for _, cr := range childRows {
+					cname := strings.TrimSpace(valStr(cr, 1))
+					if cname == "" {
+						continue
+					}
+					rawBound := strings.TrimSpace(valStr(cr, 2))
+					bKind, rFrom, rTo, lVals, hMod, hRem := parsePGPartitionBound(rawBound)
+					partDef.Partitions = append(partDef.Partitions, PartitionChildDef{
+						Schema:        strings.TrimSpace(valStr(cr, 0)),
+						Name:          cname,
+						BoundKind:     bKind,
+						RangeFrom:     rFrom,
+						RangeTo:       rTo,
+						ListValues:    lVals,
+						HashModulus:   hMod,
+						HashRemainder: hRem,
+						BoundExpr:     rawBound,
+						Tablespace:    strings.TrimSpace(valStr(cr, 3)),
+						Existing:      true,
+					})
+				}
+			}
+			ts.Partition = partDef
+		} else if relIsPartition {
+			if pRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+				SELECT pn.nspname,
+				       pc.relname,
+				       COALESCE(pt.partstrat::text, ''),
+				       COALESCE(pg_catalog.pg_get_expr(cc.relpartbound, cc.oid), '')
+				FROM pg_catalog.pg_inherits i
+				JOIN pg_catalog.pg_class cc ON cc.oid = i.inhrelid
+				JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
+				JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+				LEFT JOIN pg_catalog.pg_partitioned_table pt ON pt.partrelid = pc.oid
+				WHERE i.inhrelid = %s
+				LIMIT 1
+			`, relOID)); err == nil && len(pRows) > 0 {
+				rawBound := strings.TrimSpace(valStr(pRows[0], 3))
+				bKind, rFrom, rTo, lVals, hMod, hRem := parsePGPartitionBound(rawBound)
+				ts.Partition = &TablePartitionDef{
+					Mode:          "child",
+					Strategy:      pgPartStrategyName(valStr(pRows[0], 2)),
+					ParentSchema:  strings.TrimSpace(valStr(pRows[0], 0)),
+					ParentTable:   strings.TrimSpace(valStr(pRows[0], 1)),
+					BoundKind:     bKind,
+					RangeFrom:     rFrom,
+					RangeTo:       rTo,
+					ListValues:    lVals,
+					HashModulus:   hMod,
+					HashRemainder: hRem,
+					BoundExpr:     rawBound,
+				}
+			}
+		}
+	}
+
 	return ts, nil
+}
+
+func pgPartStrategyName(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "r", "range":
+		return "RANGE"
+	case "l", "list":
+		return "LIST"
+	case "h", "hash":
+		return "HASH"
+	default:
+		return ""
+	}
+}
+
+func parsePGStorageOptions(raw string) []StorageParam {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, "\x1f")
+	out := make([]StorageParam, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if eq := strings.IndexByte(p, '='); eq > 0 {
+			out = append(out, StorageParam{
+				Key:   strings.TrimSpace(p[:eq]),
+				Value: strings.TrimSpace(p[eq+1:]),
+			})
+		}
+	}
+	return out
+}
+
+func parsePGPartitionKeyDef(def string) (strategy, expr string) {
+	s := strings.TrimSpace(def)
+	if s == "" {
+		return "", ""
+	}
+	openIdx := strings.IndexByte(s, '(')
+	closeIdx := strings.LastIndexByte(s, ')')
+	if openIdx <= 0 || closeIdx <= openIdx {
+		return strings.ToUpper(s), ""
+	}
+	return strings.ToUpper(strings.TrimSpace(s[:openIdx])), strings.TrimSpace(s[openIdx+1 : closeIdx])
+}
+
+// extractParenGroup 从 s[start:]（start 处为 '('）提取完整配对括号内内容及右括号索引
+func extractParenGroup(s string, start int) (inner string, endIdx int, ok bool) {
+	if start < 0 || start >= len(s) || s[start] != '(' {
+		return "", -1, false
+	}
+	depth := 0
+	inSingle := false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' {
+			if inSingle && i+1 < len(s) && s[i+1] == '\'' {
+				i++
+				continue
+			}
+			inSingle = !inSingle
+			continue
+		}
+		if inSingle {
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[start+1 : i]), i, true
+			}
+		}
+	}
+	return "", -1, false
+}
+
+var pgHashModRe = regexp.MustCompile(`(?i)modulus\s+(\d+)`)
+var pgHashRemRe = regexp.MustCompile(`(?i)remainder\s+(\d+)`)
+
+// parsePGPartitionBound 解析 PG pg_get_expr(relpartbound, oid) 边界表达式为结构化字段
+func parsePGPartitionBound(raw string) (kind, rangeFrom, rangeTo, listValues string, hashMod, hashRem int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", "", "", 0, 0
+	}
+	upper := strings.ToUpper(s)
+	if upper == "DEFAULT" {
+		return "default", "", "", "", 0, 0
+	}
+	body := s
+	if strings.HasPrefix(upper, "FOR VALUES ") {
+		body = strings.TrimSpace(s[len("FOR VALUES "):])
+		upper = strings.ToUpper(body)
+	}
+	switch {
+	case strings.HasPrefix(upper, "FROM"):
+		rest := strings.TrimSpace(body[len("FROM"):])
+		fromInner, endIdx, ok := extractParenGroup(rest, strings.IndexByte(rest, '('))
+		if !ok {
+			return "raw", "", "", "", 0, 0
+		}
+		afterFrom := strings.TrimSpace(rest[endIdx+1:])
+		if !strings.HasPrefix(strings.ToUpper(afterFrom), "TO") {
+			return "raw", "", "", "", 0, 0
+		}
+		toRest := strings.TrimSpace(afterFrom[len("TO"):])
+		toInner, _, ok2 := extractParenGroup(toRest, strings.IndexByte(toRest, '('))
+		if !ok2 {
+			return "raw", "", "", "", 0, 0
+		}
+		return "range", fromInner, toInner, "", 0, 0
+	case strings.HasPrefix(upper, "IN"):
+		rest := strings.TrimSpace(body[len("IN"):])
+		inInner, _, ok := extractParenGroup(rest, strings.IndexByte(rest, '('))
+		if !ok {
+			return "raw", "", "", "", 0, 0
+		}
+		return "list", "", "", inInner, 0, 0
+	case strings.HasPrefix(upper, "WITH"):
+		rest := strings.TrimSpace(body[len("WITH"):])
+		withInner, _, ok := extractParenGroup(rest, strings.IndexByte(rest, '('))
+		if !ok {
+			return "raw", "", "", "", 0, 0
+		}
+		mm := pgHashModRe.FindStringSubmatch(withInner)
+		rm := pgHashRemRe.FindStringSubmatch(withInner)
+		if len(mm) == 2 && len(rm) == 2 {
+			mVal, err1 := strconv.Atoi(mm[1])
+			rVal, err2 := strconv.Atoi(rm[1])
+			if err1 == nil && err2 == nil {
+				return "hash", "", "", "", mVal, rVal
+			}
+		}
+		return "raw", "", "", "", 0, 0
+	default:
+		return "raw", "", "", "", 0, 0
+	}
 }
 
 func pgFKAction(code string) string {

@@ -322,3 +322,42 @@ func TestSQLitePartialIndexIntrospection(t *testing.T) {
 		t.Fatalf("条件索引自省结果不符预期: %+v", ts.Indexes[0])
 	}
 }
+
+func TestPGPartitionAndStorageParsers(t *testing.T) {
+	// 1. 存储参数解析
+	opts := parsePGStorageOptions("fillfactor=80\x1fautovacuum_enabled=true")
+	if len(opts) != 2 || opts[0].Key != "fillfactor" || opts[0].Value != "80" || opts[1].Key != "autovacuum_enabled" || opts[1].Value != "true" {
+		t.Fatalf("parsePGStorageOptions 结果不符: %+v", opts)
+	}
+
+	// 2. 分区键解析
+	strat, expr := parsePGPartitionKeyDef("RANGE (insert_time)")
+	if strat != "RANGE" || expr != "insert_time" {
+		t.Fatalf("parsePGPartitionKeyDef(RANGE) = (%q, %q)", strat, expr)
+	}
+	strat2, expr2 := parsePGPartitionKeyDef("HASH (tenant_id, date_trunc('month', created_at))")
+	if strat2 != "HASH" || expr2 != "tenant_id, date_trunc('month', created_at)" {
+		t.Fatalf("parsePGPartitionKeyDef(HASH) = (%q, %q)", strat2, expr2)
+	}
+
+	// 3. 分区边界解析（RANGE / LIST / HASH / DEFAULT）
+	kind, rf, rt, lv, hm, hr := parsePGPartitionBound("FOR VALUES FROM ('2026-01-01 00:00:00') TO ('2026-02-01 00:00:00')")
+	if kind != "range" || rf != "'2026-01-01 00:00:00'" || rt != "'2026-02-01 00:00:00'" {
+		t.Fatalf("RANGE 解析不符: kind=%q from=%q to=%q", kind, rf, rt)
+	}
+
+	kind, rf, rt, lv, hm, hr = parsePGPartitionBound("FOR VALUES IN ('CN', 'US', 'TO (test)')")
+	if kind != "list" || lv != "'CN', 'US', 'TO (test)'" {
+		t.Fatalf("LIST 解析不符: kind=%q list=%q", kind, lv)
+	}
+
+	kind, rf, rt, lv, hm, hr = parsePGPartitionBound("FOR VALUES WITH (modulus 4, remainder 2)")
+	if kind != "hash" || hm != 4 || hr != 2 {
+		t.Fatalf("HASH 解析不符: kind=%q mod=%d rem=%d", kind, hm, hr)
+	}
+
+	kind, _, _, _, _, _ = parsePGPartitionBound("DEFAULT")
+	if kind != "default" {
+		t.Fatalf("DEFAULT 解析不符: kind=%q", kind)
+	}
+}

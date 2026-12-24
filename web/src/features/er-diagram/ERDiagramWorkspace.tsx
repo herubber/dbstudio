@@ -6,7 +6,6 @@ import {
   Controls,
   Handle,
   MarkerType,
-  MiniMap,
   NodeResizeControl,
   Position,
   ReactFlow,
@@ -103,6 +102,7 @@ import {
   type EdgeLabelMode,
   type EdgePathType,
 } from './erEdges';
+import { ERMiniMap } from './ERMiniMap';
 import { apiClient } from '@/shared/api/client';
 import {
   extractApiError,
@@ -157,6 +157,13 @@ type ERCanvasNode = TableFlowNode | ERAnnotationNode;
 
 function isTableNode(node: ERCanvasNode | undefined | null): node is TableFlowNode {
   return Boolean(node && node.type === 'tableEntity');
+}
+
+function getMiniMapNodeColor(n: Node): string {
+  if (n.type === 'groupZone') return 'rgba(59, 130, 246, 0.35)';
+  if (n.type === 'textNote') return '#f59e0b';
+  if (n.type === 'shapeBadge') return '#06b6d4';
+  return (n.data as TableFlowNodeData | undefined)?.highlighted ? '#f59e0b' : '#3b82f6';
 }
 
 function isAnnotationNode(node: ERCanvasNode | undefined | null): node is ERAnnotationNode {
@@ -2991,14 +2998,11 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           >
             <Background gap={18} size={1} />
             <Controls />
-            <MiniMap
-              nodeColor={(n) => {
-                if (n.type === 'groupZone') return 'rgba(59, 130, 246, 0.35)';
-                if (n.type === 'textNote') return '#f59e0b';
-                if (n.type === 'shapeBadge') return '#06b6d4';
-                return (n.data as TableFlowNodeData)?.highlighted ? '#f59e0b' : '#3b82f6';
-              }}
-              maskColor={theme === 'dark' ? 'rgba(13, 17, 23, 0.7)' : 'rgba(245, 247, 250, 0.7)'}
+            <ERMiniMap
+              theme={theme}
+              minZoom={0.15}
+              maxZoom={2}
+              nodeColor={getMiniMapNodeColor}
             />
           </ReactFlow>
         )}

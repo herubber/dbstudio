@@ -41,6 +41,27 @@ func (mysqlProvider) ListSchemas(_ context.Context, _ driver.Conn) ([]SchemaInfo
 	return []SchemaInfo{}, nil
 }
 
+func (mysqlProvider) ListTablespaces(ctx context.Context, conn driver.Conn) ([]TablespaceInfo, error) {
+	rows, err := queryAllRows(ctx, conn, `
+		SELECT DISTINCT TABLESPACE_NAME
+		FROM information_schema.FILES
+		WHERE TABLESPACE_NAME IS NOT NULL
+		  AND TABLESPACE_NAME <> ''
+		  AND TABLESPACE_NAME NOT LIKE 'innodb_%'
+		ORDER BY TABLESPACE_NAME
+	`)
+	if err != nil {
+		return []TablespaceInfo{}, nil
+	}
+	out := make([]TablespaceInfo, 0, len(rows))
+	for _, r := range rows {
+		if name := strings.TrimSpace(valStr(r, 0)); name != "" {
+			out = append(out, TablespaceInfo{Name: name})
+		}
+	}
+	return out, nil
+}
+
 func (mysqlProvider) ListTables(ctx context.Context, conn driver.Conn, schema string) ([]TableSummary, error) {
 	dbExpr := "DATABASE()"
 	if strings.TrimSpace(schema) != "" {
@@ -301,6 +322,56 @@ func (mysqlProvider) IntrospectTable(ctx context.Context, conn driver.Conn, sche
 					SQL:    valStr(r, 3),
 				})
 			}
+		}
+	}
+
+	// 7. 分区信息（information_schema.PARTITIONS，无分区或权限不足时静默跳过）
+	if partRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+		SELECT COALESCE(PARTITION_METHOD, ''),
+		       COALESCE(PARTITION_EXPRESSION, ''),
+		       COALESCE(PARTITION_NAME, ''),
+		       COALESCE(PARTITION_DESCRIPTION, '')
+		FROM information_schema.PARTITIONS
+		WHERE BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = '%s'
+		  AND PARTITION_NAME IS NOT NULL
+		ORDER BY PARTITION_ORDINAL_POSITION
+	`, dbExpr, escTable)); err == nil && len(partRows) > 0 {
+		method := strings.ToUpper(strings.TrimSpace(valStr(partRows[0], 0)))
+		expr := strings.TrimSpace(valStr(partRows[0], 1))
+		if method != "" {
+			partDef := &TablePartitionDef{
+				Mode:       "parent",
+				Strategy:   method,
+				Expression: expr,
+				Partitions: make([]PartitionChildDef, 0, len(partRows)),
+			}
+			for _, pr := range partRows {
+				pName := strings.TrimSpace(valStr(pr, 2))
+				pDesc := strings.TrimSpace(valStr(pr, 3))
+				if pName == "" {
+					continue
+				}
+				child := PartitionChildDef{
+					Name:      pName,
+					BoundExpr: pDesc,
+					Existing:  true,
+				}
+				switch {
+				case strings.HasPrefix(method, "RANGE"):
+					child.BoundKind = "range"
+					child.RangeTo = pDesc
+				case strings.HasPrefix(method, "LIST"):
+					child.BoundKind = "list"
+					child.ListValues = pDesc
+				default:
+					child.BoundKind = "hash"
+				}
+				partDef.Partitions = append(partDef.Partitions, child)
+			}
+			if strings.Contains(method, "HASH") || strings.Contains(method, "KEY") {
+				partDef.PartitionNum = len(partDef.Partitions)
+			}
+			ts.Partition = partDef
 		}
 	}
 

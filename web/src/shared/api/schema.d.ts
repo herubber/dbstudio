@@ -1867,6 +1867,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/tablespaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前实例可用表空间（PG / Kingbase / Oracle / 达梦 等） */
+        get: operations["listTablespaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/tx/autocommit": {
         parameters: {
             query?: never;
@@ -3598,6 +3615,7 @@ export interface components {
             index_type?: string;
             name: string;
             primary: boolean;
+            tablespace?: string;
             unique: boolean;
             where?: string;
         };
@@ -3802,6 +3820,21 @@ export interface components {
         };
         ParseConnectionResponse: {
             draft: components["schemas"]["ConnectionDraft"];
+        };
+        PartitionChildDef: {
+            bound_expr?: string;
+            bound_kind?: string;
+            existing?: boolean;
+            /** Format: int64 */
+            hash_modulus?: number;
+            /** Format: int64 */
+            hash_remainder?: number;
+            list_values?: string;
+            name: string;
+            range_from?: string;
+            range_to?: string;
+            schema?: string;
+            tablespace?: string;
         };
         PatchApplyRequest: {
             artifact_name?: string;
@@ -4491,6 +4524,10 @@ export interface components {
             /** @description 当前已登录用户身份摘要 */
             user?: components["schemas"]["Principal"];
         };
+        StorageParam: {
+            key: string;
+            value: string;
+        };
         StorageStatusResponseBody: {
             disk: components["schemas"]["DiskUsage"];
             /**
@@ -4569,6 +4606,26 @@ export interface components {
             quote_mode?: string;
             session_id: string;
         };
+        TablePartitionDef: {
+            bound_expr?: string;
+            bound_kind?: string;
+            expression?: string;
+            /** Format: int64 */
+            hash_modulus?: number;
+            /** Format: int64 */
+            hash_remainder?: number;
+            list_values?: string;
+            /** @enum {string} */
+            mode?: "" | "parent" | "child";
+            parent_schema?: string;
+            parent_table?: string;
+            /** Format: int64 */
+            partition_num?: number;
+            partitions?: components["schemas"]["PartitionChildDef"][] | null;
+            range_from?: string;
+            range_to?: string;
+            strategy?: string;
+        };
         TableRowOverride: {
             excluded_keys?: (unknown[] | null)[] | null;
             patched_rows?: components["schemas"]["DataRowPatchItem"][] | null;
@@ -4586,19 +4643,26 @@ export interface components {
             /** @enum {string} */
             kind: "table" | "view" | "mview";
             name: string;
+            partition?: components["schemas"]["TablePartitionDef"];
             primary_key: string[];
             schema?: string;
+            storage_params?: components["schemas"]["StorageParam"][] | null;
+            tablespace?: string;
             triggers: components["schemas"]["TriggerDef"][];
+            unlogged?: boolean;
         };
         TableSummary: {
             comment?: string;
             engine?: string;
             /** Format: int64 */
             estimated_rows?: number;
+            is_partitioned?: boolean;
             /** @enum {string} */
             kind: "table" | "view" | "mview";
             name: string;
+            partition_strategy?: string;
             schema?: string;
+            tablespace?: string;
         };
         TableSyncAudit: {
             /** Format: int64 */
@@ -4631,6 +4695,15 @@ export interface components {
         };
         TablesResponseBody: {
             tables: components["schemas"]["TableSummary"][];
+        };
+        TablespaceInfo: {
+            comment?: string;
+            location?: string;
+            name: string;
+            owner?: string;
+        };
+        TablespacesResponseBody: {
+            tablespaces: components["schemas"]["TablespaceInfo"][];
         };
         TaskPayload: {
             consistent_snapshot?: boolean;
@@ -8766,6 +8839,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TableSchema"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listTablespaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用侧会话唯一 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TablespacesResponseBody"];
                 };
             };
             /** @description Error */

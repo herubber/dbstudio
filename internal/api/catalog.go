@@ -22,6 +22,12 @@ type SchemasResponse struct {
 	}
 }
 
+type TablespacesResponse struct {
+	Body struct {
+		Tablespaces []catalog.TablespaceInfo `json:"tablespaces" nullable:"false"`
+	}
+}
+
 type SessionSchemaQuery struct {
 	SessionID string `path:"session_id" doc:"会话 ID"`
 	Schema    string `query:"schema" doc:"可选模式名（PG/Kingbase/MSSQL 等）"`
@@ -125,6 +131,25 @@ func (s *Server) registerCatalogRoutes() {
 		}
 		resp := &SchemasResponse{}
 		resp.Body.Schemas = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listTablespaces",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/tablespaces",
+		Summary:     "列出当前实例可用表空间（PG / Kingbase / Oracle / 达梦 等）",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionIDPath) (*TablespacesResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListTablespaces(ctx, req.SessionID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &TablespacesResponse{}
+		resp.Body.Tablespaces = list
 		return resp, nil
 	})
 

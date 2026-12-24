@@ -453,3 +453,199 @@ func TestSafeColumnRenameAcrossDialectsAndSQLite(t *testing.T) {
 		t.Fatalf("SQLite 整表重建重命名列数据丢失，期望 Alice，实际 %q", migrated)
 	}
 }
+
+func TestEmitTableOptionsTablespaceAndPartitionGolden(t *testing.T) {
+	// 1. PG / Kingbase：UNLOGGED + 分区主表 + WITH 参数 + TABLESPACE + 索引 TABLESPACE(在 WHERE 前) + 初始子分区 + 主键缺分区键告警
+	pgParent := catalog.TableSchema{
+		Schema:     "iam",
+		Name:       "audit_log",
+		Kind:       catalog.KindTable,
+		Comment:    "审计日志主表",
+		Tablespace: "ts_fast_ssd",
+		Unlogged:   true,
+		StorageParams: []catalog.StorageParam{
+			{Key: "fillfactor", Value: "80"},
+		},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "created_at", Ordinal: 2, DataType: "TIMESTAMP", Nullable: false},
+			{Name: "action", Ordinal: 3, DataType: "VARCHAR(64)", Nullable: false},
+		},
+		PrimaryKey: []string{"id"},
+		Indexes: []catalog.IndexDef{
+			{
+				Name:       "idx_audit_action",
+				Columns:    []string{"action"},
+				IndexType:  "BTREE",
+				Tablespace: "ts_idx",
+				Where:      "action <> 'PING'",
+			},
+		},
+		Partition: &catalog.TablePartitionDef{
+			Mode:       "parent",
+			Strategy:   "RANGE",
+			Expression: "created_at",
+			Partitions: []catalog.PartitionChildDef{
+				{
+					Name:       "audit_log_202601",
+					BoundKind:  "range",
+					RangeFrom:  "'2026-01-01'",
+					RangeTo:    "'2026-02-01'",
+					Tablespace: "ts_archive",
+				},
+				{
+					Name:      "audit_log_default",
+					BoundKind: "default",
+				},
+			},
+		},
+	}
+
+	pgPlan := EmitCreateTable(pgParent, EmitOptions{Dialect: core.DialectKingbase, QuoteMode: core.QuoteAuto})
+	pgJoined := strings.Join(pgPlan.Statements, "\n---\n")
+	for _, want := range []string{
+		"CREATE UNLOGGED TABLE iam.audit_log (",
+		") PARTITION BY RANGE (created_at) WITH (fillfactor = 80) TABLESPACE ts_fast_ssd",
+		"CREATE INDEX idx_audit_action ON iam.audit_log (action) TABLESPACE ts_idx WHERE action <> 'PING'",
+		"CREATE UNLOGGED TABLE iam.audit_log_202601 PARTITION OF iam.audit_log FOR VALUES FROM ('2026-01-01') TO ('2026-02-01') TABLESPACE ts_archive",
+		"CREATE UNLOGGED TABLE iam.audit_log_default PARTITION OF iam.audit_log DEFAULT",
+	} {
+		if !strings.Contains(pgJoined, want) {
+			t.Fatalf("PG 分区主表 DDL 缺少期望片段 %q\n实际输出:\n%s", want, pgJoined)
+		}
+	}
+	if len(pgPlan.Warnings) == 0 || !strings.Contains(pgPlan.Warnings[0], "created_at") {
+		t.Fatalf("PG 分区主表主键缺少分区键时应给出防呆告警，实际: %+v", pgPlan.Warnings)
+	}
+
+	// 2. PG / Kingbase：独立创建分区子表（PARTITION OF + HASH / LIST / RANGE + TABLESPACE）
+	pgChild := catalog.TableSchema{
+		Schema:     "iam",
+		Name:       "audit_log_p0",
+		Kind:       catalog.KindTable,
+		Comment:    "哈希分片 0",
+		Tablespace: "ts_data_0",
+		Partition: &catalog.TablePartitionDef{
+			Mode:          "child",
+			ParentSchema:  "iam",
+			ParentTable:   "audit_log_hash",
+			BoundKind:     "hash",
+			HashModulus:   4,
+			HashRemainder: 0,
+		},
+	}
+	childPlan := EmitCreateTable(pgChild, EmitOptions{Dialect: core.DialectPostgres, QuoteMode: core.QuoteAuto})
+	if len(childPlan.Statements) != 2 {
+		t.Fatalf("期望生成建子表 + 表注释 2 条语句，实际: %+v", childPlan.Statements)
+	}
+	wantChild := "CREATE TABLE iam.audit_log_p0 PARTITION OF iam.audit_log_hash FOR VALUES WITH (MODULUS 4, REMAINDER 0) TABLESPACE ts_data_0"
+	if childPlan.Statements[0] != wantChild {
+		t.Fatalf("PARTITION OF 黄金快照不符:\ngot:  %s\nwant: %s", childPlan.Statements[0], wantChild)
+	}
+
+	// 3. PG / Kingbase：改表变更表空间、UNLOGGED、WITH 参数、新增与安全 DETACH 子分区
+	pgAfter := pgParent
+	pgAfter.Tablespace = "ts_cold"
+	pgAfter.Unlogged = false
+	pgAfter.StorageParams = []catalog.StorageParam{{Key: "fillfactor", Value: "90"}}
+	pgAfter.Partition = &catalog.TablePartitionDef{
+		Mode:       "parent",
+		Strategy:   "RANGE",
+		Expression: "created_at",
+		Partitions: []catalog.PartitionChildDef{
+			{
+				Name:       "audit_log_202601",
+				BoundKind:  "range",
+				RangeFrom:  "'2026-01-01'",
+				RangeTo:    "'2026-02-01'",
+				Tablespace: "ts_cold_archive",
+				Existing:   true,
+			},
+			{
+				Name:      "audit_log_202602",
+				BoundKind: "range",
+				RangeFrom: "'2026-02-01'",
+				RangeTo:   "'2026-03-01'",
+			},
+		},
+	}
+	alterPlan := EmitAlterTable(pgParent, pgAfter, EmitOptions{Dialect: core.DialectPostgres, QuoteMode: core.QuoteAuto})
+	alterJoined := strings.Join(alterPlan.Statements, "\n")
+	for _, want := range []string{
+		"ALTER TABLE iam.audit_log SET TABLESPACE ts_cold",
+		"ALTER TABLE iam.audit_log SET LOGGED",
+		"ALTER TABLE iam.audit_log SET (fillfactor = 90)",
+		"ALTER TABLE iam.audit_log DETACH PARTITION iam.audit_log_default",
+		"CREATE TABLE iam.audit_log_202602 PARTITION OF iam.audit_log FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')",
+		"ALTER TABLE iam.audit_log_202601 SET TABLESPACE ts_cold_archive",
+	} {
+		if !strings.Contains(alterJoined, want) {
+			t.Fatalf("PG 改表 DDL 缺少期望语句 %q\n实际输出:\n%s", want, alterJoined)
+		}
+	}
+
+	// 4. MySQL 分区建表（RANGE COLUMNS + 内联分区）
+	mysqlPart := catalog.TableSchema{
+		Name:    "orders",
+		Kind:    catalog.KindTable,
+		Engine:  "InnoDB",
+		Charset: "utf8mb4",
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Ordinal: 1, DataType: "BIGINT", Nullable: false, IsPrimaryKey: true},
+			{Name: "order_date", Ordinal: 2, DataType: "DATE", Nullable: false, IsPrimaryKey: true},
+		},
+		PrimaryKey: []string{"id", "order_date"},
+		Partition: &catalog.TablePartitionDef{
+			Mode:       "parent",
+			Strategy:   "RANGE COLUMNS",
+			Expression: "order_date",
+			Partitions: []catalog.PartitionChildDef{
+				{Name: "p202601", BoundKind: "range", RangeTo: "'2026-02-01'"},
+				{Name: "pmax", BoundKind: "default"},
+			},
+		},
+	}
+	myPlan := EmitCreateTable(mysqlPart, EmitOptions{Dialect: core.DialectMySQL, QuoteMode: core.QuoteAuto})
+	if len(myPlan.Statements) == 0 ||
+		!strings.Contains(myPlan.Statements[0], "PARTITION BY RANGE COLUMNS (order_date)") ||
+		!strings.Contains(myPlan.Statements[0], "PARTITION p202601 VALUES LESS THAN ('2026-02-01')") ||
+		!strings.Contains(myPlan.Statements[0], "PARTITION pmax VALUES LESS THAN MAXVALUE") {
+		t.Fatalf("MySQL 分区 DDL 不符预期:\n%s", strings.Join(myPlan.Statements, "\n"))
+	}
+
+	// 5. Oracle / 达梦 表空间与索引表空间
+	oraTbl := catalog.TableSchema{
+		Schema:     "HR",
+		Name:       "LOGS",
+		Kind:       catalog.KindTable,
+		Tablespace: "USERS",
+		Columns: []catalog.ColumnDef{
+			{Name: "ID", Ordinal: 1, DataType: "NUMBER(19)", Nullable: false, IsPrimaryKey: true},
+			{Name: "CREATED_AT", Ordinal: 2, DataType: "DATE", Nullable: false},
+		},
+		PrimaryKey: []string{"ID"},
+		Indexes: []catalog.IndexDef{
+			{Name: "IDX_LOGS_CREATED", Columns: []string{"CREATED_AT"}, Tablespace: "INDX"},
+		},
+		Partition: &catalog.TablePartitionDef{
+			Mode:       "parent",
+			Strategy:   "RANGE",
+			Expression: "CREATED_AT",
+			Partitions: []catalog.PartitionChildDef{
+				{Name: "P_202601", BoundKind: "range", RangeTo: "DATE '2026-02-01'", Tablespace: "USERS"},
+			},
+		},
+	}
+	oraPlan := EmitCreateTable(oraTbl, EmitOptions{Dialect: core.DialectDM, QuoteMode: core.QuoteAuto})
+	oraJoined := strings.Join(oraPlan.Statements, "\n")
+	for _, want := range []string{
+		") TABLESPACE USERS",
+		"PARTITION BY RANGE (CREATED_AT)",
+		"PARTITION P_202601 VALUES LESS THAN (DATE '2026-02-01') TABLESPACE USERS",
+		"CREATE INDEX IDX_LOGS_CREATED ON HR.LOGS (CREATED_AT) TABLESPACE INDX",
+	} {
+		if !strings.Contains(oraJoined, want) {
+			t.Fatalf("Oracle/达梦 表空间与分区 DDL 缺少期望片段 %q\n实际输出:\n%s", want, oraJoined)
+		}
+	}
+}

@@ -6,12 +6,16 @@ import {
   Check,
   Code2,
   Filter,
+  GitBranch,
+  HardDrive,
   KeyRound,
+  Layers,
   Link2,
   Loader2,
   Plus,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   TableProperties,
   Trash2,
   X,
@@ -26,18 +30,25 @@ import {
   type ForeignKeyDef,
   type IndexDef,
   type TableSchema,
+  type TableSummary,
+  type TablespaceInfo,
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { ensureTabSession } from '@/features/connections/sessionActions';
+import {
+  TableOptionsPanel,
+  TablePartitionPanel,
+  findMissingPGPartitionPKCols,
+  type DesignerDialectFamily,
+} from './TableOptionsPartitionPanels';
 
 interface TableDesignerWorkspaceProps {
   tab: WorkbenchTab;
 }
 
-type DesignerSubTab = 'columns' | 'indexes' | 'fks' | 'checks' | 'ddl';
-type DesignerDialectFamily = 'pg' | 'mysql' | 'mssql' | 'oracle' | 'sqlite';
+type DesignerSubTab = 'columns' | 'indexes' | 'fks' | 'checks' | 'partition' | 'options' | 'ddl';
 
 interface IndexDialectCaps {
   family: DesignerDialectFamily;
@@ -46,6 +57,7 @@ interface IndexDialectCaps {
   supportsWhere: boolean;
   supportsConcurrently: boolean;
   supportsComment: boolean;
+  supportsTablespace: boolean;
 }
 
 const COMMON_TYPES_BY_FAMILY: Record<string, string[]> = {
@@ -90,6 +102,7 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsWhere: false,
         supportsConcurrently: false,
         supportsComment: true,
+        supportsTablespace: false,
       };
     case 'mssql':
       return {
@@ -104,6 +117,7 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsWhere: true,
         supportsConcurrently: false,
         supportsComment: false,
+        supportsTablespace: false,
       };
     case 'oracle':
       return {
@@ -117,6 +131,7 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsWhere: false,
         supportsConcurrently: false,
         supportsComment: false,
+        supportsTablespace: true,
       };
     case 'sqlite':
       return {
@@ -126,6 +141,7 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsWhere: true,
         supportsConcurrently: false,
         supportsComment: false,
+        supportsTablespace: false,
       };
     default:
       return {
@@ -142,6 +158,7 @@ function resolveIndexCaps(driver: string): IndexDialectCaps {
         supportsWhere: true,
         supportsConcurrently: true,
         supportsComment: true,
+        supportsTablespace: true,
       };
   }
 }
@@ -227,7 +244,8 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
 
   const [draft, setDraft] = useState<TableSchema>(() => createInitialNewTable(tab.schema, tab.driver));
   const [plan, setPlan] = useState<DDLPlan | null>(null);
-  const [availableTables, setAvailableTables] = useState<string[]>([]);
+  const [availableTableSummaries, setAvailableTableSummaries] = useState<TableSummary[]>([]);
+  const [tablespaces, setTablespaces] = useState<TablespaceInfo[]>([]);
   const [indexExprInputs, setIndexExprInputs] = useState<Record<number, string>>({});
   const [refColsCache, setRefColsCache] = useState<Record<string, string[]>>({});
   const loadingRefTablesRef = useRef<Set<string>>(new Set());
@@ -235,6 +253,17 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
   const typeList = useMemo(() => resolveTypeSuggestions(tab.driver), [tab.driver]);
   const indexCaps = useMemo(() => resolveIndexCaps(tab.driver), [tab.driver]);
   const isMySQLLike = indexCaps.family === 'mysql';
+  const supportsPartitionTab = indexCaps.family === 'pg' || indexCaps.family === 'mysql' || indexCaps.family === 'oracle';
+  const supportsOptionsTab = indexCaps.family !== 'sqlite';
+  const isPartitionChildMode = draft.partition?.mode === 'child';
+  const availableTables = useMemo(
+    () => availableTableSummaries.filter((t) => t.kind === 'table').map((t) => t.name),
+    [availableTableSummaries],
+  );
+  const missingPGPartPKCols = useMemo(
+    () => (indexCaps.family === 'pg' ? findMissingPGPartitionPKCols(draft) : []),
+    [draft, indexCaps.family],
+  );
   const currentColNames = useMemo(
     () => draft.columns.map((c) => c.name.trim()).filter(Boolean),
     [draft.columns],
@@ -274,10 +303,20 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       const sid = await ensureTabSession(tab.id);
       if (!sid) return;
 
-      const tblsRes = await apiClient.GET('/api/v1/sessions/{session_id}/tables', {
-        params: { path: { session_id: sid }, query: { schema: tab.schema || undefined } },
-      });
-      setAvailableTables((tblsRes.data?.tables ?? []).filter((t) => t.kind === 'table').map((t) => t.name));
+      const [tblsRes, tsRes] = await Promise.all([
+        apiClient.GET('/api/v1/sessions/{session_id}/tables', {
+          params: { path: { session_id: sid }, query: { schema: tab.schema || undefined } },
+        }),
+        supportsOptionsTab
+          ? apiClient.GET('/api/v1/sessions/{session_id}/tablespaces', {
+              params: { path: { session_id: sid } },
+            })
+          : Promise.resolve({ data: undefined }),
+      ]);
+      setAvailableTableSummaries((tblsRes.data?.tables ?? []).filter((t) => t.kind === 'table'));
+      if (tsRes.data?.tablespaces) {
+        setTablespaces(tsRes.data.tablespaces);
+      }
 
       if (targetMode === 'alter' && targetTable) {
         const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
@@ -311,12 +350,20 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id]);
 
-  // 同步主键列表与列上的 is_primary_key
+  // 同步主键列表与列上的 is_primary_key，并清洗空白存储参数与表空间首尾空格
   const buildNormalizedDraft = (): TableSchema => {
     const pks = draft.columns.filter((c) => c.is_primary_key && c.name.trim()).map((c) => c.name.trim());
+    const cleanParams = (draft.storage_params ?? [])
+      .map((p) => ({ key: p.key.trim(), value: p.value.trim() }))
+      .filter((p) => p.key !== '' && p.value !== '');
     return {
       ...draft,
       name: draft.name.trim(),
+      tablespace: draft.tablespace?.trim() || undefined,
+      engine: draft.engine?.trim() || undefined,
+      charset: draft.charset?.trim() || undefined,
+      collation: draft.collation?.trim() || undefined,
+      storage_params: cleanParams.length > 0 ? cleanParams : undefined,
       columns: draft.columns
         .filter((c) => c.name.trim() !== '')
         .map((c, idx) => ({ ...c, name: c.name.trim(), ordinal: idx + 1 })),
@@ -330,7 +377,14 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       toast.warning('请先填写表名');
       return null;
     }
-    if (normalized.columns.length === 0) {
+    const isPartChild = normalized.partition?.mode === 'child';
+    if (isPartChild) {
+      if (!normalized.partition?.parent_table?.trim()) {
+        toast.warning('请在「分区」页签选择或输入父分区表');
+        setSubTab('partition');
+        return null;
+      }
+    } else if (normalized.columns.length === 0) {
       toast.warning('请至少保留一个有效列');
       return null;
     }
@@ -521,25 +575,60 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
             placeholder="表说明 / 注释"
             className="w-48 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
           />
-          {isMySQLLike && (
-            <>
-              <input
-                type="text"
-                value={draft.engine ?? ''}
-                onChange={(e) => setDraft((prev) => ({ ...prev, engine: e.target.value }))}
-                placeholder="InnoDB"
-                className="w-24 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
-                title="存储引擎"
-              />
-              <input
-                type="text"
-                value={draft.charset ?? ''}
-                onChange={(e) => setDraft((prev) => ({ ...prev, charset: e.target.value }))}
-                placeholder="utf8mb4"
-                className="w-24 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
-                title="默认字符集"
-              />
-            </>
+
+          {/* 当前分区/表空间/引擎状态快捷徽章（点击直达对应高级页签，保持顶栏清爽） */}
+          {draft.partition?.mode === 'parent' && (
+            <button
+              type="button"
+              onClick={() => setSubTab('partition')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] border border-[var(--accent-primary)]/35 text-[11px] font-medium cursor-pointer hover:bg-[var(--accent-primary)]/22"
+              title="点击查看/管理分区主表与子分区"
+            >
+              <Layers className="w-3 h-3" />
+              分区主表 · {draft.partition.strategy || 'RANGE'}
+            </button>
+          )}
+          {draft.partition?.mode === 'child' && (
+            <button
+              type="button"
+              onClick={() => setSubTab('partition')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-400 border border-violet-500/35 text-[11px] font-medium cursor-pointer hover:bg-violet-500/22"
+              title="点击配置 PARTITION OF 父表与边界"
+            >
+              <GitBranch className="w-3 h-3" />
+              PARTITION OF {draft.partition.parent_table || '未选择'}
+            </button>
+          )}
+          {draft.tablespace && (
+            <button
+              type="button"
+              onClick={() => setSubTab('options')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-400 border border-emerald-500/30 text-[11px] font-mono-code cursor-pointer hover:bg-emerald-500/20"
+              title="当前表空间（点击修改）"
+            >
+              <HardDrive className="w-3 h-3" />
+              {draft.tablespace}
+            </button>
+          )}
+          {draft.unlogged && (
+            <button
+              type="button"
+              onClick={() => setSubTab('options')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/35 text-[11px] font-mono-code cursor-pointer"
+              title="UNLOGGED 非日志表（点击修改）"
+            >
+              UNLOGGED
+            </button>
+          )}
+          {isMySQLLike && (draft.engine || draft.charset) && (
+            <button
+              type="button"
+              onClick={() => setSubTab('options')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] text-[11px] font-mono-code cursor-pointer hover:border-[var(--accent-primary)]"
+              title="点击修改存储引擎 / 字符集 / 排序规则"
+            >
+              {[draft.engine, draft.charset].filter(Boolean).join(' · ')}
+            </button>
           )}
         </div>
 
@@ -578,37 +667,101 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
       </div>
 
       {/* 子页签切换条 */}
-      <div className="flex items-center gap-1 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs shrink-0">
+      <div className="flex items-center gap-1 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs shrink-0 overflow-x-auto">
         {(
           [
-            { id: 'columns', label: `字段列 (${draft.columns.length})`, icon: TableProperties },
-            { id: 'indexes', label: `索引 (${draft.indexes.filter((i) => !i.primary).length})`, icon: Zap },
-            { id: 'fks', label: `外键 (${draft.foreign_keys.length})`, icon: Link2 },
-            { id: 'checks', label: `检查约束 (${draft.checks.length})`, icon: ShieldCheck },
-            { id: 'ddl', label: `DDL 预览${plan ? ` (${plan.statements.length})` : ''}`, icon: Code2 },
+            {
+              id: 'columns' as const,
+              label:
+                isPartitionChildMode && mode === 'create'
+                  ? '字段列 (继承父表)'
+                  : `字段列 (${draft.columns.length})`,
+              icon: TableProperties,
+              visible: true,
+              warn: false,
+            },
+            {
+              id: 'indexes' as const,
+              label: `索引 (${draft.indexes.filter((i) => !i.primary).length})`,
+              icon: Zap,
+              visible: true,
+              warn: false,
+            },
+            {
+              id: 'fks' as const,
+              label: `外键 (${draft.foreign_keys.length})`,
+              icon: Link2,
+              visible: true,
+              warn: false,
+            },
+            {
+              id: 'checks' as const,
+              label: `检查约束 (${draft.checks.length})`,
+              icon: ShieldCheck,
+              visible: true,
+              warn: false,
+            },
+            {
+              id: 'partition' as const,
+              label:
+                draft.partition?.mode === 'parent'
+                  ? `分区 (${draft.partition.partitions?.length ?? 0})`
+                  : draft.partition?.mode === 'child'
+                    ? '分区 (OF)'
+                    : '分区',
+              icon: Layers,
+              visible: supportsPartitionTab,
+              warn: missingPGPartPKCols.length > 0,
+            },
+            {
+              id: 'options' as const,
+              label: '表选项',
+              icon: SlidersHorizontal,
+              visible: supportsOptionsTab,
+              warn: false,
+            },
+            {
+              id: 'ddl' as const,
+              label: `DDL 预览${plan ? ` (${plan.statements.length})` : ''}`,
+              icon: Code2,
+              visible: true,
+              warn: false,
+            },
           ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setSubTab(item.id);
-                if (item.id === 'ddl') void fetchPreview(true);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 border-b-2 cursor-pointer transition-colors ${
-                subTab === item.id
-                  ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
-                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {item.label}
-            </button>
-          );
-        })}
+        )
+          .filter((item) => item.visible)
+          .map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSubTab(item.id);
+                  if (item.id === 'ddl') void fetchPreview(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 border-b-2 cursor-pointer transition-colors shrink-0 ${
+                  subTab === item.id
+                    ? 'border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+                {item.warn && (
+                  <AlertTriangle className="w-3 h-3 text-amber-400" />
+                )}
+              </button>
+            );
+          })}
       </div>
+
+      {/* 全局共享表空间自动补全数据源（表选项 / 分区 / 索引页签共用） */}
+      <datalist id={`ts-list-${tab.id}-tablespaces`}>
+        {tablespaces.map((ts) => (
+          <option key={ts.name} value={ts.name} />
+        ))}
+      </datalist>
 
       {/* 主体内容区 */}
       <div className="flex-1 min-h-0 overflow-auto p-3">
@@ -619,6 +772,27 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
           </div>
         ) : subTab === 'columns' ? (
           <div className="space-y-2">
+            {isPartitionChildMode && mode === 'create' && (
+              <div className="p-3 rounded-lg border border-violet-500/35 bg-violet-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[var(--text-primary)]">
+                  <GitBranch className="w-4 h-4 text-violet-400 shrink-0" />
+                  <span>
+                    当前为 <strong>PARTITION OF</strong> 分区子表模式，建表时将自动继承父分区表
+                    <code className="mx-1 font-mono-code text-violet-300">
+                      {draft.partition?.parent_table || '（未选择）'}
+                    </code>
+                    的全部字段，无需在此重复定义列。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('partition')}
+                  className="px-2.5 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 font-medium cursor-pointer"
+                >
+                  前往配置分区边界 →
+                </button>
+              </div>
+            )}
             <datalist id={`col-types-${tab.id}`}>
               {typeList.map((tp) => (
                 <option key={tp} value={tp} />
@@ -984,6 +1158,18 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
                         </span>
                       )}
 
+                      {indexCaps.supportsTablespace && (
+                        <input
+                          type="text"
+                          list={`ts-list-${tab.id}-tablespaces`}
+                          value={idxObj.tablespace ?? ''}
+                          onChange={(e) => updateIndexAt(origPos, (it) => ({ ...it, tablespace: e.target.value }))}
+                          placeholder="索引表空间（可选）"
+                          title="指定该索引存储的表空间（留空使用默认表空间）"
+                          className="w-40 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      )}
+
                       {indexCaps.supportsComment && (
                         <input
                           type="text"
@@ -1249,6 +1435,25 @@ export function TableDesignerWorkspace({ tab }: TableDesignerWorkspaceProps) {
               添加检查约束
             </button>
           </div>
+        ) : subTab === 'partition' ? (
+          <TablePartitionPanel
+            draft={draft}
+            mode={mode}
+            family={indexCaps.family}
+            currentSchema={tab.schema}
+            availableTables={availableTableSummaries}
+            tablespaces={tablespaces}
+            datalistPrefix={`ts-list-${tab.id}`}
+            onChange={setDraft}
+          />
+        ) : subTab === 'options' ? (
+          <TableOptionsPanel
+            draft={draft}
+            family={indexCaps.family}
+            tablespaces={tablespaces}
+            datalistPrefix={`ts-list-${tab.id}`}
+            onChange={setDraft}
+          />
         ) : (
           <div className="space-y-3">
             {plan?.warnings && plan.warnings.length > 0 && (

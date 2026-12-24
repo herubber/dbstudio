@@ -55,7 +55,7 @@ func escapeSQLText(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
-// EmitCreateTable 正向从权威 TableSchema 模型直出目标方言建表 DDL（含注释/索引/外键/检查约束）
+// EmitCreateTable 正向从权威 TableSchema 模型直出目标方言建表 DDL（含注释/索引/外键/检查约束/表空间/分区）
 func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 	plan := DDLPlan{
 		Statements: []string{},
@@ -63,6 +63,11 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 	}
 	fam := opts.Dialect.Family()
 	tblRef := qTable(schema.Schema, schema.Name, opts)
+
+	// PG / Kingbase（含金仓 Oracle 模式）声明式分区子表（CREATE [UNLOGGED] TABLE child PARTITION OF parent FOR VALUES ...）
+	if isPGKernel(opts.Dialect) && schema.Partition != nil && strings.EqualFold(strings.TrimSpace(schema.Partition.Mode), "child") {
+		return emitPGCreatePartitionChild(schema, opts)
+	}
 
 	// 收集主键列（优先使用 schema.PrimaryKey，其次兼容列上 IsPrimaryKey 标记）
 	pkCols := resolvePrimaryKey(schema)
@@ -80,7 +85,7 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 		colDef := formatColumnDef(col, opts, isInlineSinglePK)
 		colLines = append(colLines, "  "+colDef)
 
-		// PG / Kingbase / MSSQL 列注释需独立语句
+		// PG / Kingbase / MSSQL / Oracle 列注释需独立语句
 		if strings.TrimSpace(col.Comment) != "" {
 			switch fam {
 			case core.FamilyPGLike, core.FamilyOracleLike:
@@ -128,28 +133,83 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 		colLines = append(colLines, "  "+formatForeignKeyConstraint(fk, opts))
 	}
 
-	// MySQL 表选项（引擎/字符集/排序规则/表注释）
-	var suffix string
-	if fam == core.FamilyMySQLLike {
-		var parts []string
+	// 各方言表级后缀（引擎/字符集/排序规则/表注释/分区/存储参数/表空间）
+	var suffixParts []string
+	var pgChildStmts []string
+
+	switch {
+	case fam == core.FamilyMySQLLike:
 		if strings.TrimSpace(schema.Engine) != "" {
-			parts = append(parts, "ENGINE="+strings.TrimSpace(schema.Engine))
+			suffixParts = append(suffixParts, "ENGINE="+strings.TrimSpace(schema.Engine))
 		}
 		if strings.TrimSpace(schema.Charset) != "" {
-			parts = append(parts, "DEFAULT CHARSET="+strings.TrimSpace(schema.Charset))
+			suffixParts = append(suffixParts, "DEFAULT CHARSET="+strings.TrimSpace(schema.Charset))
 		}
 		if strings.TrimSpace(schema.Collation) != "" {
-			parts = append(parts, "COLLATE="+strings.TrimSpace(schema.Collation))
+			suffixParts = append(suffixParts, "COLLATE="+strings.TrimSpace(schema.Collation))
+		}
+		if strings.TrimSpace(schema.Tablespace) != "" {
+			suffixParts = append(suffixParts, "TABLESPACE="+qIdent(strings.TrimSpace(schema.Tablespace), opts))
 		}
 		if strings.TrimSpace(schema.Comment) != "" {
-			parts = append(parts, fmt.Sprintf("COMMENT='%s'", escapeSQLText(schema.Comment)))
+			suffixParts = append(suffixParts, fmt.Sprintf("COMMENT='%s'", escapeSQLText(schema.Comment)))
 		}
-		if len(parts) > 0 {
-			suffix = " " + strings.Join(parts, " ")
+		if partClause := formatMySQLPartitionClause(schema.Partition, opts); partClause != "" {
+			suffixParts = append(suffixParts, "\n"+partClause)
+		}
+
+	case isPGKernel(opts.Dialect):
+		if schema.Partition != nil && strings.EqualFold(strings.TrimSpace(schema.Partition.Mode), "parent") {
+			strat := strings.ToUpper(strings.TrimSpace(schema.Partition.Strategy))
+			expr := strings.TrimSpace(schema.Partition.Expression)
+			if strat != "" && expr != "" {
+				suffixParts = append(suffixParts, fmt.Sprintf("PARTITION BY %s (%s)", strat, expr))
+				// PG / Kingbase 主键与唯一约束必须包含所有分区键列，提前告警减少踩坑
+				if warn := validatePGPartitionPK(pkCols, expr); warn != "" {
+					plan.Warnings = append(plan.Warnings, warn)
+				}
+				for _, child := range schema.Partition.Partitions {
+					if stmt := formatPGCreatePartitionChildStmt(schema.Schema, schema.Name, schema.Unlogged, child, opts); stmt != "" {
+						pgChildStmts = append(pgChildStmts, stmt)
+					}
+				}
+			}
+		}
+		if withClause := formatPGStorageParamsClause(schema.StorageParams); withClause != "" {
+			suffixParts = append(suffixParts, withClause)
+		}
+		if tsName := strings.TrimSpace(schema.Tablespace); tsName != "" {
+			suffixParts = append(suffixParts, "TABLESPACE "+qIdent(tsName, opts))
+		}
+
+	case fam == core.FamilyOracleLike:
+		if tsName := strings.TrimSpace(schema.Tablespace); tsName != "" {
+			suffixParts = append(suffixParts, "TABLESPACE "+qIdent(tsName, opts))
+		}
+		if partClause := formatOraclePartitionClause(schema.Partition, opts); partClause != "" {
+			suffixParts = append(suffixParts, "\n"+partClause)
 		}
 	}
 
-	createSQL := fmt.Sprintf("CREATE TABLE %s (\n%s\n)%s", tblRef, strings.Join(colLines, ",\n"), suffix)
+	var suffix string
+	if len(suffixParts) > 0 {
+		var sb strings.Builder
+		for _, p := range suffixParts {
+			if strings.HasPrefix(p, "\n") {
+				sb.WriteString(p)
+			} else {
+				sb.WriteByte(' ')
+				sb.WriteString(p)
+			}
+		}
+		suffix = sb.String()
+	}
+
+	createPrefix := "CREATE TABLE"
+	if isPGKernel(opts.Dialect) && schema.Unlogged {
+		createPrefix = "CREATE UNLOGGED TABLE"
+	}
+	createSQL := fmt.Sprintf("%s %s (\n%s\n)%s", createPrefix, tblRef, strings.Join(colLines, ",\n"), suffix)
 	plan.Statements = append(plan.Statements, createSQL)
 
 	// 表注释（PG / Oracle / MSSQL）
@@ -179,6 +239,9 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 		}
 		plan.Statements = append(plan.Statements, formatCreateIndexStmts(schema.Schema, schema.Name, idx, opts)...)
 	}
+
+	// PG / Kingbase 建分区主表时附带的初始子分区
+	plan.Statements = append(plan.Statements, pgChildStmts...)
 
 	return plan
 }
@@ -411,7 +474,7 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 		}
 	}
 
-	// 6. 表注释 / 引擎变更
+	// 6. 表注释 / 引擎 / 字符集 / 表空间 / 存储参数 / 分区变更
 	if before.Comment != after.Comment {
 		switch fam {
 		case core.FamilyMySQLLike:
@@ -424,8 +487,69 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 			))
 		}
 	}
-	if fam == core.FamilyMySQLLike && after.Engine != "" && !strings.EqualFold(before.Engine, after.Engine) {
-		plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s ENGINE = %s", curRef, after.Engine))
+	if fam == core.FamilyMySQLLike {
+		if after.Engine != "" && !strings.EqualFold(before.Engine, after.Engine) {
+			plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s ENGINE = %s", curRef, strings.TrimSpace(after.Engine)))
+		}
+		if (after.Charset != "" && !strings.EqualFold(before.Charset, after.Charset)) ||
+			(after.Collation != "" && !strings.EqualFold(before.Collation, after.Collation)) {
+			var csParts []string
+			if strings.TrimSpace(after.Charset) != "" {
+				csParts = append(csParts, "DEFAULT CHARSET="+strings.TrimSpace(after.Charset))
+			}
+			if strings.TrimSpace(after.Collation) != "" {
+				csParts = append(csParts, "COLLATE="+strings.TrimSpace(after.Collation))
+			}
+			if len(csParts) > 0 {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s %s", curRef, strings.Join(csParts, " ")))
+			}
+		}
+	}
+
+	// 表空间、UNLOGGED 与存储参数变更
+	beforeTS := strings.TrimSpace(before.Tablespace)
+	afterTS := strings.TrimSpace(after.Tablespace)
+	switch {
+	case isPGKernel(opts.Dialect):
+		if !strings.EqualFold(beforeTS, afterTS) {
+			targetTS := afterTS
+			if targetTS == "" && beforeTS != "" {
+				targetTS = "pg_default"
+			}
+			if targetTS != "" && !strings.EqualFold(beforeTS, targetTS) {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s SET TABLESPACE %s", curRef, qIdent(targetTS, opts)))
+			}
+		}
+		if before.Unlogged != after.Unlogged {
+			if after.Unlogged {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s SET UNLOGGED", curRef))
+				plan.Warnings = append(plan.Warnings, "切换为 UNLOGGED 将重写表（短暂锁表），且实例异常崩溃时该表数据可能丢失")
+			} else {
+				plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s SET LOGGED", curRef))
+				plan.Warnings = append(plan.Warnings, "切换为 LOGGED 将重写表并持有排他锁")
+			}
+		}
+		setParams, resetKeys := diffStorageParams(before.StorageParams, after.StorageParams)
+		if len(setParams) > 0 {
+			plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s SET (%s)", curRef, formatStorageParamPairs(setParams)))
+		}
+		if len(resetKeys) > 0 {
+			plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s RESET (%s)", curRef, strings.Join(resetKeys, ", ")))
+		}
+		// PG / Kingbase 分区主表子分区增量管理（挂载新增 / 安全 DETACH 卸载 / 子分区表空间变更）
+		partStmts, partWarns := emitPGAlterPartitions(curRef, after.Schema, curName, before, after, opts)
+		plan.Statements = append(plan.Statements, partStmts...)
+		plan.Warnings = append(plan.Warnings, partWarns...)
+
+	case fam == core.FamilyOracleLike:
+		if afterTS != "" && !strings.EqualFold(beforeTS, afterTS) {
+			plan.Statements = append(plan.Statements, fmt.Sprintf("ALTER TABLE %s MOVE TABLESPACE %s", curRef, qIdent(afterTS, opts)))
+			plan.Warnings = append(plan.Warnings, "移动表空间（MOVE TABLESPACE）可能短时锁表，并在完成后需要重建受影响的普通索引")
+		}
+	case fam == core.FamilyMySQLLike:
+		partStmts, partWarns := emitMySQLAlterPartitions(curRef, before, after, opts)
+		plan.Statements = append(plan.Statements, partStmts...)
+		plan.Warnings = append(plan.Warnings, partWarns...)
 	}
 
 	return plan
@@ -728,6 +852,10 @@ func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOpti
 			fmt.Fprintf(&b, " USING %s", strings.ToLower(idxType))
 		}
 		fmt.Fprintf(&b, " (%s)", colsExpr)
+		if idxTS := strings.TrimSpace(idx.Tablespace); idxTS != "" {
+			// PG 语法要求 TABLESPACE 必须位于 WHERE 条件谓词之前
+			fmt.Fprintf(&b, " TABLESPACE %s", qIdent(idxTS, opts))
+		}
 		if whereClause != "" {
 			fmt.Fprintf(&b, " WHERE %s", whereClause)
 		}
@@ -784,6 +912,9 @@ func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOpti
 		fmt.Fprintf(&b, "INDEX %s ON %s (%s)", idxName, tblRef, colsExpr)
 		if idxType == "REVERSE" || idxType == "NORMAL/REV" {
 			b.WriteString(" REVERSE")
+		}
+		if idxTS := strings.TrimSpace(idx.Tablespace); idxTS != "" {
+			fmt.Fprintf(&b, " TABLESPACE %s", qIdent(idxTS, opts))
 		}
 		return b.String()
 
@@ -1160,10 +1291,15 @@ func normalizeIndexWhere(raw string) string {
 }
 
 func idxEqual(a, b catalog.IndexDef, fam core.DialectFamily) bool {
+	tsEqual := true
+	if fam == core.FamilyPGLike || fam == core.FamilyOracleLike {
+		tsEqual = strings.EqualFold(strings.TrimSpace(a.Tablespace), strings.TrimSpace(b.Tablespace))
+	}
 	return a.Unique == b.Unique &&
 		strSliceEqualFold(a.Columns, b.Columns) &&
 		normalizeIndexType(a.IndexType, fam) == normalizeIndexType(b.IndexType, fam) &&
 		normalizeIndexWhere(a.Where) == normalizeIndexWhere(b.Where) &&
+		tsEqual &&
 		strings.TrimSpace(a.Comment) == strings.TrimSpace(b.Comment)
 }
 

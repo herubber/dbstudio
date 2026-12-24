@@ -5137,6 +5137,9 @@
           "primary": {
             "type": "boolean"
           },
+          "tablespace": {
+            "type": "string"
+          },
           "unique": {
             "type": "boolean"
           },
@@ -5858,6 +5861,50 @@
         },
         "required": [
           "draft"
+        ],
+        "type": "object"
+      },
+      "PartitionChildDef": {
+        "additionalProperties": false,
+        "properties": {
+          "bound_expr": {
+            "type": "string"
+          },
+          "bound_kind": {
+            "type": "string"
+          },
+          "existing": {
+            "type": "boolean"
+          },
+          "hash_modulus": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hash_remainder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "list_values": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "range_from": {
+            "type": "string"
+          },
+          "range_to": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "tablespace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -8095,6 +8142,22 @@
         ],
         "type": "object"
       },
+      "StorageParam": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
       "StorageStatusResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -8317,6 +8380,68 @@
         ],
         "type": "object"
       },
+      "TablePartitionDef": {
+        "additionalProperties": false,
+        "properties": {
+          "bound_expr": {
+            "type": "string"
+          },
+          "bound_kind": {
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          },
+          "hash_modulus": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hash_remainder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "list_values": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "",
+              "parent",
+              "child"
+            ],
+            "type": "string"
+          },
+          "parent_schema": {
+            "type": "string"
+          },
+          "parent_table": {
+            "type": "string"
+          },
+          "partition_num": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "partitions": {
+            "items": {
+              "$ref": "#/components/schemas/PartitionChildDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "range_from": {
+            "type": "string"
+          },
+          "range_to": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "TableRowOverride": {
         "additionalProperties": false,
         "properties": {
@@ -8401,6 +8526,9 @@
           "name": {
             "type": "string"
           },
+          "partition": {
+            "$ref": "#/components/schemas/TablePartitionDef"
+          },
           "primary_key": {
             "items": {
               "type": "string"
@@ -8410,11 +8538,26 @@
           "schema": {
             "type": "string"
           },
+          "storage_params": {
+            "items": {
+              "$ref": "#/components/schemas/StorageParam"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tablespace": {
+            "type": "string"
+          },
           "triggers": {
             "items": {
               "$ref": "#/components/schemas/TriggerDef"
             },
             "type": "array"
+          },
+          "unlogged": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -8442,6 +8585,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "is_partitioned": {
+            "type": "boolean"
+          },
           "kind": {
             "enum": [
               "table",
@@ -8453,7 +8599,13 @@
           "name": {
             "type": "string"
           },
+          "partition_strategy": {
+            "type": "string"
+          },
           "schema": {
+            "type": "string"
+          },
+          "tablespace": {
             "type": "string"
           }
         },
@@ -8578,6 +8730,42 @@
         },
         "required": [
           "tables"
+        ],
+        "type": "object"
+      },
+      "TablespaceInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "TablespacesResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "tablespaces": {
+            "items": {
+              "$ref": "#/components/schemas/TablespaceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tablespaces"
         ],
         "type": "object"
       },
@@ -14518,6 +14706,49 @@
           }
         },
         "summary": "直查系统目录获取权威表结构模型（列/主键/索引/外键/检查/触发器）",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/tablespaces": {
+      "get": {
+        "operationId": "listTablespaces",
+        "parameters": [
+          {
+            "description": "应用侧会话唯一 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "应用侧会话唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TablespacesResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出当前实例可用表空间（PG / Kingbase / Oracle / 达梦 等）",
         "tags": [
           "Catalog"
         ]

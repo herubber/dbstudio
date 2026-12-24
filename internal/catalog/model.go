@@ -53,14 +53,25 @@ type SchemaInfo struct {
 	Comment string `json:"comment,omitempty"`
 }
 
+// TablespaceInfo 数据库表空间目录条目（PG / Kingbase / Oracle / 达梦 等支持）
+type TablespaceInfo struct {
+	Name     string `json:"name"`
+	Owner    string `json:"owner,omitempty"`
+	Location string `json:"location,omitempty"`
+	Comment  string `json:"comment,omitempty"`
+}
+
 // TableSummary 表/视图/物化视图摘要（供对象树懒加载与补全快速消费）
 type TableSummary struct {
-	Schema        string    `json:"schema,omitempty"`
-	Name          string    `json:"name"`
-	Kind          TableKind `json:"kind" enum:"table,view,mview"`
-	Comment       string    `json:"comment,omitempty"`
-	EstimatedRows *int64    `json:"estimated_rows,omitempty"`
-	Engine        string    `json:"engine,omitempty"`
+	Schema            string    `json:"schema,omitempty"`
+	Name              string    `json:"name"`
+	Kind              TableKind `json:"kind" enum:"table,view,mview"`
+	Comment           string    `json:"comment,omitempty"`
+	EstimatedRows     *int64    `json:"estimated_rows,omitempty"`
+	Engine            string    `json:"engine,omitempty"`
+	Tablespace        string    `json:"tablespace,omitempty"`
+	IsPartitioned     bool      `json:"is_partitioned,omitempty"`
+	PartitionStrategy string    `json:"partition_strategy,omitempty"`
 }
 
 // ColumnDef 权威列定义（直接来自系统目录，零 SQL 文本往返失真）
@@ -87,6 +98,7 @@ type IndexDef struct {
 	IndexType    string   `json:"index_type,omitempty"`
 	Where        string   `json:"where,omitempty"`        // 条件索引（Partial/Filtered Index）WHERE 谓词
 	Concurrently bool     `json:"concurrently,omitempty"` // PG 族并发创建索引（不阻塞写入）
+	Tablespace   string   `json:"tablespace,omitempty"`   // 索引专属表空间（PG / Kingbase / Oracle / 达梦）
 	Comment      string   `json:"comment,omitempty"`      // 索引注释（MySQL / PG 等支持）
 }
 
@@ -115,21 +127,64 @@ type TriggerDef struct {
 	SQL    string `json:"sql"`
 }
 
+// StorageParam 表级存储参数键值对（如 PG/Kingbase WITH (fillfactor=80)）
+type StorageParam struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// PartitionChildDef 分区主表下属子分区定义（用于 PG/Kingbase 子分区管理与建表初始分区，及 MySQL/Oracle 内联分区）
+type PartitionChildDef struct {
+	Schema        string `json:"schema,omitempty"`         // 子分区所属模式（空则跟随主表）
+	Name          string `json:"name"`                     // 子分区表名（PG）或分区名（MySQL/Oracle）
+	BoundKind     string `json:"bound_kind,omitempty"`     // range | list | hash | default | raw
+	RangeFrom     string `json:"range_from,omitempty"`     // RANGE 起始边界（PG，如 '2026-01-01' 或 MINVALUE）
+	RangeTo       string `json:"range_to,omitempty"`       // RANGE 结束边界（PG TO / MySQL&Oracle VALUES LESS THAN）
+	ListValues    string `json:"list_values,omitempty"`    // LIST 枚举值（如 'CN', 'US'）
+	HashModulus   int    `json:"hash_modulus,omitempty"`   // HASH 模数（PG）
+	HashRemainder int    `json:"hash_remainder,omitempty"` // HASH 余数（PG）
+	BoundExpr     string `json:"bound_expr,omitempty"`     // 原始边界表达式兜底（PG pg_get_expr(relpartbound) 或自定义表达）
+	Tablespace    string `json:"tablespace,omitempty"`     // 子分区专属表空间
+	Existing      bool   `json:"existing,omitempty"`       // 标记是否为库中已存在并挂载的子分区
+}
+
+// TablePartitionDef 规范化表分区定义（支持普通表 / 分区主表 PARTITION BY / 分区子表 PARTITION OF）
+type TablePartitionDef struct {
+	Mode          string              `json:"mode,omitempty" enum:",parent,child"` // 空=普通表 | parent=分区主表 | child=PG/Kingbase 分区子表
+	Strategy      string              `json:"strategy,omitempty"`                  // RANGE | LIST | HASH | KEY 等
+	Expression    string              `json:"expression,omitempty"`                // 分区键列或表达式（如 insert_time / date_trunc('month', insert_time)）
+	PartitionNum  int                 `json:"partition_num,omitempty"`             // MySQL/Oracle HASH/KEY 自动分片数（PARTITIONS N）
+	ParentSchema  string              `json:"parent_schema,omitempty"`             // child 模式：父分区表模式
+	ParentTable   string              `json:"parent_table,omitempty"`              // child 模式：父分区表名
+	BoundKind     string              `json:"bound_kind,omitempty"`                // child 模式：range | list | hash | default | raw
+	RangeFrom     string              `json:"range_from,omitempty"`                // child 模式：FROM (...)
+	RangeTo       string              `json:"range_to,omitempty"`                  // child 模式：TO (...)
+	ListValues    string              `json:"list_values,omitempty"`               // child 模式：IN (...)
+	HashModulus   int                 `json:"hash_modulus,omitempty"`              // child 模式：MODULUS N
+	HashRemainder int                 `json:"hash_remainder,omitempty"`            // child 模式：REMAINDER R
+	BoundExpr     string              `json:"bound_expr,omitempty"`                // child 模式：原始边界表达式兜底
+	Partitions    []PartitionChildDef `json:"partitions,omitempty"`                // parent 模式：子分区清单（已有 + 新增）
+}
+
 // TableSchema 规范化权威表结构模型（对象树/设计表/ER图/补全/编辑/结构比对/迁移唯一事实源）
 type TableSchema struct {
-	Schema      string          `json:"schema,omitempty"`
-	Name        string          `json:"name"`
-	Kind        TableKind       `json:"kind" enum:"table,view,mview"`
-	Comment     string          `json:"comment,omitempty"`
-	Engine      string          `json:"engine,omitempty"`
-	Charset     string          `json:"charset,omitempty"`
-	Collation   string          `json:"collation,omitempty"`
-	Columns     []ColumnDef     `json:"columns" nullable:"false"`
-	PrimaryKey  []string        `json:"primary_key" nullable:"false"`
-	Indexes     []IndexDef      `json:"indexes" nullable:"false"`
-	ForeignKeys []ForeignKeyDef `json:"foreign_keys" nullable:"false"`
-	Checks      []CheckDef      `json:"checks" nullable:"false"`
-	Triggers    []TriggerDef    `json:"triggers" nullable:"false"`
+	Schema        string             `json:"schema,omitempty"`
+	Name          string             `json:"name"`
+	Kind          TableKind          `json:"kind" enum:"table,view,mview"`
+	Comment       string             `json:"comment,omitempty"`
+	Engine        string             `json:"engine,omitempty"`
+	Charset       string             `json:"charset,omitempty"`
+	Collation     string             `json:"collation,omitempty"`
+	Tablespace    string             `json:"tablespace,omitempty"`
+	Unlogged      bool               `json:"unlogged,omitempty"`
+	StorageParams []StorageParam     `json:"storage_params,omitempty"`
+	Partition     *TablePartitionDef `json:"partition,omitempty"`
+	Columns       []ColumnDef        `json:"columns" nullable:"false"`
+	PrimaryKey    []string           `json:"primary_key" nullable:"false"`
+	Indexes       []IndexDef         `json:"indexes" nullable:"false"`
+	ForeignKeys   []ForeignKeyDef    `json:"foreign_keys" nullable:"false"`
+	Checks        []CheckDef         `json:"checks" nullable:"false"`
+	Triggers      []TriggerDef       `json:"triggers" nullable:"false"`
 }
 
 // RoutineParam 存储过程或自定义函数的单个参数定义
@@ -188,6 +243,11 @@ type Provider interface {
 	IntrospectTable(ctx context.Context, conn driver.Conn, schema, table string) (*TableSchema, error)
 	ListRoutines(ctx context.Context, conn driver.Conn, schema string) ([]RoutineInfo, error)
 	GetObjectSource(ctx context.Context, conn driver.Conn, kind ObjectKind, schema, name string) (string, error)
+}
+
+// TablespaceProvider 支持表空间目录自省的方言可选扩展接口（PG / Kingbase / Oracle / 达梦 / MySQL）
+type TablespaceProvider interface {
+	ListTablespaces(ctx context.Context, conn driver.Conn) ([]TablespaceInfo, error)
 }
 
 // ProviderFor 按方言与真实线协议返回对应系统目录 Provider（全量 47 方言 100% 覆盖）

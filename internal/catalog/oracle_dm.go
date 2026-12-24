@@ -81,6 +81,23 @@ func (p oracleDMProvider) ListSchemas(ctx context.Context, conn driver.Conn) ([]
 	return out, nil
 }
 
+func (p oracleDMProvider) ListTablespaces(ctx context.Context, conn driver.Conn) ([]TablespaceInfo, error) {
+	rows, err := queryAllRows(ctx, conn, `SELECT TABLESPACE_NAME FROM USER_TABLESPACES ORDER BY TABLESPACE_NAME`)
+	if err != nil {
+		rows, err = queryAllRows(ctx, conn, `SELECT TABLESPACE_NAME FROM DBA_TABLESPACES ORDER BY TABLESPACE_NAME`)
+		if err != nil {
+			return []TablespaceInfo{}, nil
+		}
+	}
+	out := make([]TablespaceInfo, 0, len(rows))
+	for _, r := range rows {
+		if name := strings.TrimSpace(valStr(r, 0)); name != "" {
+			out = append(out, TablespaceInfo{Name: name})
+		}
+	}
+	return out, nil
+}
+
 func (p oracleDMProvider) ListTables(ctx context.Context, conn driver.Conn, schema string) ([]TableSummary, error) {
 	owner := escSQL(p.defaultOwner(ctx, conn, schema))
 	out := make([]TableSummary, 0)
@@ -130,9 +147,14 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 	tbl := escSQL(table)
 	ts := initEmptyTableSchema(owner, table, KindTable)
 
-	// 表注释
+	// 表注释与表空间、分区状态
 	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`SELECT COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = '%s' AND TABLE_NAME = '%s'`, owner, tbl)); err == nil && len(rows) > 0 {
 		ts.Comment = valStr(rows[0], 0)
+	}
+	isPartitioned := false
+	if rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`SELECT COALESCE(TABLESPACE_NAME, ''), COALESCE(PARTITIONED, '') FROM ALL_TABLES WHERE OWNER = '%s' AND TABLE_NAME = '%s'`, owner, tbl)); err == nil && len(rows) > 0 {
+		ts.Tablespace = strings.TrimSpace(valStr(rows[0], 0))
+		isPartitioned = strings.EqualFold(strings.TrimSpace(valStr(rows[0], 1)), "YES")
 	}
 
 	// 列定义
@@ -190,9 +212,9 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 		}
 	}
 
-	// 索引（含索引类型：NORMAL / BITMAP / NORMAL/REV 等）
+	// 索引（含索引类型：NORMAL / BITMAP / NORMAL/REV 与索引表空间）
 	idxSQL := fmt.Sprintf(`
-		SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, COALESCE(i.INDEX_TYPE, '')
+		SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, COALESCE(i.INDEX_TYPE, ''), COALESCE(i.TABLESPACE_NAME, '')
 		FROM ALL_INDEXES i
 		JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
 		WHERE i.TABLE_OWNER = '%s' AND i.TABLE_NAME = '%s'
@@ -208,10 +230,11 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 			ent, ok := idxMap[in]
 			if !ok {
 				ent = &IndexDef{
-					Name:      in,
-					Unique:    strings.EqualFold(valStr(r, 1), "UNIQUE"),
-					Columns:   []string{},
-					IndexType: strings.TrimSpace(valStr(r, 3)),
+					Name:       in,
+					Unique:     strings.EqualFold(valStr(r, 1), "UNIQUE"),
+					Columns:    []string{},
+					IndexType:  strings.TrimSpace(valStr(r, 3)),
+					Tablespace: strings.TrimSpace(valStr(r, 4)),
 				}
 				idxMap[in] = ent
 				idxOrder = append(idxOrder, in)
@@ -255,6 +278,38 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 		}
 		for _, k := range fkOrder {
 			ts.ForeignKeys = append(ts.ForeignKeys, *fkMap[k])
+		}
+	}
+
+	// 分区主表元数据自省（权限受限时静默忽略）
+	if isPartitioned {
+		if ptRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
+			SELECT COALESCE(PARTITIONING_TYPE, ''), PARTITION_COUNT
+			FROM ALL_PART_TABLES
+			WHERE OWNER = '%s' AND TABLE_NAME = '%s'`, owner, tbl)); err == nil && len(ptRows) > 0 {
+			strat := strings.ToUpper(strings.TrimSpace(valStr(ptRows[0], 0)))
+			var keyCols []string
+			if kcRows, kErr := queryAllRows(ctx, conn, fmt.Sprintf(`
+				SELECT COLUMN_NAME
+				FROM ALL_PART_KEY_COLUMNS
+				WHERE OWNER = '%s' AND NAME = '%s' AND OBJECT_TYPE = 'TABLE'
+				ORDER BY COLUMN_POSITION`, owner, tbl)); kErr == nil {
+				for _, kr := range kcRows {
+					if cn := strings.TrimSpace(valStr(kr, 0)); cn != "" {
+						keyCols = append(keyCols, cn)
+					}
+				}
+			}
+			partDef := &TablePartitionDef{
+				Mode:       "parent",
+				Strategy:   strat,
+				Expression: strings.Join(keyCols, ", "),
+				Partitions: []PartitionChildDef{},
+			}
+			if pCnt := valInt64Ptr(ptRows[0], 1); pCnt != nil && *pCnt > 0 {
+				partDef.PartitionNum = int(*pCnt)
+			}
+			ts.Partition = partDef
 		}
 	}
 

@@ -55,6 +55,27 @@ func (s *Service) ListSchemas(ctx context.Context, sessionID string) ([]SchemaIn
 	return out, err
 }
 
+// ListTablespaces 列出当前实例可用表空间（仅 PG / Kingbase / Oracle / 达梦 / MySQL 等支持方言返回非空列表）
+func (s *Service) ListTablespaces(ctx context.Context, sessionID string) ([]TablespaceInfo, error) {
+	var out []TablespaceInfo
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
+		p, err := ProviderFor(meta.Dialect)
+		if err != nil {
+			return err
+		}
+		tp, ok := p.(TablespaceProvider)
+		if !ok {
+			return nil
+		}
+		out, err = tp.ListTablespaces(ctx, conn)
+		return err
+	})
+	if out == nil {
+		out = []TablespaceInfo{}
+	}
+	return out, err
+}
+
 func (s *Service) ListTables(ctx context.Context, sessionID, schema string) ([]TableSummary, error) {
 	var out []TableSummary
 	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
