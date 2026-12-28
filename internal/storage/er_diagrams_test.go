@@ -2,7 +2,10 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 func TestERDiagramCRUDAndRenamePreservesPayload(t *testing.T) {
@@ -71,5 +74,131 @@ func TestERDiagramCRUDAndRenamePreservesPayload(t *testing.T) {
 	}
 	if _, err := st.GetERDiagram(ctx, created.ID); err == nil {
 		t.Fatalf("expected not found after delete")
+	}
+}
+
+func TestERDiagramOptimisticLockRevisionsAndMultiUserIsolation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir, nil)
+	if err != nil {
+		t.Fatalf("open store failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+
+	// 准备：管理员私有连接 + 团队共享连接
+	adminPrivate, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "admin-private-db",
+		Driver:        core.DialectSQLite,
+		FilePath:      dir + "/admin.db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "private",
+	})
+	if err != nil {
+		t.Fatalf("save admin private conn failed: %v", err)
+	}
+	sharedConn, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "team-shared-db",
+		Driver:        core.DialectSQLite,
+		FilePath:      dir + "/shared.db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "shared",
+	})
+	if err != nil {
+		t.Fatalf("save shared conn failed: %v", err)
+	}
+
+	adminAccess := ERDiagramAccessContext{UserID: "builtin-admin", Username: "admin", IsAdmin: true, IncludeAll: false}
+	aliceAccess := ERDiagramAccessContext{UserID: "u-alice", Username: "alice", IsAdmin: false, IncludeAll: false}
+	bobAccess := ERDiagramAccessContext{UserID: "u-bob", Username: "bob", IsAdmin: false, IncludeAll: false}
+
+	// 1. 管理员在私有连接下建 ER 图
+	privER, err := st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{
+			Name:     "管理员私密模型",
+			ConnID:   adminPrivate.ConnID,
+			ConnName: adminPrivate.Name,
+		},
+		PayloadJSON: `{"version":1,"nodes":[],"edges":[]}`,
+	}, adminAccess, SaveERDiagramOptions{})
+	if err != nil {
+		t.Fatalf("create private ER failed: %v", err)
+	}
+
+	// 普通成员不可见、不可读、不可删他人私有连接 ER 图
+	aliceList, err := st.ListERDiagramsForAccess(ctx, ERDiagramFilter{}, aliceAccess)
+	if err != nil || len(aliceList) != 0 {
+		t.Fatalf("alice should not see admin private ER: list=%+v err=%v", aliceList, err)
+	}
+	if _, err := st.GetERDiagramForAccess(ctx, privER.ID, aliceAccess); err == nil {
+		t.Fatalf("alice must be forbidden from reading admin private ER")
+	}
+	if err := st.DeleteERDiagramForAccess(ctx, privER.ID, aliceAccess, 0); err == nil {
+		t.Fatalf("alice must be forbidden from deleting admin private ER")
+	}
+
+	// 2. Alice 在共享连接下建 ER 图，Bob 可读但不可覆盖/删除
+	sharedER, err := st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{
+			Name:      "共享业务模型 v1",
+			ConnID:    sharedConn.ConnID,
+			ConnName:  sharedConn.Name,
+			NodeCount: 1,
+		},
+		PayloadJSON: `{"version":1,"nodes":[{"id":"users"}],"edges":[]}`,
+	}, aliceAccess, SaveERDiagramOptions{})
+	if err != nil {
+		t.Fatalf("alice create shared ER failed: %v", err)
+	}
+	if _, err := st.GetERDiagramForAccess(ctx, sharedER.ID, bobAccess); err != nil {
+		t.Fatalf("bob should be able to read shared conn ER: %v", err)
+	}
+	if _, err := st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{ID: sharedER.ID, Name: "被篡改"},
+	}, bobAccess, SaveERDiagramOptions{}); err == nil {
+		t.Fatalf("bob must not overwrite alice's ER diagram")
+	}
+
+	// 3. 乐观锁冲突检测 + 自动修订留档 + 安全回滚
+	v2, err := st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{ID: sharedER.ID, Name: "共享业务模型 v2", NodeCount: 2},
+		PayloadJSON:           `{"version":1,"nodes":[{"id":"users"},{"id":"orders"}],"edges":[]}`,
+	}, aliceAccess, SaveERDiagramOptions{
+		ExpectedUpdatedAtMs: sharedER.UpdatedAtMs,
+		ChangeSummary:       "新增 orders 表",
+	})
+	if err != nil {
+		t.Fatalf("save v2 failed: %v", err)
+	}
+	// 用旧时间戳再次写入必须触发 CONFLICT
+	_, err = st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{ID: sharedER.ID, Name: "过时写入"},
+	}, aliceAccess, SaveERDiagramOptions{ExpectedUpdatedAtMs: sharedER.UpdatedAtMs})
+	if err == nil {
+		t.Fatalf("expected optimistic lock conflict")
+	}
+	var dbErr *core.DbError
+	if !errors.As(err, &dbErr) || dbErr.Code != core.CodeConflict {
+		t.Fatalf("expected CodeConflict, got %v", err)
+	}
+
+	revs, err := st.ListERDiagramRevisions(ctx, sharedER.ID, aliceAccess, 10)
+	if err != nil || len(revs) != 1 || revs[0].Name != "共享业务模型 v1" {
+		t.Fatalf("unexpected revisions: %+v err=%v", revs, err)
+	}
+
+	restored, err := st.RollbackERDiagram(ctx, sharedER.ID, revs[0].ID, aliceAccess, v2.UpdatedAtMs)
+	if err != nil {
+		t.Fatalf("rollback failed: %v", err)
+	}
+	if restored.Name != "共享业务模型 v1" || restored.NodeCount != 1 {
+		t.Fatalf("unexpected restored record: %+v", restored)
+	}
+	// 回滚前也自动留档了 v2，因此现在应有 2 条修订
+	revsAfter, err := st.ListERDiagramRevisions(ctx, sharedER.ID, aliceAccess, 10)
+	if err != nil || len(revsAfter) != 2 {
+		t.Fatalf("expected 2 revisions after rollback, got %+v err=%v", revsAfter, err)
 	}
 }

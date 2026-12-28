@@ -1,29 +1,38 @@
 package schemaops
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/herubber/dbstudio/internal/catalog"
 )
 
-// ERColumn 供 ER 图表卡片渲染的精简列节点
+// ERColumn 供 ER 图表卡片渲染与无损设计态建模的列定义（向后兼容旧版 6 字段快照）
 type ERColumn struct {
-	Name         string `json:"name"`
-	DataType     string `json:"data_type"`
-	Nullable     bool   `json:"nullable"`
-	IsPrimaryKey bool   `json:"is_primary_key"`
-	IsForeignKey bool   `json:"is_foreign_key"`
-	Comment      string `json:"comment,omitempty"`
+	Name          string `json:"name"`
+	DataType      string `json:"data_type"`
+	Nullable      bool   `json:"nullable"`
+	IsPrimaryKey  bool   `json:"is_primary_key"`
+	IsForeignKey  bool   `json:"is_foreign_key"`
+	DefaultExpr   string `json:"default_expr,omitempty"`
+	AutoIncrement bool   `json:"auto_increment,omitempty"`
+	Unique        bool   `json:"unique,omitempty"`
+	Comment       string `json:"comment,omitempty"`
 }
 
-// ERNode ER 图中的一张表实体节点
+// ERNode ER 图中的一张表实体节点（支持真实自省表与设计态草稿表，无损承载索引与检查约束）
 type ERNode struct {
-	ID      string     `json:"id"`
-	Schema  string     `json:"schema,omitempty"`
-	Table   string     `json:"table"`
-	Comment string     `json:"comment,omitempty"`
-	Columns []ERColumn `json:"columns" nullable:"false"`
+	ID      string             `json:"id"`
+	Schema  string             `json:"schema,omitempty"`
+	Table   string             `json:"table"`
+	Comment string             `json:"comment,omitempty"`
+	IsDraft bool               `json:"is_draft,omitempty"`
+	Engine  string             `json:"engine,omitempty"`
+	Charset string             `json:"charset,omitempty"`
+	Columns []ERColumn         `json:"columns" nullable:"false"`
+	Indexes []catalog.IndexDef `json:"indexes,omitempty"`
+	Checks  []catalog.CheckDef `json:"checks,omitempty"`
 }
 
 // EREdge ER 图中的一条外键有向关系边（source 子表 → target 主表）
@@ -40,13 +49,166 @@ type EREdge struct {
 
 // ERDiagram 完整离线 ER 关系图数据包
 type ERDiagram struct {
-	Database string   `json:"database,omitempty"`
-	Schema   string   `json:"schema,omitempty"`
-	Nodes    []ERNode `json:"nodes" nullable:"false"`
-	Edges    []EREdge `json:"edges" nullable:"false"`
+	Database        string   `json:"database,omitempty"`
+	Schema          string   `json:"schema,omitempty"`
+	Nodes           []ERNode `json:"nodes" nullable:"false"`
+	Edges           []EREdge `json:"edges" nullable:"false"`
+	TruncatedTables int      `json:"truncated_tables,omitempty"`
 }
 
-// BuildERDiagram 从批量自省出的权威 TableSchema 列表构建 ER 节点与外键关系边
+// ERPosition 二维画布坐标
+type ERPosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// ERColumnPair 连线中的单组字段映射
+type ERColumnPair struct {
+	SourceColumn string `json:"sourceColumn"`
+	TargetColumn string `json:"targetColumn"`
+}
+
+// SavedEREdgeData 持久化连线数据（与前端 erEdges.tsx ERFlowEdgeData 100% 协议对齐）
+type SavedEREdgeData struct {
+	Origin        string         `json:"origin"`                 // fk | custom | annotation
+	RelationKind  string         `json:"relationKind,omitempty"` // logical(默认，业务弱关联) | planned_fk(待落库外键)
+	SourceColumn  string         `json:"sourceColumn,omitempty"`
+	TargetColumn  string         `json:"targetColumn,omitempty"`
+	ColumnPairs   []ERColumnPair `json:"columnPairs,omitempty"`
+	Cardinality   string         `json:"cardinality,omitempty"` // 1:1 | 1:N | N:1 | N:M
+	Note          string         `json:"note,omitempty"`
+	FKName        string         `json:"fkName,omitempty"`
+	OnDelete      string         `json:"onDelete,omitempty"`
+	OnUpdate      string         `json:"onUpdate,omitempty"`
+	PathType      string         `json:"pathType,omitempty"`      // smoothstep | bezier
+	BendOffset    float64        `json:"bendOffset,omitempty"`    // -0.35 ~ +0.35
+	Bidirectional bool           `json:"bidirectional,omitempty"` // 仅 origin=annotation 生效：双向箭头
+	Animated      bool           `json:"animated,omitempty"`      // 仅 origin=annotation 生效：虚线数据流动效
+}
+
+// SavedERNode 持久化画布表节点（与前端 SavedERPayload.nodes 100% 对齐）
+type SavedERNode struct {
+	ID          string     `json:"id"`
+	Position    ERPosition `json:"position"`
+	Width       int        `json:"width,omitempty"`
+	Collapsed   bool       `json:"collapsed,omitempty"`
+	AccentColor string     `json:"accentColor,omitempty"` // 可选表头色标：blue | emerald | purple | amber | rose | cyan | slate
+	Entity      ERNode     `json:"entity"`
+}
+
+// EREnumItem 枚举/状态码字典卡片的单条码值定义
+type EREnumItem struct {
+	Code  string `json:"code"`
+	Label string `json:"label"`
+	Note  string `json:"note,omitempty"`
+}
+
+// SavedERAnnotationData 持久化画布标注数据（与前端 erAnnotations.tsx 100% 对齐）
+type SavedERAnnotationData struct {
+	Title        string       `json:"title,omitempty"`
+	Description  string       `json:"description,omitempty"`
+	Variant      string       `json:"variant,omitempty"`   // textNote: text | note
+	Shape        string       `json:"shape,omitempty"`     // shapeBadge: rounded | pill | diamond | cylinder | queue
+	Icon         string       `json:"icon,omitempty"`      // shapeBadge 可选前缀小图标: none | service | user | clock | cloud
+	ZoneStyle    string       `json:"zoneStyle,omitempty"` // groupZone 样式: box(默认) | lane(左侧 4px 强调条横向泳道)
+	Text         string       `json:"text,omitempty"`
+	Color        string       `json:"color"` // blue | emerald | purple | amber | rose | cyan | slate | none
+	BorderStyle  string       `json:"borderStyle,omitempty"`
+	FontSize     string       `json:"fontSize,omitempty"`     // sm | md | lg | xl
+	Align        string       `json:"align,omitempty"`        // left | center | right
+	Members      []string     `json:"members,omitempty"`      // groupZone 成员节点 ID 列表（供自动包框与溢出检测）
+	EnumItems    []EREnumItem `json:"enumItems,omitempty"`    // enumCard 枚举码值清单
+	TargetColumn string       `json:"targetColumn,omitempty"` // enumCard/textNote 字段级锚定的目标列名
+}
+
+// SavedERAnnotation 持久化画布标注节点（groupZone | textNote | shapeBadge | enumCard）
+type SavedERAnnotation struct {
+	ID       string                `json:"id"`
+	Type     string                `json:"type"` // groupZone | textNote | shapeBadge | enumCard
+	Position ERPosition            `json:"position"`
+	Width    int                   `json:"width"`
+	Height   int                   `json:"height"`
+	Data     SavedERAnnotationData `json:"data"`
+}
+
+// SavedEREdge 持久化画布连线
+type SavedEREdge struct {
+	ID           string          `json:"id"`
+	Source       string          `json:"source"`
+	Target       string          `json:"target"`
+	SourceHandle string          `json:"sourceHandle,omitempty"`
+	TargetHandle string          `json:"targetHandle,omitempty"`
+	Data         SavedEREdgeData `json:"data"`
+}
+
+// SavedEROptions 持久化画布视图选项
+type SavedEROptions struct {
+	ShowComments   bool   `json:"showComments"`
+	HideIsolated   bool   `json:"hideIsolated"`
+	CompactColumns bool   `json:"compactColumns,omitempty"`
+	EdgeLabelMode  string `json:"edgeLabelMode,omitempty"` // compact | full | hidden
+	Notation       string `json:"notation,omitempty"`      // arrow(默认) | crowsfoot(专业鸦足记法)
+	HideLegend     bool   `json:"hideLegend,omitempty"`    // 是否折叠画布右下角/右上角图例
+}
+
+// SavedERPayload 与前端 ERDiagramWorkspace 完全一致的 v1 画布快照协议
+type SavedERPayload struct {
+	Version     int                 `json:"version"`
+	Nodes       []SavedERNode       `json:"nodes"`
+	Annotations []SavedERAnnotation `json:"annotations,omitempty"`
+	Edges       []SavedEREdge       `json:"edges"`
+	Options     SavedEROptions      `json:"options"`
+}
+
+// ParseSavedERPayload 安全反序列化画布快照 JSON（自动归一化空切片与默认视图选项）
+func ParseSavedERPayload(raw string) (SavedERPayload, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return SavedERPayload{
+			Version: 1,
+			Nodes:   []SavedERNode{},
+			Edges:   []SavedEREdge{},
+			Options: SavedEROptions{ShowComments: true, EdgeLabelMode: "compact"},
+		}, nil
+	}
+	var p SavedERPayload
+	if err := json.Unmarshal([]byte(trimmed), &p); err != nil {
+		return SavedERPayload{}, fmt.Errorf("解析 ER 图画布快照失败: %w", err)
+	}
+	if p.Version <= 0 {
+		p.Version = 1
+	}
+	if p.Nodes == nil {
+		p.Nodes = []SavedERNode{}
+	}
+	if p.Edges == nil {
+		p.Edges = []SavedEREdge{}
+	}
+	if p.Options.EdgeLabelMode == "" {
+		p.Options.EdgeLabelMode = "compact"
+	}
+	return p, nil
+}
+
+// MarshalSavedERPayload 序列化画布快照为标准 JSON
+func MarshalSavedERPayload(p SavedERPayload) (string, error) {
+	if p.Version <= 0 {
+		p.Version = 1
+	}
+	if p.Nodes == nil {
+		p.Nodes = []SavedERNode{}
+	}
+	if p.Edges == nil {
+		p.Edges = []SavedEREdge{}
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// BuildERDiagram 从批量自省出的权威 TableSchema 列表构建 ER 节点与外键关系边（无损保留默认值、自增、索引与检查约束）
 func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDiagram {
 	nodeIDByKey := make(map[string]string, len(tables)*2)
 	nodes := make([]ERNode, 0, len(tables))
@@ -64,17 +226,37 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 				fkColSet[strings.ToLower(col)] = true
 			}
 		}
+		singleUniqueSet := make(map[string]bool)
+		for _, idx := range ts.Indexes {
+			if idx.Unique && !idx.Primary && len(idx.Columns) == 1 {
+				singleUniqueSet[strings.ToLower(idx.Columns[0])] = true
+			}
+		}
 
 		cols := make([]ERColumn, 0, len(ts.Columns))
 		for _, c := range ts.Columns {
+			defVal := ""
+			if c.DefaultExpr != nil {
+				defVal = *c.DefaultExpr
+			}
 			cols = append(cols, ERColumn{
-				Name:         c.Name,
-				DataType:     c.DataType,
-				Nullable:     c.Nullable,
-				IsPrimaryKey: c.IsPrimaryKey,
-				IsForeignKey: fkColSet[strings.ToLower(c.Name)],
-				Comment:      c.Comment,
+				Name:          c.Name,
+				DataType:      c.DataType,
+				Nullable:      c.Nullable,
+				IsPrimaryKey:  c.IsPrimaryKey,
+				IsForeignKey:  fkColSet[strings.ToLower(c.Name)],
+				DefaultExpr:   defVal,
+				AutoIncrement: c.AutoIncrement,
+				Unique:        singleUniqueSet[strings.ToLower(c.Name)],
+				Comment:       c.Comment,
 			})
+		}
+
+		var nonPKIndexes []catalog.IndexDef
+		for _, idx := range ts.Indexes {
+			if !idx.Primary {
+				nonPKIndexes = append(nonPKIndexes, idx)
+			}
 		}
 
 		nodes = append(nodes, ERNode{
@@ -82,7 +264,12 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 			Schema:  ts.Schema,
 			Table:   ts.Name,
 			Comment: ts.Comment,
+			IsDraft: false,
+			Engine:  ts.Engine,
+			Charset: ts.Charset,
 			Columns: cols,
+			Indexes: nonPKIndexes,
+			Checks:  ts.Checks,
 		})
 	}
 
@@ -93,9 +280,8 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 		for _, fk := range ts.ForeignKeys {
 			targetKey := strings.ToLower(fk.RefTable)
 			if fk.RefSchema != "" {
-				if id, ok := nodeIDByKey[strings.ToLower(fk.RefSchema+"."+fk.RefTable)]; ok {
+				if _, ok := nodeIDByKey[strings.ToLower(fk.RefSchema+"."+fk.RefTable)]; ok {
 					targetKey = strings.ToLower(fk.RefSchema + "." + fk.RefTable)
-					_ = id
 				}
 			}
 			tgtID, ok := nodeIDByKey[targetKey]
@@ -135,9 +321,191 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 	}
 }
 
-func makeNodeID(schema, table string) string {
-	if schema != "" {
-		return schema + "." + table
+// ERNodeToTableSchema 将 ER 表节点（含规划/物理外键边）无损转换为权威 catalog.TableSchema，供 DdlEmitter/数据字典/Diff 复用
+func ERNodeToTableSchema(node ERNode, edges []SavedEREdge, nodeByID map[string]ERNode, includePlannedFK bool) catalog.TableSchema {
+	cols := make([]catalog.ColumnDef, 0, len(node.Columns))
+	pkCols := make([]string, 0)
+	existingSingleUnique := make(map[string]bool)
+	indexes := make([]catalog.IndexDef, 0, len(node.Indexes))
+	for _, idx := range node.Indexes {
+		indexes = append(indexes, idx)
+		if idx.Unique && len(idx.Columns) == 1 {
+			existingSingleUnique[strings.ToLower(idx.Columns[0])] = true
+		}
 	}
-	return table
+
+	for i, c := range node.Columns {
+		var defPtr *string
+		if strings.TrimSpace(c.DefaultExpr) != "" {
+			v := c.DefaultExpr
+			defPtr = &v
+		}
+		if c.IsPrimaryKey {
+			pkCols = append(pkCols, c.Name)
+		}
+		if c.Unique && !c.IsPrimaryKey && !existingSingleUnique[strings.ToLower(c.Name)] {
+			indexes = append(indexes, catalog.IndexDef{
+				Name:    fmt.Sprintf("uk_%s_%s", sanitizeIdentPart(node.Table), sanitizeIdentPart(c.Name)),
+				Columns: []string{c.Name},
+				Unique:  true,
+			})
+			existingSingleUnique[strings.ToLower(c.Name)] = true
+		}
+		cols = append(cols, catalog.ColumnDef{
+			Name:          c.Name,
+			Ordinal:       i + 1,
+			DataType:      c.DataType,
+			Nullable:      c.Nullable && !c.IsPrimaryKey,
+			DefaultExpr:   defPtr,
+			AutoIncrement: c.AutoIncrement,
+			IsPrimaryKey:  c.IsPrimaryKey,
+			Comment:       c.Comment,
+		})
+	}
+
+	fks := make([]catalog.ForeignKeyDef, 0)
+	seenFK := make(map[string]bool)
+	for _, e := range edges {
+		if e.Source != node.ID {
+			continue
+		}
+		if e.Data.Origin == "annotation" {
+			continue
+		}
+		isPhysical := e.Data.Origin == "fk"
+		isPlanned := e.Data.Origin == "custom" && strings.EqualFold(e.Data.RelationKind, "planned_fk")
+		if !isPhysical && !(includePlannedFK && isPlanned) {
+			continue
+		}
+		pairs := EdgeColumnPairs(e.Data)
+		var srcCols, tgtCols []string
+		for _, p := range pairs {
+			if strings.TrimSpace(p.SourceColumn) != "" && strings.TrimSpace(p.TargetColumn) != "" {
+				srcCols = append(srcCols, strings.TrimSpace(p.SourceColumn))
+				tgtCols = append(tgtCols, strings.TrimSpace(p.TargetColumn))
+			}
+		}
+		if len(srcCols) == 0 || len(tgtCols) == 0 {
+			continue
+		}
+		tgtNode, ok := nodeByID[e.Target]
+		if !ok {
+			continue
+		}
+		sig := strings.ToLower(fmt.Sprintf("%s->%s.%s:%s", strings.Join(srcCols, ","), tgtNode.Schema, tgtNode.Table, strings.Join(tgtCols, ",")))
+		if seenFK[sig] {
+			continue
+		}
+		seenFK[sig] = true
+		fkName := strings.TrimSpace(e.Data.FKName)
+		if fkName == "" {
+			fkName = fmt.Sprintf("fk_%s_%s", sanitizeIdentPart(node.Table), sanitizeIdentPart(strings.Join(srcCols, "_")))
+			if len(fkName) > 60 {
+				fkName = fkName[:60]
+			}
+		}
+		fks = append(fks, catalog.ForeignKeyDef{
+			Name:       fkName,
+			Columns:    srcCols,
+			RefSchema:  tgtNode.Schema,
+			RefTable:   tgtNode.Table,
+			RefColumns: tgtCols,
+			OnDelete:   e.Data.OnDelete,
+			OnUpdate:   e.Data.OnUpdate,
+		})
+	}
+
+	checks := node.Checks
+	if checks == nil {
+		checks = []catalog.CheckDef{}
+	}
+
+	return catalog.TableSchema{
+		Schema:      node.Schema,
+		Name:        node.Table,
+		Kind:        catalog.KindTable,
+		Comment:     node.Comment,
+		Engine:      node.Engine,
+		Charset:     node.Charset,
+		Columns:     cols,
+		PrimaryKey:  pkCols,
+		Indexes:     indexes,
+		ForeignKeys: fks,
+		Checks:      checks,
+		Triggers:    []catalog.TriggerDef{},
+	}
+}
+
+// EdgeColumnPairs 统一提取一条连线的字段映射对（兼容旧版逗号串与新版 ColumnPairs）
+func EdgeColumnPairs(data SavedEREdgeData) []ERColumnPair {
+	if len(data.ColumnPairs) > 0 {
+		out := make([]ERColumnPair, 0, len(data.ColumnPairs))
+		for _, p := range data.ColumnPairs {
+			sc := strings.TrimSpace(p.SourceColumn)
+			tc := strings.TrimSpace(p.TargetColumn)
+			if sc != "" || tc != "" {
+				out = append(out, ERColumnPair{SourceColumn: sc, TargetColumn: tc})
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	srcParts := splitCSVTrim(data.SourceColumn)
+	tgtParts := splitCSVTrim(data.TargetColumn)
+	n := max(len(srcParts), len(tgtParts))
+	if n == 0 {
+		return nil
+	}
+	out := make([]ERColumnPair, 0, n)
+	for i := 0; i < n; i++ {
+		var sc, tc string
+		if i < len(srcParts) {
+			sc = srcParts[i]
+		}
+		if i < len(tgtParts) {
+			tc = tgtParts[i]
+		}
+		out = append(out, ERColumnPair{SourceColumn: sc, TargetColumn: tc})
+	}
+	return out
+}
+
+func splitCSVTrim(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func sanitizeIdentPart(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	res := strings.Trim(b.String(), "_")
+	if res == "" {
+		return "ref"
+	}
+	return res
+}
+
+func makeNodeID(schema, table string) string {
+	sch := strings.TrimSpace(schema)
+	tbl := strings.TrimSpace(table)
+	if sch != "" {
+		return sch + "." + tbl
+	}
+	return tbl
 }

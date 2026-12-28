@@ -8,10 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dba"
 	"github.com/herubber/dbstudio/internal/dialect"
+	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -34,18 +36,32 @@ type ChatAgentRequest struct {
 	EnableTools bool               `json:"enable_tools,omitempty"`
 }
 
-// ChatAgentResponse AI 助手综合回复（附工具轨迹、提取 SQL、连接草稿与写操作审批标记）
+// ERDiagramActionResult AI 助手创建或更新 ER 图后的结构化结果卡片（供前端一键打开画布）
+type ERDiagramActionResult struct {
+	Action    string `json:"action" enum:"created,updated"`
+	DiagramID string `json:"diagram_id"`
+	Name      string `json:"name"`
+	ConnID    string `json:"conn_id,omitempty"`
+	Database  string `json:"database,omitempty"`
+	Schema    string `json:"schema,omitempty"`
+	NodeCount int    `json:"node_count"`
+	EdgeCount int    `json:"edge_count"`
+	Summary   string `json:"summary,omitempty"`
+}
+
+// ChatAgentResponse AI 助手综合回复（附工具轨迹、提取 SQL、连接草稿、ER 图产物卡片与写操作审批标记）
 type ChatAgentResponse struct {
-	Reply            string           `json:"reply"`
-	ExtractedSQL     string           `json:"extracted_sql,omitempty"`
-	ConnectionDraft  *ConnectionDraft `json:"connection_draft,omitempty"`
-	RequiresApproval bool             `json:"requires_approval"`
-	ToolTraces       []ToolTrace      `json:"tool_traces" nullable:"false"`
-	Model            string           `json:"model"`
-	PrivacyMode      string           `json:"privacy_mode"`
-	PromptTokens     int              `json:"prompt_tokens"`
-	OutputTokens     int              `json:"output_tokens"`
-	DurationMs       int64            `json:"duration_ms"`
+	Reply            string                 `json:"reply"`
+	ExtractedSQL     string                 `json:"extracted_sql,omitempty"`
+	ConnectionDraft  *ConnectionDraft       `json:"connection_draft,omitempty"`
+	ERDiagramAction  *ERDiagramActionResult `json:"er_diagram_action,omitempty"`
+	RequiresApproval bool                   `json:"requires_approval"`
+	ToolTraces       []ToolTrace            `json:"tool_traces" nullable:"false"`
+	Model            string                 `json:"model"`
+	PrivacyMode      string                 `json:"privacy_mode"`
+	PromptTokens     int                    `json:"prompt_tokens"`
+	OutputTokens     int                    `json:"output_tokens"`
+	DurationMs       int64                  `json:"duration_ms"`
 }
 
 // NL2SQLRequest 自然语言生成 SQL 请求
@@ -90,10 +106,13 @@ type AssistSQLRequest struct {
 
 // Service AI 深度集成统一编排服务
 type Service struct {
-	store    *storage.Store
-	sessions *session.Manager
-	catalog  *catalog.Service
-	dba      *dba.Service
+	store            *storage.Store
+	sessions         *session.Manager
+	catalog          *catalog.Service
+	dba              *dba.Service
+	schemaOps        *schemaops.Service
+	enforceMultiUser func(ctx context.Context) bool
+	onERChanged      func(action, diagramID, name, connID, ownerUserID string, updatedAtMs int64)
 }
 
 // NewService 构造 AI 网关服务
@@ -103,6 +122,39 @@ func NewService(store *storage.Store, sessions *session.Manager, cat *catalog.Se
 		sessions: sessions,
 		catalog:  cat,
 		dba:      dbaSvc,
+	}
+}
+
+// SetSchemaOps 注入 ER 图编排与结构运维服务，供内置 AI 读取无外键语义及生成/修改 ER 图
+func (s *Service) SetSchemaOps(ops *schemaops.Service) {
+	s.schemaOps = ops
+}
+
+// SetAccessAndHooks 注入多账号认证判定与 ER 图变更广播回调
+func (s *Service) SetAccessAndHooks(
+	enforceMultiUser func(ctx context.Context) bool,
+	onERChanged func(action, diagramID, name, connID, ownerUserID string, updatedAtMs int64),
+) {
+	s.enforceMultiUser = enforceMultiUser
+	s.onERChanged = onERChanged
+}
+
+func (s *Service) erAccessContext(ctx context.Context) storage.ERDiagramAccessContext {
+	multiUserOn := s.enforceMultiUser != nil && s.enforceMultiUser(ctx)
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		return storage.ERDiagramAccessContext{
+			UserID:     p.UserID,
+			Username:   p.Username,
+			IsAdmin:    p.IsAdmin(),
+			IncludeAll: !multiUserOn,
+		}
+	}
+	local := auth.LocalAdminPrincipal("ai-local")
+	return storage.ERDiagramAccessContext{
+		UserID:     local.UserID,
+		Username:   local.Username,
+		IsAdmin:    true,
+		IncludeAll: !multiUserOn,
 	}
 }
 
@@ -267,7 +319,9 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	sysPrompt.WriteString(fmt.Sprintf("- 隐私保护模式：%s（禁止要求用户提供明文密码或绕过脱敏策略）\n", prof.PrivacyMode))
 	sysPrompt.WriteString("- 给出可执行 SQL 时请放入 ```sql ... ``` 代码块中，确保符合目标方言语法与标识符引号规则。\n")
 	sysPrompt.WriteString("- 当用户希望新建/添加数据库连接（提供主机、端口、库名或连接串）时，请优先调用 propose_connection 工具生成结构化连接草稿，切勿索要或回传明文密码。\n")
-	sysPrompt.WriteString("- 如涉及写操作（INSERT/UPDATE/DELETE/DDL），仅给出建议 SQL 等待用户人工审批，绝不要尝试自动修改数据。\n")
+	sysPrompt.WriteString("- 当需要写跨表 JOIN 查询但库中缺乏物理外键时，可优先调用 get_er_semantics 读取当前库已梳理的 ER 图弱关联与业务批注。\n")
+	sysPrompt.WriteString("- 当用户要求新建、设计或修改 ER 关系图（含未落库设计态草稿表、业务弱关联或分组批注）时，可直接调用 create_er_diagram / update_er_diagram 工具落盘画布（不动业务数据库）。\n")
+	sysPrompt.WriteString("- 如涉及业务数据库写操作（INSERT/UPDATE/DELETE/DDL），仅给出建议 SQL 等待用户人工审批，绝不要尝试自动修改业务数据。\n")
 	if schemaDigest != "" {
 		sysPrompt.WriteString("\n" + schemaDigest)
 	}
@@ -284,6 +338,9 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	var tools []ToolDef
 	if req.EnableTools && prof.Vendor != "antigravity_cli" {
 		tools = append(tools, buildConnectionAssistTools()...)
+		if s.store != nil {
+			tools = append(tools, buildERAssistTools(s.schemaOps != nil)...)
+		}
 		if sessID != "" {
 			tools = append(tools, buildDatabaseTools(prof.PrivacyMode)...)
 		}
@@ -292,6 +349,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	traces := make([]ToolTrace, 0)
 	var finalResp *LLMResponse
 	var proposedDraft *ConnectionDraft
+	var erAction *ERDiagramActionResult
 	totalIn, totalOut := 0, 0
 
 	// 若用户最后一句直接贴了标准 JDBC/DSN 连接串，零成本先生成本地草稿备用
@@ -329,7 +387,10 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 				_ = json.Unmarshal([]byte(tc.Arguments), &rawArgs)
 				proposedDraft = draftFromToolArgs(rawArgs)
 			}
-			resJSON, tr := s.executeTool(ctx, tc, sessID, req.Schema, prof.PrivacyMode)
+			resJSON, tr, act := s.executeTool(ctx, tc, req, sessID, req.Schema, prof.PrivacyMode)
+			if act != nil {
+				erAction = act
+			}
 			traces = append(traces, tr)
 			msgs = append(msgs, LLMMessage{
 				Role:       "tool",
@@ -356,6 +417,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 		Reply:            replyText,
 		ExtractedSQL:     extracted,
 		ConnectionDraft:  proposedDraft,
+		ERDiagramAction:  erAction,
 		RequiresApproval: needsApproval,
 		ToolTraces:       traces,
 		Model:            prof.Model,

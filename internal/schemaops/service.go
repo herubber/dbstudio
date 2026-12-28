@@ -2,6 +2,7 @@ package schemaops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/query"
 	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // ApplyDDLResult DDL 批量执行结果
@@ -25,6 +27,7 @@ type Service struct {
 	sessions  *session.Manager
 	catalog   *catalog.Service
 	completer *query.Completer
+	store     *storage.Store
 }
 
 func NewService(sessions *session.Manager, cat *catalog.Service, completer *query.Completer) *Service {
@@ -33,6 +36,11 @@ func NewService(sessions *session.Manager, cat *catalog.Service, completer *quer
 		catalog:   cat,
 		completer: completer,
 	}
+}
+
+// SetStore 注入本地加密配置仓库，供语义 ER 图编排、修订历史与漂移巡检复用
+func (s *Service) SetStore(st *storage.Store) {
+	s.store = st
 }
 
 func (s *Service) resolveEmitOptions(ctx context.Context, sessionID string, quoteMode core.QuoteMode) (EmitOptions, string, error) {
@@ -123,13 +131,13 @@ func (s *Service) ApplyDDLStatements(ctx context.Context, sessionID string, stat
 	}
 
 	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+		// SQLite 整表重建安全事务封装：PRAGMA foreign_keys 必须在事务外执行，中间建表/导数/删旧/重命名包裹在 BEGIN IMMEDIATE ... COMMIT
+		if isSQLiteRebuildScript(clean) {
+			return execSQLiteRebuildSafely(ctx, conn, clean)
+		}
 		for idx, st := range clean {
 			if _, execErr := conn.ExecPlain(ctx, st); execErr != nil {
-				return core.NewError(
-					core.CodeDBServer,
-					fmt.Sprintf("第 %d 条 DDL 执行失败: %v", idx+1, execErr),
-					execErr,
-				)
+				return wrapDDLExecError(idx+1, st, execErr)
 			}
 		}
 		return nil
@@ -194,6 +202,20 @@ func (s *Service) PreviewObjectOp(
 		if strings.TrimSpace(name) == "" {
 			return plan, core.NewError(core.CodeBadRequest, "数据库名不能为空", nil)
 		}
+		switch opts.Dialect {
+		case core.DialectSQLite:
+			e := core.NewError(core.CodeUnsupported, "SQLite 不支持在线执行 CREATE DATABASE", nil)
+			e.Hint = "SQLite 单文件即单库，请直接通过新建/编辑连接指定目标 file_path 后建表"
+			return plan, e
+		case core.DialectOracle, core.DialectOceanBaseOracle:
+			e := core.NewError(core.CodeUnsupported, fmt.Sprintf("%s 不支持通过普通连接在线执行 CREATE DATABASE", opts.Dialect), nil)
+			e.Hint = "Oracle 架构下通常按用户/模式隔离业务对象，请先由 DBA 准备 PDB/User，再在对应模式下建表"
+			return plan, e
+		case core.DialectDM:
+			e := core.NewError(core.CodeUnsupported, "达梦 DM8 不支持在线执行 CREATE DATABASE", nil)
+			e.Hint = "达梦实例下请改用 create_schema 创建新模式来隔离业务库表"
+			return plan, e
+		}
 		plan.Statements = EmitCreateDatabase(name, charset, collation, opts)
 	case "drop_database":
 		plan.Statements = EmitDropDatabase(name, opts)
@@ -202,7 +224,20 @@ func (s *Service) PreviewObjectOp(
 		if strings.TrimSpace(name) == "" {
 			return plan, core.NewError(core.CodeBadRequest, "模式名不能为空", nil)
 		}
+		switch opts.Dialect {
+		case core.DialectSQLite:
+			e := core.NewError(core.CodeUnsupported, "SQLite 不支持 CREATE SCHEMA", nil)
+			e.Hint = "SQLite 无需创建 Schema，直接建表即可"
+			return plan, e
+		case core.DialectOracle, core.DialectOceanBaseOracle:
+			e := core.NewError(core.CodeUnsupported, fmt.Sprintf("%s 不支持独立的 CREATE SCHEMA 语法", opts.Dialect), nil)
+			e.Hint = "Oracle 中 Schema 与数据库用户一一对应，请使用 CREATE USER 并授权（或使用已有用户模式）"
+			return plan, e
+		}
 		plan.Statements = EmitCreateSchema(name, opts)
+		if opts.Dialect.Family() == core.FamilyMySQLLike {
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("MySQL 族中 SCHEMA 等价于 DATABASE，创建成功后后续建表与自省请将 %q 作为 database 参数传入", name))
+		}
 	case "drop_schema":
 		plan.Statements = EmitDropSchema(name, cascade, opts)
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("高危操作：将删除模式 %q", name))
@@ -257,11 +292,13 @@ func (s *Service) GetERDiagram(ctx context.Context, sessionID, schema string, ta
 	if err != nil {
 		return ERDiagram{}, err
 	}
-	schemas, err := s.introspectBatch(ctx, sessionID, schema, tablesFilter, 120)
+	schemas, truncated, err := s.introspectBatchWithMeta(ctx, sessionID, schema, tablesFilter, 120)
 	if err != nil {
 		return ERDiagram{}, err
 	}
-	return BuildERDiagram(dbName, schema, schemas), nil
+	diag := BuildERDiagram(dbName, schema, schemas)
+	diag.TruncatedTables = truncated
+	return diag, nil
 }
 
 // ExportDictionary 批量自省并生成 Markdown 或离线 HTML 数据字典
@@ -299,11 +336,16 @@ func (s *Service) ExportDictionary(ctx context.Context, sessionID, schema, forma
 }
 
 func (s *Service) introspectBatch(ctx context.Context, sessionID, schema string, filter []string, maxTables int) ([]catalog.TableSchema, error) {
+	out, _, err := s.introspectBatchWithMeta(ctx, sessionID, schema, filter, maxTables)
+	return out, err
+}
+
+func (s *Service) introspectBatchWithMeta(ctx context.Context, sessionID, schema string, filter []string, maxTables int) ([]catalog.TableSchema, int, error) {
 	targetNames := filter
 	if len(targetNames) == 0 {
 		summaries, err := s.catalog.ListTables(ctx, sessionID, schema)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		targetNames = make([]string, 0, len(summaries))
 		for _, t := range summaries {
@@ -313,7 +355,9 @@ func (s *Service) introspectBatch(ctx context.Context, sessionID, schema string,
 			}
 		}
 	}
+	truncated := 0
 	if len(targetNames) > maxTables {
+		truncated = len(targetNames) - maxTables
 		targetNames = targetNames[:maxTables]
 	}
 
@@ -325,5 +369,56 @@ func (s *Service) introspectBatch(ctx context.Context, sessionID, schema string,
 		}
 		out = append(out, *ts)
 	}
-	return out, nil
+	return out, truncated, nil
+}
+
+func isSQLiteRebuildScript(stmts []string) bool {
+	if len(stmts) < 3 {
+		return false
+	}
+	first := strings.ToUpper(strings.TrimSpace(stmts[0]))
+	last := strings.ToUpper(strings.TrimSpace(stmts[len(stmts)-1]))
+	return strings.HasPrefix(first, "PRAGMA FOREIGN_KEYS") && strings.Contains(first, "OFF") &&
+		strings.HasPrefix(last, "PRAGMA FOREIGN_KEYS") && strings.Contains(last, "ON")
+}
+
+// execSQLiteRebuildSafely 遵循 SQLite 规范：PRAGMA foreign_keys 在事务外切换，中间整表重建步骤原子化包裹在 BEGIN IMMEDIATE ... COMMIT 中
+func execSQLiteRebuildSafely(ctx context.Context, conn driver.Conn, stmts []string) error {
+	if _, err := conn.ExecPlain(ctx, stmts[0]); err != nil {
+		return wrapDDLExecError(1, stmts[0], err)
+	}
+	defer func() {
+		_, _ = conn.ExecPlain(context.Background(), stmts[len(stmts)-1])
+	}()
+	if _, err := conn.ExecPlain(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return wrapDDLExecError(1, "BEGIN IMMEDIATE", err)
+	}
+	for i := 1; i < len(stmts)-1; i++ {
+		if _, err := conn.ExecPlain(ctx, stmts[i]); err != nil {
+			_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
+			return wrapDDLExecError(i+1, stmts[i], err)
+		}
+	}
+	if _, err := conn.ExecPlain(ctx, "COMMIT"); err != nil {
+		_, _ = conn.ExecPlain(context.Background(), "ROLLBACK")
+		return wrapDDLExecError(len(stmts)-1, "COMMIT", err)
+	}
+	return nil
+}
+
+// wrapDDLExecError 保留底层驱动解析出的全部 *core.DbError 诊断字段（SQLState/VendorCode/Detail/Hint/Line/Constraint），避免外层空壳遮蔽
+func wrapDDLExecError(index int, stmt string, cause error) error {
+	var inner *core.DbError
+	if errors.As(cause, &inner) && inner != nil {
+		cp := *inner
+		cp.Message = fmt.Sprintf("第 %d 条 DDL 执行失败: %s", index, inner.Message)
+		if cp.Where == "" && stmt != "" {
+			cp.Where = stmt
+		}
+		cp.Cause = cause
+		return &cp
+	}
+	e := core.NewError(core.CodeDBServer, fmt.Sprintf("第 %d 条 DDL 执行失败: %v", index, cause), cause)
+	e.Where = stmt
+	return e
 }

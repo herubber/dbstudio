@@ -44,8 +44,20 @@ type UploadSection struct {
 
 // MCPSection 内置 Streamable HTTP MCP 端点配置
 type MCPSection struct {
-	HTTPEnabled bool `yaml:"http_enabled"`
-	AllowWrite  bool `yaml:"allow_write"`
+	HTTPEnabled  bool  `yaml:"http_enabled"`
+	AllowWrite   bool  `yaml:"allow_write"`
+	AllowERWrite *bool `yaml:"allow_er_write"` // 是否允许 MCP 创建/修改/删除 ER 图（仅写本地画布，不动业务库；未显式配置时默认 true）
+}
+
+// EffectiveAllowERWrite 返回生效的 ER 图写权限（配置显式设置优先，默认 true；若启用了 AllowWrite 则始终放行）
+func (m MCPSection) EffectiveAllowERWrite() bool {
+	if m.AllowWrite {
+		return true
+	}
+	if m.AllowERWrite != nil {
+		return *m.AllowERWrite
+	}
+	return true
 }
 
 // Default 返回带安全默认值的配置结构体

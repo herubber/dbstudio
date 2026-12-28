@@ -66,6 +66,36 @@ func (p Principal) IsAdmin() bool {
 	return p.Role == storage.RoleAdmin
 }
 
+type ctxKeyPrincipal struct{}
+
+// WithPrincipal 将已认证身份主体注入上下文，供 HTTP API 与 MCP Server 跨包共享
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKeyPrincipal{}, p)
+}
+
+// PrincipalFromContext 从上下文提取身份主体；若未注入（如本地 stdio / 内部调用）返回 false
+func PrincipalFromContext(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
+	p, ok := ctx.Value(ctxKeyPrincipal{}).(Principal)
+	return p, ok
+}
+
+// LocalAdminPrincipal 构造本地单机/stdio 管理员身份主体
+func LocalAdminPrincipal(username string) Principal {
+	u := strings.TrimSpace(username)
+	if u == "" {
+		u = "admin"
+	}
+	return Principal{
+		UserID:      BuiltinAdminID,
+		Username:    u,
+		DisplayName: "本地管理员",
+		Role:        storage.RoleAdmin,
+	}
+}
+
 // Status 对外暴露的当前鉴权状态（绝不含密码/哈希/密钥）
 type Status struct {
 	Enabled           bool       `json:"enabled" doc:"是否已启用访问认证"`

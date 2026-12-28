@@ -350,6 +350,11 @@ func oracleBase(id core.DialectId, label, category string, form FormKind, port i
 	}
 }
 
+func withMaintenanceDBs(s Spec, dbs ...string) Spec {
+	s.MaintenanceDatabases = dbs
+	return s
+}
+
 func ansiBase(id core.DialectId, label, category string, port int, page PaginationSyntax, analysisOnly bool) Spec {
 	return Spec{
 		ID:                   id,
@@ -449,7 +454,7 @@ func buildRegistry() map[core.DialectId]Spec {
 
 		// —— Tier 2 PG 协议族与国产信创 ——
 		pgBase(core.DialectKingbase, "人大金仓 KingbaseES", "国产信创", 54321, []string{"kingbase", "postgres", "template1"}),
-		oracleBase(core.DialectKingbaseOracle, "人大金仓 KingbaseES (Oracle模式)", "国产信创", FormHost, 54321, true),
+		withMaintenanceDBs(oracleBase(core.DialectKingbaseOracle, "人大金仓 KingbaseES (Oracle模式)", "国产信创", FormHost, 54321, true), "kingbase", "postgres", "template1"),
 		pgBase(core.DialectOpenGauss, "openGauss", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectGaussDB, "华为 GaussDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectMogDB, "云和恩墨 MogDB", "国产信创", 5432, []string{"postgres", "template1"}),
@@ -458,7 +463,7 @@ func buildRegistry() map[core.DialectId]Spec {
 		pgBase(core.DialectUXDB, "优炫 UXDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectAntDB, "亚信 AntDB", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectPolarDBPG, "PolarDB (PG)", "国产信创", 5432, []string{"postgres", "template1"}),
-		oracleBase(core.DialectPolarDBO, "PolarDB-O (Oracle兼容)", "国产信创", FormHost, 5432, true),
+		withMaintenanceDBs(oracleBase(core.DialectPolarDBO, "PolarDB-O (Oracle兼容)", "国产信创", FormHost, 5432, true), "postgres", "template1"),
 		pgBase(core.DialectTDSQLPG, "TDSQL (PG)", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectGBase8c, "南大通用 GBase 8c", "国产信创", 5432, []string{"postgres", "template1"}),
 		pgBase(core.DialectIvorySQL, "IvorySQL", "国产信创", 5432, []string{"postgres", "template1"}),

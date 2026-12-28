@@ -76,6 +76,7 @@ export function SecurityMcpModal() {
   const [issuedToken, setIssuedToken] = useState('');
   const [issuingToken, setIssuingToken] = useState(false);
   const [mcpAllowWrite, setMcpAllowWrite] = useState(false);
+  const [mcpAllowERWrite, setMcpAllowERWrite] = useState(true);
 
   const storageQuery = useQuery({
     queryKey: ['system-storage'],
@@ -130,6 +131,8 @@ export function SecurityMcpModal() {
     }
     if (mcpAllowWrite) {
       args.push('--allow-write');
+    } else if (!mcpAllowERWrite) {
+      args.push('--allow-er-write=false');
     }
     return JSON.stringify(
       {
@@ -143,7 +146,7 @@ export function SecurityMcpModal() {
       null,
       2,
     );
-  }, [mcpInfo, mcpAllowWrite]);
+  }, [mcpInfo, mcpAllowWrite, mcpAllowERWrite]);
 
   const httpConfigJSON = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8520';
@@ -860,24 +863,35 @@ export function SecurityMcpModal() {
                 零额外凭据复用 DBStudio 的 47 方言加密连接与 SSH 隧道
               </div>
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                通过内置 <code className="font-mono-code">dbstudio mcp</code>，Antigravity、Claude Code、Codex、Cursor、Zed 等客户端可直接查询连接清单、表结构/DDL、存储过程源码、执行计划及受限只读 SQL，全程绝不泄露明文密码。
+                通过内置 <code className="font-mono-code">dbstudio mcp</code>，Antigravity、Claude Code、Codex、Cursor、Zed 等客户端可直接查询连接清单、表结构/DDL、存储过程源码、执行计划及受限只读 SQL，并默认支持创建/修补/回滚 ER 图与导出 SVG/Mermaid/DDL/设计文档（绝不改动业务数据库与泄露密码）。
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                   方式 A：本地 stdio 配置（推荐）
                 </span>
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={mcpAllowWrite}
-                    onChange={(e) => setMcpAllowWrite(e.target.checked)}
-                  />
-                  附加 --allow-write
-                </label>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer" title="默认开启：仅写本地 ER 画布，不动业务数据库">
+                    <input
+                      type="checkbox"
+                      checked={mcpAllowWrite || mcpAllowERWrite}
+                      disabled={mcpAllowWrite}
+                      onChange={(e) => setMcpAllowERWrite(e.target.checked)}
+                    />
+                    允许 ER 图建模（默认开）
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mcpAllowWrite}
+                      onChange={(e) => setMcpAllowWrite(e.target.checked)}
+                    />
+                    附加 --allow-write（业务库写）
+                  </label>
+                </div>
               </div>
               <div className="relative">
                 <pre className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[11px] overflow-x-auto leading-relaxed">
@@ -907,7 +921,7 @@ export function SecurityMcpModal() {
                   }`}
                 >
                   {mcpInfo?.http_enabled
-                    ? `已挂载 ${mcpInfo.http_endpoint}${mcpInfo.allow_write ? '（读写）' : '（只读）'}`
+                    ? `已挂载 ${mcpInfo.http_endpoint}（业务库${mcpInfo.allow_write ? '读写' : '只读'} · ER图${mcpInfo.allow_er_write ? '可建模' : '只读'}）`
                     : '未开启（配置 mcp.http_enabled 或 --enable-mcp-http 开启）'}
                 </span>
               </div>
@@ -926,6 +940,48 @@ export function SecurityMcpModal() {
                   <Copy className="w-3 h-3" /> 复制配置
                 </button>
               </div>
+            </div>
+
+            {/* 方式 C：让外部 AI Agent 自动理解全部工作流（一键安装 / 复制 SKILL.md） */}
+            <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-secondary)]">
+                  方式 C：一键安装 Agent Skill（教 AI 正确用全套建连/建库/建模/落库工具）
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd = `"${mcpInfo?.executable_path || 'dbstudio'}" mcp install-skill`;
+                      void safeCopyText(cmd);
+                      toast.success('已复制一键安装命令（自动识别 Claude Code / Codex / Antigravity / Cursor / OpenCode）');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+                  >
+                    <Terminal className="w-3 h-3 text-sky-400" />
+                    复制安装命令
+                  </button>
+                  {mcpInfo?.skill_markdown && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void safeCopyText(mcpInfo.skill_markdown);
+                        toast.success('已复制内嵌权威 SKILL.md 全文');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/45 hover:bg-[var(--accent-primary)]/25 text-[var(--accent-primary)] font-medium text-[11px] cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      复制 SKILL.md
+                    </button>
+                  )}
+                </div>
+              </div>
+              <pre className="p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono-code text-[11px] overflow-x-auto text-[var(--text-secondary)]">
+                {`"${mcpInfo?.executable_path || 'dbstudio'}" mcp install-skill`}
+              </pre>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                支持 <code className="font-mono-code">--list</code> 探测状态、<code className="font-mono-code">--target claude|codex|gemini|antigravity|cursor|opencode</code> 定向安装与 <code className="font-mono-code">--uninstall</code> 卸载；也可运行 <code className="font-mono-code">dbstudio mcp tools --json</code> 查看全量工具。仅向本机已存在客户端写入并自动保护用户手改内容，同时支持 MCP 原生 Prompts（<code className="font-mono-code">er-full-lifecycle</code> / <code className="font-mono-code">er-from-codebase</code> / <code className="font-mono-code">er-design-blueprint</code> / <code className="font-mono-code">er-audit-and-polish</code>）。
+              </p>
             </div>
           </div>
         )}

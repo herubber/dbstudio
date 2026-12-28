@@ -120,6 +120,45 @@ make package
 
 ---
 
+## 内置 MCP Server、AI 全流程运维与专业 ER 建模
+
+DBStudio 单二进制原生内置 **MCP Server**（同时支持本地 `stdio` 与远程 `Streamable HTTP /mcp`），让 Claude Code、Codex、Antigravity、Cursor、OpenCode 等任意外部 AI Agent 零额外凭据复用 DBStudio 本地加密连接与内置纯 Go SSH 隧道：
+
+### 1. 一键安装 Agent Skill（推荐，让 AI 瞬间掌握全部工具与最佳实践）
+
+```bash
+# 自动识别本机已安装的 Claude Code / Codex / Antigravity / Cursor / OpenCode 并幂等安装
+./bin/dbstudio mcp install-skill
+
+# 查看探测状态 / 指定目标 / 打印原始 SKILL.md / 卸载
+./bin/dbstudio mcp install-skill --list
+./bin/dbstudio mcp install-skill --target claude
+./bin/dbstudio mcp skill
+./bin/dbstudio mcp install-skill --uninstall
+```
+
+### 2. 接入配置（`stdio` 示例）
+
+```json
+{
+  "mcpServers": {
+    "dbstudio": {
+      "command": "/path/to/dbstudio",
+      "args": ["mcp", "--data-dir", "/path/to/data"]
+    }
+  }
+}
+```
+
+- **默认安全策略**：业务数据库**只读**（自省、测活已有连接、执行计划、受限只读查询），**ER 本地画布默认可写**（仅写入 DBStudio 本地画布，绝不改动业务库；可加 `--allow-er-write=false` 关闭）。
+- **开启完整闭环写权限**：追加 `--allow-write` 解锁 `save_connection`（默认先测活）、`create_database_or_schema`（PG 自动走维护库）、`execute_sql`（方言词法拆多语句 + `RETURNING` 逐条反馈）与 `apply_er_ddl`（默认 `safe_additive` 仅建草稿表与规划外键、绝不误删线上列，落库后自动转正草稿表并热刷新 Web 画布）。
+- **专业 ER 建模（Web + MCP + 内置 AI 三端同步）**：支持离线手工新建/克隆草稿表、业务弱关联 (`logical`) 与规划外键 (`planned_fk`)、Crow's Foot 鸦足记法、表头 8 色色标、枚举/状态码字典卡（支持 `表.列` 精准锚定与自动写入 Markdown 字典）、圆柱/消息队列/图标徽章、横向分层泳道、多选 6 向对齐/等距分布、100% 离线暗色/浅色矢量 SVG 与 2x 高清 PNG/剪贴板导出，以及 20 版历史修订一键回滚。
+- **典型提问示例**：
+  - *「帮我结合项目里的订单代码和线上 PG 库，画一张带业务弱关联、分层泳道和订单状态枚举卡的 ER 图并导出 Markdown 设计文档」*
+  - *「先离线设计一套多租户 SaaS 计费系统的 ER 蓝图（草稿表 + planned_fk），体检零碰撞后帮我绑定测试库建表并自动转正」*
+
+---
+
 ## 安全提醒
 
 > [!IMPORTANT]

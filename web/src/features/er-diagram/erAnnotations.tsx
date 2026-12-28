@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Handle,
   NodeResizer,
@@ -6,11 +6,12 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
+import { Clock, Cloud, Plus, Server, Trash2, User } from 'lucide-react';
 
 /** ER 图画布拖放标注元件的自定义 MIME 类型 */
 export const ER_ANNOTATION_DRAG_MIME = 'application/x-dbstudio-er-annotation';
 
-export type PalettePresetKind = 'group' | 'text' | 'note' | 'shape';
+export type PalettePresetKind = 'group' | 'lane' | 'text' | 'note' | 'shape' | 'enum';
 export type AnnotationColorKey =
   | 'blue'
   | 'emerald'
@@ -20,10 +21,19 @@ export type AnnotationColorKey =
   | 'cyan'
   | 'slate'
   | 'none';
+export type TableAccentColorKey = Exclude<AnnotationColorKey, 'none'>;
 export type AnnotationBorderStyle = 'solid' | 'dashed';
 export type AnnotationFontSize = 'sm' | 'md' | 'lg' | 'xl';
 export type AnnotationAlign = 'left' | 'center' | 'right';
-export type AnnotationShapeKind = 'rounded' | 'pill' | 'diamond';
+export type AnnotationShapeKind = 'rounded' | 'pill' | 'diamond' | 'cylinder' | 'queue';
+export type AnnotationBadgeIcon = 'none' | 'service' | 'user' | 'clock' | 'cloud';
+export type AnnotationZoneStyle = 'box' | 'lane';
+
+export interface EREnumItem {
+  code: string;
+  label: string;
+  note?: string;
+}
 
 export interface PaletteStyleSpec {
   key: AnnotationColorKey;
@@ -34,10 +44,6 @@ export interface PaletteStyleSpec {
   groupHeaderBg: string;
   noteBg: string;
   text: string;
-  svgFill: string;
-  svgGroupFill: string;
-  svgStroke: string;
-  svgText: string;
 }
 
 /** 适配暗色/浅色双主题的 8 种低饱和度专业设计色板 */
@@ -51,10 +57,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(59, 130, 246, 0.16)',
     noteBg: 'rgba(59, 130, 246, 0.14)',
     text: '#60a5fa',
-    svgFill: 'rgba(59,130,246,0.18)',
-    svgGroupFill: 'rgba(59,130,246,0.09)',
-    svgStroke: '#3b82f6',
-    svgText: '#93c5fd',
   },
   emerald: {
     key: 'emerald',
@@ -65,10 +67,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(16, 185, 129, 0.16)',
     noteBg: 'rgba(16, 185, 129, 0.14)',
     text: '#34d399',
-    svgFill: 'rgba(16,185,129,0.18)',
-    svgGroupFill: 'rgba(16,185,129,0.09)',
-    svgStroke: '#10b981',
-    svgText: '#6ee7b7',
   },
   purple: {
     key: 'purple',
@@ -79,10 +77,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(168, 85, 247, 0.16)',
     noteBg: 'rgba(168, 85, 247, 0.14)',
     text: '#c084fc',
-    svgFill: 'rgba(168,85,247,0.18)',
-    svgGroupFill: 'rgba(168,85,247,0.09)',
-    svgStroke: '#a855f7',
-    svgText: '#d8b4fe',
   },
   amber: {
     key: 'amber',
@@ -93,10 +87,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(245, 158, 11, 0.18)',
     noteBg: 'rgba(245, 158, 11, 0.16)',
     text: '#fbbf24',
-    svgFill: 'rgba(245,158,11,0.2)',
-    svgGroupFill: 'rgba(245,158,11,0.09)',
-    svgStroke: '#f59e0b',
-    svgText: '#fcd34d',
   },
   rose: {
     key: 'rose',
@@ -107,10 +97,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(244, 63, 94, 0.16)',
     noteBg: 'rgba(244, 63, 94, 0.14)',
     text: '#fb7185',
-    svgFill: 'rgba(244,63,94,0.18)',
-    svgGroupFill: 'rgba(244,63,94,0.09)',
-    svgStroke: '#f43f5e',
-    svgText: '#fda4af',
   },
   cyan: {
     key: 'cyan',
@@ -121,10 +107,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(6, 182, 212, 0.16)',
     noteBg: 'rgba(6, 182, 212, 0.14)',
     text: '#22d3ee',
-    svgFill: 'rgba(6,182,212,0.18)',
-    svgGroupFill: 'rgba(6,182,212,0.09)',
-    svgStroke: '#06b6d4',
-    svgText: '#67e8f9',
   },
   slate: {
     key: 'slate',
@@ -135,10 +117,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(148, 163, 184, 0.14)',
     noteBg: 'rgba(148, 163, 184, 0.13)',
     text: '#94a3b8',
-    svgFill: 'rgba(148,163,184,0.16)',
-    svgGroupFill: 'rgba(148,163,184,0.08)',
-    svgStroke: '#64748b',
-    svgText: '#cbd5e1',
   },
   none: {
     key: 'none',
@@ -149,10 +127,6 @@ export const ANNOTATION_PALETTES: Record<AnnotationColorKey, PaletteStyleSpec> =
     groupHeaderBg: 'rgba(148, 163, 184, 0.09)',
     noteBg: 'transparent',
     text: 'var(--text-primary)',
-    svgFill: 'none',
-    svgGroupFill: 'none',
-    svgStroke: '#64748b',
-    svgText: '#e6edf3',
   },
 };
 
@@ -165,6 +139,16 @@ export const PALETTE_KEYS: AnnotationColorKey[] = [
   'cyan',
   'slate',
   'none',
+];
+
+export const TABLE_ACCENT_KEYS: TableAccentColorKey[] = [
+  'blue',
+  'emerald',
+  'purple',
+  'amber',
+  'rose',
+  'cyan',
+  'slate',
 ];
 
 export const FONT_SIZE_PX: Record<AnnotationFontSize, number> = {
@@ -185,6 +169,8 @@ export type GroupZoneNodeData = {
   description: string;
   color: AnnotationColorKey;
   borderStyle: AnnotationBorderStyle;
+  zoneStyle?: AnnotationZoneStyle;
+  members?: string[];
   handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
@@ -194,11 +180,13 @@ export type TextNoteNodeData = {
   color: AnnotationColorKey;
   fontSize: AnnotationFontSize;
   align: AnnotationAlign;
+  targetColumn?: string;
   handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
 export type ShapeBadgeNodeData = {
   shape: AnnotationShapeKind;
+  icon?: AnnotationBadgeIcon;
   text: string;
   color: AnnotationColorKey;
   borderStyle: AnnotationBorderStyle;
@@ -206,15 +194,24 @@ export type ShapeBadgeNodeData = {
   handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
+export type EnumCardNodeData = {
+  title: string;
+  color: AnnotationColorKey;
+  enumItems: EREnumItem[];
+  targetColumn?: string;
+  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
+};
+
 export type GroupZoneNode = Node<GroupZoneNodeData, 'groupZone'>;
 export type TextNoteNode = Node<TextNoteNodeData, 'textNote'>;
 export type ShapeBadgeNode = Node<ShapeBadgeNodeData, 'shapeBadge'>;
-export type ERAnnotationNode = GroupZoneNode | TextNoteNode | ShapeBadgeNode;
+export type EnumCardNode = Node<EnumCardNodeData, 'enumCard'>;
+export type ERAnnotationNode = GroupZoneNode | TextNoteNode | ShapeBadgeNode | EnumCardNode;
 
-/** 持久化到 SavedERPayload.annotations 的序列化结构 */
+/** 持久化到 SavedERPayload.annotations 的序列化结构（与后端 schemaops.SavedERAnnotation 100% 协议一致） */
 export interface SavedERAnnotation {
   id: string;
-  type: 'groupZone' | 'textNote' | 'shapeBadge';
+  type: 'groupZone' | 'textNote' | 'shapeBadge' | 'enumCard';
   position: { x: number; y: number };
   width: number;
   height: number;
@@ -223,41 +220,67 @@ export interface SavedERAnnotation {
     description?: string;
     variant?: 'text' | 'note';
     shape?: AnnotationShapeKind;
+    icon?: AnnotationBadgeIcon;
+    zoneStyle?: AnnotationZoneStyle;
     text?: string;
     color: AnnotationColorKey;
     borderStyle?: AnnotationBorderStyle;
     fontSize?: AnnotationFontSize;
     align?: AnnotationAlign;
+    members?: string[];
+    enumItems?: EREnumItem[];
+    targetColumn?: string;
   };
 }
 
-export function isAnnotationNodeType(type?: string): type is 'groupZone' | 'textNote' | 'shapeBadge' {
-  return type === 'groupZone' || type === 'textNote' || type === 'shapeBadge';
+export function isAnnotationNodeType(
+  type?: string,
+): type is 'groupZone' | 'textNote' | 'shapeBadge' | 'enumCard' {
+  return (
+    type === 'groupZone' ||
+    type === 'textNote' ||
+    type === 'shapeBadge' ||
+    type === 'enumCard'
+  );
 }
 
 export function getAnnotationBounds(node: ERAnnotationNode): { width: number; height: number } {
-  const defaultW = node.type === 'groupZone' ? 440 : node.type === 'shapeBadge' ? 160 : 220;
-  const defaultH = node.type === 'groupZone' ? 300 : node.type === 'shapeBadge' ? 58 : 96;
+  const defaultW =
+    node.type === 'groupZone'
+      ? 440
+      : node.type === 'shapeBadge'
+        ? 164
+        : node.type === 'enumCard'
+          ? 248
+          : 220;
+  const defaultH =
+    node.type === 'groupZone'
+      ? 300
+      : node.type === 'shapeBadge'
+        ? 58
+        : node.type === 'enumCard'
+          ? Math.max(96, 34 + Math.max(1, node.data.enumItems.length) * 24 + 24)
+          : 96;
   const w =
-    (typeof node.measured?.width === 'number' && node.measured.width > 20
+    typeof node.measured?.width === 'number' && node.measured.width > 20
       ? node.measured.width
       : typeof node.width === 'number' && node.width > 20
         ? node.width
         : typeof node.style?.width === 'number' && node.style.width > 20
           ? node.style.width
-          : defaultW);
+          : defaultW;
   const h =
-    (typeof node.measured?.height === 'number' && node.measured.height > 20
+    typeof node.measured?.height === 'number' && node.measured.height > 20
       ? node.measured.height
       : typeof node.height === 'number' && node.height > 20
         ? node.height
         : typeof node.style?.height === 'number' && node.style.height > 20
           ? node.style.height
-          : defaultH);
+          : defaultH;
   return { width: Math.round(w), height: Math.round(h) };
 }
 
-/** 通用四向微悬停连线锚点（让分组框、文字、便签与图形都能自由连线） */
+/** 通用四向微悬停连线锚点（让分组框、文字、便签、图形与枚举卡都能自由连线） */
 function AnnotationHandles({ accent }: { accent: string }) {
   const cls =
     'pointer-events-auto !w-2 !h-2 !border-[var(--bg-surface)] opacity-0 group-hover/anno:opacity-90 hover:!opacity-100 hover:!scale-125 transition-all';
@@ -271,9 +294,14 @@ function AnnotationHandles({ accent }: { accent: string }) {
   );
 }
 
-/** 1. 业务分组框节点（永久锁定底层、内部区域鼠标穿透，仅顶部标题栏可拖动/选中，绝不干扰框内表与连线操作） */
-export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNode>) {
+/** 1. 业务分组框 / 横向分层泳道节点（支持 zoneStyle: 'box' | 'lane'，内部鼠标穿透） */
+export const GroupZoneNodeView = memo(function GroupZoneNodeView({
+  id,
+  data,
+  selected,
+}: NodeProps<GroupZoneNode>) {
   const pal = ANNOTATION_PALETTES[data.color] ?? ANNOTATION_PALETTES.blue;
+  const isLane = data.zoneStyle === 'lane';
   const [editingField, setEditingField] = useState<'title' | 'desc' | null>(null);
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -287,7 +315,7 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
 
   const commit = () => {
     if (editingField === 'title') {
-      data.handlersRef.current.onUpdateData(id, { title: draft.trim() || '业务分组' });
+      data.handlersRef.current.onUpdateData(id, { title: draft.trim() || (isLane ? '业务分层泳道' : '业务分组') });
     } else if (editingField === 'desc') {
       data.handlersRef.current.onUpdateData(id, { description: draft.trim() });
     }
@@ -298,10 +326,14 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
 
   return (
     <div
-      className="group/anno relative w-full h-full rounded-xl flex flex-col transition-shadow pointer-events-none"
+      className={`group/anno relative w-full h-full flex flex-col transition-shadow pointer-events-none ${
+        isLane ? 'rounded-lg' : 'rounded-xl'
+      }`}
       style={{
         backgroundColor: pal.groupBg,
-        border: `1.5px ${data.borderStyle} ${pal.border}`,
+        border: `1.5px ${isLane ? 'solid' : data.borderStyle} ${pal.border}`,
+        borderLeftWidth: isLane ? 4 : 1.5,
+        borderLeftColor: isLane ? accent : pal.border,
         boxShadow: selected ? `0 0 0 2px ${accent}55` : undefined,
       }}
     >
@@ -316,19 +348,22 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
       />
       <AnnotationHandles accent={accent} />
 
-      {/* 仅顶部业务域标题栏响应点击与拖动（er-group-drag-handle），框内空白 100% 穿透给里面的表与连线 */}
       <div
-        className="er-group-drag-handle pointer-events-auto px-3 py-1.5 rounded-t-[10px] flex items-center gap-2 border-b select-none cursor-grab active:cursor-grabbing"
+        className={`er-group-drag-handle pointer-events-auto px-3 py-1.5 flex items-center gap-2 border-b select-none cursor-grab active:cursor-grabbing ${
+          isLane ? 'rounded-tr-[6px]' : 'rounded-t-[10px]'
+        }`}
         style={{
           backgroundColor: pal.groupHeaderBg,
           borderColor: pal.border,
         }}
         title="拖动标题栏可联动移动框内所有对象；按住 Alt 拖动仅移框；框内表可直接独立拖动"
       >
-        <span
-          className="w-2.5 h-2.5 rounded-full shrink-0"
-          style={{ backgroundColor: pal.swatch === 'transparent' ? '#94a3b8' : pal.swatch }}
-        />
+        {!isLane && (
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0"
+            style={{ backgroundColor: pal.swatch === 'transparent' ? '#94a3b8' : pal.swatch }}
+          />
+        )}
 
         {editingField === 'title' ? (
           <input
@@ -355,11 +390,11 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
               setDraft(data.title);
               setEditingField('title');
             }}
-            className="text-xs font-semibold tracking-wide truncate cursor-text"
+            className={`text-xs tracking-wide truncate cursor-text ${isLane ? 'font-bold' : 'font-semibold'}`}
             style={{ color: data.color === 'none' ? 'var(--text-primary)' : pal.text }}
-            title="双击编辑分组标题（拖动标题栏联动框内表，按住 Alt 仅移框）"
+            title="双击编辑标题（拖动标题栏联动框内表，按住 Alt 仅移框）"
           >
-            {data.title || '业务分组'}
+            {data.title || (isLane ? '业务分层泳道' : '业务分组')}
           </span>
         )}
 
@@ -390,25 +425,28 @@ export function GroupZoneNodeView({ id, data, selected }: NodeProps<GroupZoneNod
               setEditingField('desc');
             }}
             className="text-[11px] text-[var(--text-secondary)] truncate flex-1 cursor-text opacity-85 hover:opacity-100"
-            title={data.description ? `${data.description}（双击编辑）` : '双击添加业务域说明'}
+            title={data.description ? `${data.description}（双击编辑）` : '双击添加说明'}
           >
             {data.description || (selected ? '双击添加说明...' : '')}
           </span>
         )}
       </div>
 
-      {/* 底部极淡操作提示（仅选中时浮现，完全不拦截鼠标） */}
       {selected && (
         <div className="mt-auto px-2.5 py-1 text-[10px] text-[var(--text-muted)]/85 pointer-events-none select-none flex justify-end">
-          拖标题栏联动整组 · Alt+拖标题栏仅移框 · 框内表可直接拖动
+          拖标题栏联动整组 · Alt+拖仅移框 · 框内表可直接拖动
         </div>
       )}
     </div>
   );
-}
+});
 
-/** 2. 文字说明 / 批注便签卡片节点（支持双击多行编辑、字号、对齐与自由拉批注连线） */
-export function TextNoteNodeView({ id, data, selected }: NodeProps<TextNoteNode>) {
+/** 2. 文字说明 / 批注便签卡片节点 */
+export const TextNoteNodeView = memo(function TextNoteNodeView({
+  id,
+  data,
+  selected,
+}: NodeProps<TextNoteNode>) {
   const pal = ANNOTATION_PALETTES[data.color] ?? ANNOTATION_PALETTES.amber;
   const isNote = data.variant === 'note';
   const [editing, setEditing] = useState(false);
@@ -503,10 +541,31 @@ export function TextNoteNodeView({ id, data, selected }: NodeProps<TextNoteNode>
       )}
     </div>
   );
+});
+
+function renderBadgeIcon(icon?: AnnotationBadgeIcon, color?: string) {
+  const cls = 'w-3.5 h-3.5 shrink-0';
+  const style = color ? { color } : undefined;
+  switch (icon) {
+    case 'service':
+      return <Server className={cls} style={style} />;
+    case 'user':
+      return <User className={cls} style={style} />;
+    case 'clock':
+      return <Clock className={cls} style={style} />;
+    case 'cloud':
+      return <Cloud className={cls} style={style} />;
+    default:
+      return null;
+  }
 }
 
-/** 3. 轻量标注图形节点（圆角卡片 / 流程胶囊 / 菱形判断，支持双击编辑文字与四向连线） */
-export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeNode>) {
+/** 3. 标注图形/外部组件徽章（圆角 / 胶囊 / 菱形 / 圆柱缓存 / 消息队列 + 4 轻量图标前缀） */
+export const ShapeBadgeNodeView = memo(function ShapeBadgeNodeView({
+  id,
+  data,
+  selected,
+}: NodeProps<ShapeBadgeNode>) {
   const pal = ANNOTATION_PALETTES[data.color] ?? ANNOTATION_PALETTES.cyan;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.text);
@@ -526,8 +585,9 @@ export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeN
 
   const fontSizePx = FONT_SIZE_PX[data.fontSize] ?? 12;
   const strokeColor = pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch;
-  const isDiamond = data.shape === 'diamond';
-  const isPill = data.shape === 'pill';
+  const shape = data.shape ?? 'rounded';
+  const fillCol = data.color === 'none' ? 'var(--bg-surface)' : pal.noteBg;
+  const textCol = data.color === 'none' ? 'var(--text-primary)' : pal.text;
 
   return (
     <div
@@ -549,7 +609,7 @@ export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeN
       />
       <AnnotationHandles accent={strokeColor} />
 
-      {isDiamond ? (
+      {shape === 'diamond' ? (
         <svg
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
@@ -557,25 +617,87 @@ export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeN
         >
           <polygon
             points="50,2 98,50 50,98 2,50"
-            fill={data.color === 'none' ? 'var(--bg-surface)' : pal.noteBg}
+            fill={fillCol}
             stroke={pal.border}
             strokeWidth={selected ? 2.6 : 1.8}
             strokeDasharray={data.borderStyle === 'dashed' ? '5 3' : undefined}
             vectorEffect="non-scaling-stroke"
           />
         </svg>
+      ) : shape === 'cylinder' ? (
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+        >
+          <path
+            d="M 2,16 A 48,13 0 0,1 98,16 L 98,84 A 48,13 0 0,1 2,84 Z"
+            fill={fillCol}
+            stroke={pal.border}
+            strokeWidth={selected ? 2.5 : 1.7}
+            strokeDasharray={data.borderStyle === 'dashed' ? '5 3' : undefined}
+            vectorEffect="non-scaling-stroke"
+          />
+          <ellipse
+            cx="50"
+            cy="16"
+            rx="48"
+            ry="13"
+            fill={fillCol}
+            stroke={pal.border}
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      ) : shape === 'queue' ? (
+        <svg
+          viewBox="0 0 120 60"
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+        >
+          <rect
+            x="2"
+            y="2"
+            width="116"
+            height="56"
+            rx="28"
+            fill={fillCol}
+            stroke={pal.border}
+            strokeWidth={selected ? 2.5 : 1.7}
+            strokeDasharray={data.borderStyle === 'dashed' ? '5 3' : undefined}
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            d="M 96,6 Q 106,30 96,54 M 86,6 Q 96,30 86,54"
+            fill="none"
+            stroke={pal.border}
+            strokeWidth={1.4}
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
       ) : (
         <div
-          className={`absolute inset-0 pointer-events-none ${isPill ? 'rounded-full' : 'rounded-xl'}`}
+          className={`absolute inset-0 pointer-events-none ${shape === 'pill' ? 'rounded-full' : 'rounded-xl'}`}
           style={{
-            backgroundColor: data.color === 'none' ? 'var(--bg-surface)' : pal.noteBg,
+            backgroundColor: fillCol,
             border: `1.5px ${data.borderStyle} ${pal.border}`,
             boxShadow: selected ? `0 0 0 2px ${strokeColor}55` : undefined,
           }}
         />
       )}
 
-      <div className={`relative z-10 w-full text-center ${isDiamond ? 'px-6 py-3' : 'px-3 py-1.5'}`}>
+      <div
+        className={`relative z-10 w-full flex items-center justify-center gap-1.5 text-center ${
+          shape === 'diamond'
+            ? 'px-6 py-3'
+            : shape === 'cylinder'
+              ? 'px-3 pt-4 pb-1.5'
+              : shape === 'queue'
+                ? 'pl-3 pr-7 py-1.5'
+                : 'px-3 py-1.5'
+        }`}
+      >
+        {!editing && renderBadgeIcon(data.icon, strokeColor)}
         {editing ? (
           <textarea
             ref={inputRef}
@@ -597,10 +719,7 @@ export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeN
           />
         ) : (
           <div
-            style={{
-              fontSize: fontSizePx,
-              color: data.color === 'none' ? 'var(--text-primary)' : pal.text,
-            }}
+            style={{ fontSize: fontSizePx, color: textCol }}
             className="font-medium leading-snug whitespace-pre-wrap break-words"
           >
             {data.text || '标注图形'}
@@ -609,95 +728,215 @@ export function ShapeBadgeNodeView({ id, data, selected }: NodeProps<ShapeBadgeN
       </div>
     </div>
   );
-}
+});
 
-/** 渲染底层业务分组框到离线 SVG */
-export function renderGroupZoneSVG(
-  node: GroupZoneNode,
-  shiftX: number,
-  shiftY: number,
-  esc: (s: string) => string,
-): string[] {
-  const { width, height } = getAnnotationBounds(node);
-  const px = node.position.x + shiftX;
-  const py = node.position.y + shiftY;
-  const pal = ANNOTATION_PALETTES[node.data.color] ?? ANNOTATION_PALETTES.blue;
-  const dash = node.data.borderStyle === 'dashed' ? ' stroke-dasharray="6 4"' : '';
-  const out: string[] = [
-    `<g transform="translate(${px},${py})">`,
-    `  <rect width="${width}" height="${height}" rx="12" fill="${pal.svgGroupFill}" stroke="${pal.svgStroke}" stroke-width="1.5"${dash}/>`,
-    `  <rect width="${width}" height="30" rx="12" fill="${pal.svgFill}"/>`,
-    `  <circle cx="14" cy="15" r="4" fill="${pal.svgStroke}"/>`,
-    `  <text x="26" y="19" fill="${pal.svgText}" font-size="12" font-weight="600" font-family="sans-serif">${esc(node.data.title || '业务分组')}</text>`,
-  ];
-  if (node.data.description) {
-    out.push(
-      `  <text x="${width - 12}" y="19" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="sans-serif">${esc(node.data.description)}</text>`,
+/** 4. 枚举/状态码字典卡片节点（可锚定到具体表字段，支持行内编辑增删码值，并自动写入 Markdown 字典章节） */
+export const EnumCardNodeView = memo(function EnumCardNodeView({
+  id,
+  data,
+  selected,
+}: NodeProps<EnumCardNode>) {
+  const pal = ANNOTATION_PALETTES[data.color] ?? ANNOTATION_PALETTES.purple;
+  const accent = pal.swatch === 'transparent' ? '#a855f7' : pal.swatch;
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(data.title);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [codeDraft, setCodeDraft] = useState('');
+  const [labelDraft, setLabelDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+
+  const items = Array.isArray(data.enumItems) ? data.enumItems : [];
+
+  const commitTitle = () => {
+    data.handlersRef.current.onUpdateData(id, { title: titleDraft.trim() || '枚举字典' });
+    setEditingTitle(false);
+  };
+
+  const startEditRow = (idx: number) => {
+    const it = items[idx];
+    if (!it) return;
+    setEditingIdx(idx);
+    setCodeDraft(it.code);
+    setLabelDraft(it.label);
+    setNoteDraft(it.note ?? '');
+  };
+
+  const commitRow = () => {
+    if (editingIdx === null) return;
+    const next = items.map((it, idx) =>
+      idx === editingIdx
+        ? { code: codeDraft.trim() || it.code, label: labelDraft.trim() || it.label, note: noteDraft.trim() || undefined }
+        : it,
     );
-  }
-  out.push(`</g>`);
-  return out;
-}
+    data.handlersRef.current.onUpdateData(id, { enumItems: next });
+    setEditingIdx(null);
+  };
 
-/** 渲染顶层文字说明 / 批注便签 / 标注图形到离线 SVG */
-export function renderForegroundAnnotationSVG(
-  node: TextNoteNode | ShapeBadgeNode,
-  shiftX: number,
-  shiftY: number,
-  esc: (s: string) => string,
-): string[] {
-  const { width, height } = getAnnotationBounds(node);
-  const px = node.position.x + shiftX;
-  const py = node.position.y + shiftY;
-  const pal = ANNOTATION_PALETTES[node.data.color] ?? ANNOTATION_PALETTES.amber;
-  const fs = FONT_SIZE_PX[node.data.fontSize] ?? 13;
-  const out: string[] = [`<g transform="translate(${px},${py})">`];
+  const addRow = () => {
+    const next = [...items, { code: String(items.length + 1), label: '新枚举项' }];
+    data.handlersRef.current.onUpdateData(id, { enumItems: next });
+    setEditingIdx(next.length - 1);
+    setCodeDraft(String(items.length + 1));
+    setLabelDraft('新枚举项');
+    setNoteDraft('');
+  };
 
-  if (node.type === 'textNote') {
-    const isNote = node.data.variant === 'note';
-    if (isNote) {
-      out.push(
-        `  <rect width="${width}" height="${height}" rx="8" fill="${pal.svgFill}" stroke="${pal.svgStroke}" stroke-width="1.2"/>`,
-        `  <rect width="3.5" height="${height}" rx="2" fill="${pal.svgStroke}"/>`,
-      );
-    }
-    const textLines = (node.data.text || '').split('\n');
-    const anchor =
-      node.data.align === 'center' ? 'middle' : node.data.align === 'right' ? 'end' : 'start';
-    const tx =
-      node.data.align === 'center' ? width / 2 : node.data.align === 'right' ? width - 10 : isNote ? 12 : 6;
-    const fill = !isNote && node.data.color !== 'none' ? pal.svgText : '#e6edf3';
-    textLines.forEach((line, i) => {
-      const ty = 12 + fs + i * (fs + 5);
-      if (ty <= height - 4) {
-        out.push(
-          `  <text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="${fill}" font-size="${fs}" font-family="sans-serif">${esc(line)}</text>`,
-        );
-      }
-    });
-  } else {
-    const dash = node.data.borderStyle === 'dashed' ? ' stroke-dasharray="5 3"' : '';
-    if (node.data.shape === 'diamond') {
-      const pts = `${width / 2},2 ${width - 2},${height / 2} ${width / 2},${height - 2} 2,${height / 2}`;
-      out.push(
-        `  <polygon points="${pts}" fill="${pal.svgFill}" stroke="${pal.svgStroke}" stroke-width="1.5"${dash}/>`,
-      );
-    } else {
-      const rx = node.data.shape === 'pill' ? height / 2 : 12;
-      out.push(
-        `  <rect width="${width}" height="${height}" rx="${rx}" fill="${pal.svgFill}" stroke="${pal.svgStroke}" stroke-width="1.5"${dash}/>`,
-      );
-    }
-    const textLines = (node.data.text || '').split('\n');
-    const totalH = textLines.length * (fs + 4);
-    const startY = (height - totalH) / 2 + fs;
-    textLines.forEach((line, i) => {
-      out.push(
-        `  <text x="${width / 2}" y="${startY + i * (fs + 4)}" text-anchor="middle" fill="${pal.svgText}" font-size="${fs}" font-weight="600" font-family="sans-serif">${esc(line)}</text>`,
-      );
-    });
-  }
+  const removeRow = (idx: number) => {
+    const next = items.filter((_, i) => i !== idx);
+    data.handlersRef.current.onUpdateData(id, { enumItems: next });
+    if (editingIdx === idx) setEditingIdx(null);
+  };
 
-  out.push(`</g>`);
-  return out;
-}
+  return (
+    <div
+      className="group/anno relative w-full h-full rounded-lg border shadow-md bg-[var(--bg-surface)] flex flex-col overflow-hidden"
+      style={{
+        borderColor: pal.border,
+        boxShadow: selected ? `0 0 0 2px ${accent}55` : undefined,
+      }}
+      title="双击标题或码值行即可直接编辑；悬停四周圆点可拉批注线锚定到表字段"
+    >
+      <NodeResizer
+        isVisible={selected}
+        minWidth={210}
+        minHeight={84}
+        color={accent}
+        handleStyle={{ width: 7, height: 7, borderRadius: 2 }}
+        onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
+      />
+      <AnnotationHandles accent={accent} />
+
+      {/* 枚举卡片标题栏 */}
+      <div
+        className="px-2.5 py-1.5 flex items-center gap-1.5 border-b shrink-0"
+        style={{ backgroundColor: pal.groupHeaderBg, borderColor: pal.border }}
+      >
+        <span
+          className="w-2 h-2 rotate-45 shrink-0"
+          style={{ backgroundColor: accent }}
+        />
+        {editingTitle ? (
+          <input
+            autoFocus
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitTitle();
+              else if (e.key === 'Escape') setEditingTitle(false);
+            }}
+            className="nodrag nopan nowheel flex-1 min-w-0 px-1 py-0.5 text-[11px] font-semibold rounded bg-[var(--bg-input)] border border-[var(--accent-primary)] text-[var(--text-primary)] focus:outline-none"
+          />
+        ) : (
+          <span
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              setTitleDraft(data.title);
+              setEditingTitle(true);
+            }}
+            className="text-[11.5px] font-semibold truncate flex-1 cursor-text"
+            style={{ color: data.color === 'none' ? 'var(--text-primary)' : pal.text }}
+          >
+            {data.title || '枚举字典'}
+          </span>
+        )}
+        {data.targetColumn && (
+          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)]/80 text-[9.5px] font-mono-code text-[var(--text-secondary)] shrink-0">
+            {data.targetColumn}
+          </span>
+        )}
+      </div>
+
+      {/* 码值列表 */}
+      <div className="flex-1 overflow-auto divide-y divide-[var(--border-subtle)]/45 text-[11px]">
+        {items.length === 0 ? (
+          <div className="px-2.5 py-2 text-[10.5px] text-[var(--text-muted)] italic">
+            点击下方添加枚举码值...
+          </div>
+        ) : (
+          items.map((it, idx) =>
+            editingIdx === idx ? (
+              <div key={idx} className="nodrag nopan nowheel px-2 py-1 flex items-center gap-1 bg-[var(--bg-elevated)]/70">
+                <input
+                  autoFocus
+                  value={codeDraft}
+                  onChange={(e) => setCodeDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitRow();
+                    else if (e.key === 'Escape') setEditingIdx(null);
+                  }}
+                  placeholder="码值"
+                  className="w-16 px-1 py-0.5 rounded bg-[var(--bg-input)] border border-[var(--border-strong)] font-mono-code text-[10.5px] text-[var(--text-primary)] focus:outline-none"
+                />
+                <input
+                  value={labelDraft}
+                  onChange={(e) => setLabelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitRow();
+                    else if (e.key === 'Escape') setEditingIdx(null);
+                  }}
+                  placeholder="业务含义"
+                  className="flex-1 min-w-0 px-1 py-0.5 rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[10.5px] text-[var(--text-primary)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={commitRow}
+                  className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-white text-[10px] cursor-pointer shrink-0"
+                >
+                  定
+                </button>
+              </div>
+            ) : (
+              <div
+                key={idx}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  startEditRow(idx);
+                }}
+                className="group/row px-2.5 py-1 flex items-center gap-2 hover:bg-[var(--bg-hover)]/50"
+              >
+                <span
+                  className="font-mono-code font-semibold shrink-0 max-w-[42%] truncate"
+                  style={{ color: data.color === 'none' ? 'var(--text-primary)' : pal.text }}
+                  title={it.code}
+                >
+                  {it.code}
+                </span>
+                <span className="flex-1 text-right text-[var(--text-primary)] truncate" title={it.note ? `${it.label} · ${it.note}` : it.label}>
+                  {it.label}
+                  {it.note && <span className="text-[10px] text-[var(--text-muted)] ml-1">· {it.note}</span>}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeRow(idx);
+                  }}
+                  className="nodrag nopan opacity-0 group-hover/row:opacity-100 p-0.5 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer shrink-0"
+                  title="删除此枚举项"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ),
+          )
+        )}
+      </div>
+
+      {/* 选中时显示快捷追加码值按钮 */}
+      {selected && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            addRow();
+          }}
+          className="nodrag nopan w-full py-1 px-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 hover:bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+        >
+          <Plus className="w-3 h-3" />
+          添加码值
+        </button>
+      )}
+    </div>
+  );
+});

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,7 +145,7 @@ func TestMCPAllowWriteMode(t *testing.T) {
 		t.Fatalf("allow-write 模式下 execute_sql 应成功: %s", string(respBytes))
 	}
 
-	// 允许保存新连接，且返回体绝不泄露明文密码
+	// 允许保存新连接（关闭保存前探测用于离线虚拟连接），且返回体绝不泄露明文密码
 	rawSave, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -152,12 +153,13 @@ func TestMCPAllowWriteMode(t *testing.T) {
 		"params": map[string]any{
 			"name": "save_connection",
 			"arguments": map[string]any{
-				"name":     "mcp-created-pg",
-				"driver":   "postgres",
-				"host":     "10.0.0.8",
-				"port":     5432,
-				"username": "postgres",
-				"password": "NeverLeakThisPassword",
+				"name":             "mcp-created-pg",
+				"driver":           "postgres",
+				"host":             "10.0.0.8",
+				"port":             5432,
+				"username":         "postgres",
+				"password":         "NeverLeakThisPassword",
+				"test_before_save": false,
 			},
 		},
 	})
@@ -167,5 +169,355 @@ func TestMCPAllowWriteMode(t *testing.T) {
 	}
 	if !strings.Contains(string(saveResp), "mcp-created-pg") {
 		t.Fatalf("save_connection 响应异常: %s", string(saveResp))
+	}
+}
+
+func TestMCPERDiagramFullLifecycleAndPermissions(t *testing.T) {
+	// 1. 默认安全模式（AllowWrite=false，DisableERWrite=false）：业务库只读，但默认允许 ER 建模
+	srv, connID := setupTestMCP(t, false)
+	ctx := context.Background()
+
+	listRaw, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	listStr := string(listRaw)
+	if !strings.Contains(listStr, `"create_er_diagram"`) || !strings.Contains(listStr, `"diff_er_with_db"`) || !strings.Contains(listStr, `"rollback_er_diagram"`) {
+		t.Fatalf("默认模式应暴露完整 ER 图建模工具: %s", listStr)
+	}
+	if strings.Contains(listStr, `"execute_sql"`) {
+		t.Fatalf("默认模式不应暴露 execute_sql")
+	}
+
+	// 创建混合 ER 图（自省 items + 未落库草稿表 item_tags + 弱关联）
+	createReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_er_diagram",
+			"arguments": map[string]any{
+				"name":              "商品与标签设计图",
+				"conn_id":           connID,
+				"introspect_tables": []string{"items"},
+				"draft_tables": []map[string]any{{
+					"table":   "item_tags",
+					"comment": "商品标签（规划草稿）",
+					"columns": []map[string]any{
+						{"name": "id", "data_type": "INTEGER", "is_primary_key": true, "auto_increment": true},
+						{"name": "item_id", "data_type": "INTEGER", "nullable": false},
+						{"name": "tag_name", "data_type": "TEXT", "nullable": false},
+					},
+				}},
+				"relations": []map[string]any{{
+					"source":        "item_tags",
+					"target":        "items",
+					"source_column": "item_id",
+					"target_column": "id",
+					"relation_kind": "planned_fk",
+					"note":          "规划关联商品",
+				}},
+			},
+		},
+	})
+	createResp, _ := srv.HandleMessage(ctx, createReq)
+	if strings.Contains(string(createResp), `"isError":true`) {
+		t.Fatalf("create_er_diagram 失败: %s", string(createResp))
+	}
+
+	// 解析返回中的 diagram_id 与 updated_at_ms
+	var rpcWrap struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(createResp, &rpcWrap)
+	var created struct {
+		Diagram struct {
+			ID          string `json:"id"`
+			UpdatedAtMs int64  `json:"updated_at_ms"`
+		} `json:"diagram"`
+	}
+	_ = json.Unmarshal([]byte(rpcWrap.Result.Content[0].Text), &created)
+	if created.Diagram.ID == "" {
+		t.Fatalf("未返回 diagram_id: %s", rpcWrap.Result.Content[0].Text)
+	}
+
+	// 2. 通过 MCP Resources 直接读取该 ER 图
+	resListRaw, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"resources/list"}`))
+	if !strings.Contains(string(resListRaw), "dbstudio://er-diagrams/"+created.Diagram.ID) {
+		t.Fatalf("resources/list 未暴露新建 ER 图资源: %s", string(resListRaw))
+	}
+	resReadReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "resources/read",
+		"params":  map[string]any{"uri": "dbstudio://er-diagrams/" + created.Diagram.ID},
+	})
+	resReadRaw, _ := srv.HandleMessage(ctx, resReadReq)
+	if !strings.Contains(string(resReadRaw), "erDiagram") || !strings.Contains(string(resReadRaw), "item_tags") {
+		t.Fatalf("resources/read 未返回语义视图与 Mermaid: %s", string(resReadRaw))
+	}
+
+	// 3. 增量更新（改名 + 移位），然后查修订列表并回滚
+	updReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_er_diagram",
+			"arguments": map[string]any{
+				"diagram_id":             created.Diagram.ID,
+				"expected_updated_at_ms": created.Diagram.UpdatedAtMs,
+				"name":                   "商品与标签设计图 v2",
+				"move_or_style_nodes": []map[string]any{
+					{"table": "items", "position": map[string]any{"x": 120, "y": 90}},
+				},
+			},
+		},
+	})
+	updRaw, _ := srv.HandleMessage(ctx, updReq)
+	if strings.Contains(string(updRaw), `"isError":true`) || !strings.Contains(string(updRaw), "商品与标签设计图 v2") {
+		t.Fatalf("update_er_diagram 失败: %s", string(updRaw))
+	}
+
+	// 导出 SVG 与 DDL
+	expReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "export_er_diagram",
+			"arguments": map[string]any{"diagram_id": created.Diagram.ID, "format": "svg"},
+		},
+	})
+	expRaw, _ := srv.HandleMessage(ctx, expReq)
+	if strings.Contains(string(expRaw), `"isError":true`) || !strings.Contains(string(expRaw), "<svg") {
+		t.Fatalf("export_er_diagram(svg) 失败: %s", string(expRaw))
+	}
+
+	// 漂移检查 diff_er_with_db
+	diffReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "diff_er_with_db",
+			"arguments": map[string]any{"diagram_id": created.Diagram.ID},
+		},
+	})
+	diffRaw, _ := srv.HandleMessage(ctx, diffReq)
+	if strings.Contains(string(diffRaw), `"isError":true`) || !strings.Contains(string(diffRaw), "uncreated_draft") {
+		t.Fatalf("diff_er_with_db 未检出未落库草稿表: %s", string(diffRaw))
+	}
+
+	// 4. 显式禁用 ER 写权限（DisableERWrite=true）必须拦截写操作但保留只读工具
+	roERSrv := NewServer(srv.store, srv.sessions, srv.catalog, nil, nil, Options{AllowWrite: false, DisableERWrite: true})
+	roTools, _ := roERSrv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/list"}`))
+	if strings.Contains(string(roTools), `"create_er_diagram"`) || !strings.Contains(string(roTools), `"list_er_diagrams"`) {
+		t.Fatalf("DisableERWrite=true 应隐藏写工具并保留只读 ER 工具: %s", string(roTools))
+	}
+	roCall, _ := roERSrv.HandleMessage(ctx, createReq)
+	if !strings.Contains(string(roCall), `"isError":true`) {
+		t.Fatalf("DisableERWrite=true 必须拒绝调用 create_er_diagram")
+	}
+}
+
+func TestMCPFullWorkflowErrorsPromptsAndSkillInstall(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 只读模式下 test_connection 仅允许已保存 conn_id，禁止探测临时连接
+	roSrv, connID := setupTestMCP(t, false)
+	okTestRaw, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "test_connection", "arguments": map[string]any{"conn_id": connID}},
+	})
+	okTestResp, _ := roSrv.HandleMessage(ctx, okTestRaw)
+	if strings.Contains(string(okTestResp), `"isError":true`) || !strings.Contains(string(okTestResp), `\"ok\": true`) {
+		t.Fatalf("只读模式测活已有连接应成功: %s", string(okTestResp))
+	}
+	adhocTestRaw, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "test_connection", "arguments": map[string]any{"driver": "sqlite", "file_path": ":memory:"}},
+	})
+	adhocTestResp, _ := roSrv.HandleMessage(ctx, adhocTestRaw)
+	if !strings.Contains(string(adhocTestResp), `"isError":true`) {
+		t.Fatalf("只读模式必须拦截未保存临时连接测活: %s", string(adhocTestResp))
+	}
+
+	// 2. 写模式下验证：方言拼错模糊推荐 + create_database_or_schema(SQLite UNSUPPORTED+Hint) + execute_sql 多语句 & 部分失败诊断 + apply_er_ddl
+	rwSrv, rwConnID := setupTestMCP(t, true)
+
+	// 未知方言 dameng 应自动提示 dm
+	badDialReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "save_connection",
+			"arguments": map[string]any{"name": "bad-dm", "driver": "dameng", "test_before_save": false},
+		},
+	})
+	badDialResp, _ := rwSrv.HandleMessage(ctx, badDialReq)
+	if !strings.Contains(string(badDialResp), `"isError":true`) || !strings.Contains(string(badDialResp), "您是否指的是") || !strings.Contains(string(badDialResp), "dm") {
+		t.Fatalf("未知方言 dameng 应返回精确推荐 dm: %s", string(badDialResp))
+	}
+
+	// SQLite 调 create_database_or_schema 应返回 UNSUPPORTED 与友好 Hint
+	createDBReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "create_database_or_schema",
+			"arguments": map[string]any{"conn_id": rwConnID, "kind": "database", "name": "shop_db"},
+		},
+	})
+	createDBResp, _ := rwSrv.HandleMessage(ctx, createDBReq)
+	if !strings.Contains(string(createDBResp), `"isError":true`) || !strings.Contains(string(createDBResp), "UNSUPPORTED") {
+		t.Fatalf("SQLite create_database 应返回 UNSUPPORTED: %s", string(createDBResp))
+	}
+
+	// execute_sql 多语句 + RETURNING + 第 3 条故意语法错误：必须如实回报已执行前 2 条并在第 3 条精准中止
+	multiSQLReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{
+			"name": "execute_sql",
+			"arguments": map[string]any{
+				"conn_id": rwConnID,
+				"sql":     "INSERT INTO items(title) VALUES ('gamma') RETURNING id, title;\nINSERT INTO items(title) VALUES ('delta');\nINSERT INTO non_existent_table(x) VALUES (1);",
+			},
+		},
+	})
+	multiSQLResp, _ := rwSrv.HandleMessage(ctx, multiSQLReq)
+	msStr := string(multiSQLResp)
+	if !strings.Contains(msStr, `"isError":true`) || !strings.Contains(msStr, "partial_error") || !strings.Contains(msStr, `\"executed_count\": 2`) || !strings.Contains(msStr, `\"failed_index\": 3`) || !strings.Contains(msStr, "gamma") {
+		t.Fatalf("execute_sql 多语句局部失败与 RETURNING 反馈不完整: %s", msStr)
+	}
+
+	// apply_er_ddl：先创建含草稿表的 ER 图，dry_run 预览后再真实落库并自动转正
+	erCreateReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+		"params": map[string]any{
+			"name": "create_er_diagram",
+			"arguments": map[string]any{
+				"name":   "MCP 落库闭环图",
+				"driver": "sqlite",
+				"draft_tables": []map[string]any{{
+					"table": "mcp_orders",
+					"columns": []map[string]any{
+						{"name": "id", "data_type": "INTEGER", "is_primary_key": true, "auto_increment": true},
+						{"name": "order_no", "data_type": "TEXT", "nullable": false},
+					},
+				}},
+			},
+		},
+	})
+	erCreateResp, _ := rwSrv.HandleMessage(ctx, erCreateReq)
+	var rpcCreate struct {
+		Result CallToolResult `json:"result"`
+	}
+	_ = json.Unmarshal(erCreateResp, &rpcCreate)
+	var createdInfo struct {
+		Diagram struct {
+			ID string `json:"id"`
+		} `json:"diagram"`
+	}
+	_ = json.Unmarshal([]byte(rpcCreate.Result.Content[0].Text), &createdInfo)
+	if createdInfo.Diagram.ID == "" {
+		t.Fatalf("创建草案 ER 图失败: %s", string(erCreateResp))
+	}
+
+	applyReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{
+			"name": "apply_er_ddl",
+			"arguments": map[string]any{
+				"diagram_id": createdInfo.Diagram.ID,
+				"conn_id":    rwConnID,
+			},
+		},
+	})
+	applyResp, _ := rwSrv.HandleMessage(ctx, applyReq)
+	if strings.Contains(string(applyResp), `"isError":true`) || !strings.Contains(string(applyResp), `\"refreshed\": true`) || !strings.Contains(string(applyResp), `\"draft_tables\": 0`) {
+		t.Fatalf("apply_er_ddl 落库并自动转正失败: %s", string(applyResp))
+	}
+
+	// 3. 验证 MCP prompts/list & prompts/get（严格校验 messages[0].content 为单个对象而非数组！）
+	plRaw, _ := rwSrv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"prompts/list"}`))
+	if !strings.Contains(string(plRaw), `"er-full-lifecycle"`) || !strings.Contains(string(plRaw), `"er-design-blueprint"`) {
+		t.Fatalf("prompts/list 缺少内置模板: %s", string(plRaw))
+	}
+	pgRaw, _ := rwSrv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"er-full-lifecycle","arguments":{"goal":"建订单库"}}}`))
+	var pgParsed struct {
+		Result struct {
+			Messages []struct {
+				Role    string       `json:"role"`
+				Content ContentBlock `json:"content"`
+			} `json:"messages"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(pgRaw, &pgParsed); err != nil || len(pgParsed.Result.Messages) == 0 || pgParsed.Result.Messages[0].Content.Type != "text" || !strings.Contains(pgParsed.Result.Messages[0].Content.Text, "建订单库") {
+		t.Fatalf("prompts/get 协议结构或内容异常: err=%v raw=%s", err, string(pgRaw))
+	}
+
+	// 4. 验证脱敏：密码与非管理员路径必须抹除
+	sanitized := sanitizeErrorString("connect postgres://alice:SuperSecret@10.0.0.1/db failed reading /etc/secret/key.pem", true)
+	if strings.Contains(sanitized, "SuperSecret") || strings.Contains(sanitized, "/etc/secret/key.pem") {
+		t.Fatalf("错误脱敏失效: %s", sanitized)
+	}
+
+	// 5. 验证 DescribeCapabilities 无锁自省能力目录
+	roCap := DescribeCapabilities(Options{AllowWrite: false})
+	rwCap := DescribeCapabilities(Options{AllowWrite: true})
+	if roCap.AllowWrite || !roCap.AllowERWrite || !rwCap.AllowWrite || len(rwCap.Tools) <= len(roCap.Tools) || len(roCap.Prompts) != 4 {
+		t.Fatalf("DescribeCapabilities 结果异常: ro=%d/%d rw=%d", len(roCap.Tools), len(roCap.Prompts), len(rwCap.Tools))
+	}
+
+	// 6. 验证 InstallSkill：仅写入已存在宿主、Codex 精准识别 ~/.codex/skills vs ~/.agents/skills、T3 Code/Gemini 命中 ~/.gemini/config/skills、幂等与手改保护
+	fakeHome := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".claude"), 0o755)
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".agents"), 0o755) // 仅有空 ~/.agents 但无 skills 子目录
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".codex", "skills"), 0o755)
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".gemini", "config"), 0o755)
+
+	res1, err := InstallSkill(SkillInstallOptions{Target: "all", HomeDir: fakeHome})
+	if err != nil {
+		t.Fatalf("InstallSkill 失败: %v", err)
+	}
+	statusByAgent := map[string]SkillTargetInfo{}
+	for _, r := range res1 {
+		statusByAgent[r.Agent] = r
+	}
+	if statusByAgent["claude"].Status != "installed" || statusByAgent["codex"].Status != "installed" || statusByAgent["gemini"].Status != "installed" {
+		t.Fatalf("已存在宿主 claude/codex/gemini 应安装成功: %+v", res1)
+	}
+	if !strings.Contains(statusByAgent["codex"].TargetFile, ".codex") {
+		t.Fatalf("~/.agents/skills 不存在且 ~/.codex 存在时 Codex 应优先装到 ~/.codex/skills: %s", statusByAgent["codex"].TargetFile)
+	}
+	if !strings.Contains(statusByAgent["gemini"].TargetFile, filepath.Join(".gemini", "config", "skills")) {
+		t.Fatalf("T3 Code/Gemini 应安装到 ~/.gemini/config/skills: %s", statusByAgent["gemini"].TargetFile)
+	}
+	if statusByAgent["cursor"].Status != "skipped_missing_host" {
+		t.Fatalf("未安装的宿主 cursor 应跳过: %+v", statusByAgent["cursor"])
+	}
+
+	// 二次执行应幂等返回 unchanged
+	res2, _ := InstallSkill(SkillInstallOptions{Target: "claude", HomeDir: fakeHome})
+	if len(res2) != 1 || res2[0].Status != "unchanged" {
+		t.Fatalf("二次安装应幂等 unchanged: %+v", res2)
+	}
+
+	// 模拟用户手工修改 SKILL.md：默认升级必须跳过保护，传 Force=true 才覆盖
+	claudeFile := statusByAgent["claude"].TargetFile
+	_ = os.WriteFile(claudeFile, []byte("# user customized skill\n"), 0o644)
+	res3, _ := InstallSkill(SkillInstallOptions{Target: "claude", HomeDir: fakeHome})
+	if len(res3) != 1 || res3[0].Status != "skipped_modified" {
+		t.Fatalf("手工修改的 SKILL.md 默认必须受保护不被覆盖: %+v", res3)
+	}
+	res4, _ := InstallSkill(SkillInstallOptions{Target: "claude", HomeDir: fakeHome, Force: true})
+	if len(res4) != 1 || res4[0].Status != "updated" {
+		t.Fatalf("Force=true 应覆盖更新: %+v", res4)
+	}
+
+	// 卸载应移除文件
+	res5, _ := InstallSkill(SkillInstallOptions{Target: "claude", HomeDir: fakeHome, Uninstall: true})
+	if len(res5) != 1 || res5[0].Status != "uninstalled" {
+		t.Fatalf("Uninstall 应卸载成功: %+v", res5)
 	}
 }

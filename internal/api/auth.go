@@ -13,11 +13,11 @@ import (
 
 	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/mcp"
 	"github.com/herubber/dbstudio/internal/storage"
 )
 
 type ctxKeyHTTPRequest struct{}
-type ctxKeyPrincipal struct{}
 
 // AuthStatusHTTPResponse 鉴权状态响应
 type AuthStatusHTTPResponse struct {
@@ -137,8 +137,10 @@ type MCPInfoHTTPResponse struct {
 		DataDir        string `json:"data_dir" doc:"当前本地加密配置库目录"`
 		HTTPEnabled    bool   `json:"http_enabled" doc:"当前 serve 实例是否启用了 Streamable HTTP /mcp"`
 		HTTPEndpoint   string `json:"http_endpoint" doc:"相对站点根的 MCP HTTP 端点路径"`
-		AllowWrite     bool   `json:"allow_write" doc:"当前 HTTP MCP 是否放行写工具"`
+		AllowWrite     bool   `json:"allow_write" doc:"当前 HTTP MCP 是否放行数据库写工具（execute_sql/save_connection）"`
+		AllowERWrite   bool   `json:"allow_er_write" doc:"当前 HTTP MCP 是否放行 ER 图本地画布建模写工具"`
 		AuthEnabled    bool   `json:"auth_enabled" doc:"是否已启用访问认证"`
+		SkillMarkdown  string `json:"skill_markdown" doc:"内嵌权威 DBStudio MCP SKILL.md 全文（供外部 Agent 一键复制或安装）"`
 	}
 }
 
@@ -182,7 +184,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			if s.auth != nil {
 				localPrincipal.Username = s.auth.AdminUsername()
 			}
-			r = r.WithContext(context.WithValue(ctx, ctxKeyPrincipal{}, localPrincipal))
+			r = r.WithContext(auth.WithPrincipal(ctx, localPrincipal))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -193,7 +195,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			writeJSONUnauthorized(w, http.StatusUnauthorized, string(core.CodeUnauthorized), "当前会话未登录或已过期，请重新验证身份")
 			return
 		}
-		r = r.WithContext(context.WithValue(ctx, ctxKeyPrincipal{}, principal))
+		r = r.WithContext(auth.WithPrincipal(ctx, principal))
 		next.ServeHTTP(w, r)
 	})
 }
@@ -222,14 +224,20 @@ func (s *Server) clientIP(r *http.Request) string {
 }
 
 func principalFromContext(ctx context.Context) auth.Principal {
-	if p, ok := ctx.Value(ctxKeyPrincipal{}).(auth.Principal); ok {
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
 		return p
 	}
-	return auth.Principal{
-		UserID:      auth.BuiltinAdminID,
-		Username:    "admin",
-		DisplayName: "本地管理员",
-		Role:        storage.RoleAdmin,
+	return auth.LocalAdminPrincipal("admin")
+}
+
+func (s *Server) erAccessContext(ctx context.Context) storage.ERDiagramAccessContext {
+	actor := principalFromContext(ctx)
+	authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+	return storage.ERDiagramAccessContext{
+		UserID:     actor.UserID,
+		Username:   actor.Username,
+		IsAdmin:    actor.IsAdmin(),
+		IncludeAll: !authOn,
 	}
 }
 
@@ -577,7 +585,9 @@ func (s *Server) registerAuthRoutes() {
 		resp.Body.HTTPEnabled = s.mcpSrv != nil
 		resp.Body.HTTPEndpoint = base + "/mcp"
 		resp.Body.AllowWrite = s.mcpSrv != nil && s.mcpSrv.AllowWrite()
+		resp.Body.AllowERWrite = s.mcpSrv != nil && s.mcpSrv.AllowERWrite()
 		resp.Body.AuthEnabled = s.auth != nil && s.auth.IsEnabled(ctx)
+		resp.Body.SkillMarkdown = mcp.SkillMarkdown()
 		return resp, nil
 	})
 }

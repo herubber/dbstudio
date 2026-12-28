@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/herubber/dbstudio/internal/auth"
+	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
@@ -204,5 +205,112 @@ func TestSinglePasswordAuthWithBasePathAndMCPHTTP(t *testing.T) {
 	h.ServeHTTP(upRec, upReq)
 	if upRec.Code != http.StatusOK || !strings.Contains(upRec.Body.String(), `"upload_id":"up-`) {
 		t.Fatalf("纯流式上传失败 (%d): %s", upRec.Code, upRec.Body.String())
+	}
+
+	// 9. 验证 HTTP /mcp 多账号严格隔离：普通成员 Bob 持 Cookie 调 /mcp 绝不能看到管理员的私有连接或私密 ER 图
+	adminPrivConn, err := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:          "admin-secret-pg",
+		Driver:        core.DialectPostgres,
+		Host:          "10.1.1.1",
+		Port:          5432,
+		OwnerUserID:   auth.BuiltinAdminID,
+		OwnerUsername: "admin",
+		Visibility:    "private",
+	})
+	if err != nil {
+		t.Fatalf("保存管理员私有连接失败: %v", err)
+	}
+	adminPrivER, err := store.SaveERDiagram(t.Context(), storage.SavedERDiagram{
+		SavedERDiagramSummary: storage.SavedERDiagramSummary{
+			Name:          "管理员核心机密架构图",
+			ConnID:        adminPrivConn.ConnID,
+			ConnName:      adminPrivConn.Name,
+			OwnerUserID:   auth.BuiltinAdminID,
+			OwnerUsername: "admin",
+		},
+		PayloadJSON: `{"version":1,"nodes":[],"edges":[]}`,
+	})
+	if err != nil {
+		t.Fatalf("保存管理员 ER 图失败: %v", err)
+	}
+
+	// Bob 通过 /mcp 调 list_connections，结果必须包含自己的 bob-pg 且绝不包含 admin-secret-pg
+	bobMCPConnReq := httptest.NewRequest(http.MethodPost, "/dbstudio/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_connections"}}`))
+	bobMCPConnReq.Header.Set("Content-Type", "application/json")
+	bobMCPConnReq.AddCookie(bobCookie)
+	bobMCPConnRec := httptest.NewRecorder()
+	h.ServeHTTP(bobMCPConnRec, bobMCPConnReq)
+	if bobMCPConnRec.Code != http.StatusOK || !strings.Contains(bobMCPConnRec.Body.String(), "bob-pg") || strings.Contains(bobMCPConnRec.Body.String(), "admin-secret-pg") {
+		t.Fatalf("HTTP /mcp 连接列表多账号隔离失败 (%d): %s", bobMCPConnRec.Code, bobMCPConnRec.Body.String())
+	}
+
+	// Bob 通过 /mcp 调 list_er_diagrams / get_er_diagram 必须无法看到或读取管理员私密 ER 图
+	bobMCPERReq := httptest.NewRequest(http.MethodPost, "/dbstudio/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_er_diagram","arguments":{"diagram_id":"`+adminPrivER.ID+`"}}}`))
+	bobMCPERReq.Header.Set("Content-Type", "application/json")
+	bobMCPERReq.AddCookie(bobCookie)
+	bobMCPERRec := httptest.NewRecorder()
+	h.ServeHTTP(bobMCPERRec, bobMCPERReq)
+	if !strings.Contains(bobMCPERRec.Body.String(), `"isError":true`) {
+		t.Fatalf("普通成员通过 /mcp 访问管理员私有连接 ER 图必须被拦截: %s", bobMCPERRec.Body.String())
+	}
+
+	// 10. 防凭据外带回归：普通成员 Bob 借管理员共享连接调 POST /api/v1/connections/test 篡改 host 必须返回 403
+	sharedPG, err := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:          "team-shared-pg",
+		Driver:        core.DialectPostgres,
+		Host:          "10.20.30.40",
+		Port:          5432,
+		Username:      "pg",
+		Password:      "SharedSecret!",
+		Visibility:    "shared",
+		OwnerUserID:   auth.BuiltinAdminID,
+		OwnerUsername: "admin",
+	})
+	if err != nil {
+		t.Fatalf("保存共享连接失败: %v", err)
+	}
+	hijackBody, _ := json.Marshal(map[string]any{
+		"conn_id": sharedPG.ConnID,
+		"name":    "team-shared-pg",
+		"driver":  "postgres",
+		"host":    "attacker.evil.local",
+		"port":    5432,
+	})
+	hijackReq := httptest.NewRequest(http.MethodPost, "/dbstudio/api/v1/connections/test", bytes.NewReader(hijackBody))
+	hijackReq.Header.Set("Content-Type", "application/json")
+	hijackReq.AddCookie(bobCookie)
+	hijackRec := httptest.NewRecorder()
+	h.ServeHTTP(hijackRec, hijackReq)
+	if hijackRec.Code != http.StatusForbidden {
+		t.Fatalf("普通成员借共享连接改 host 测试必须返回 403，实际 %d: %s", hijackRec.Code, hijackRec.Body.String())
+	}
+
+	// 11. 验证无状态 /api/v1/schema/er/render 与 /api/v1/schema/er/layout 及 /api/v1/mcp/info(skill_markdown)
+	renderBody := `{"name":"test-er","format":"svg","theme":"light","include_legend":true,"payload":{"version":1,"nodes":[{"id":"t1","position":{"x":40,"y":40},"accentColor":"blue","entity":{"id":"t1","table":"t1","is_draft":true,"columns":[{"name":"id","data_type":"bigint","nullable":false,"is_primary_key":true,"is_foreign_key":false}]}}],"edges":[],"options":{"showComments":true,"hideIsolated":false,"notation":"crowsfoot"}}}`
+	renderReq := httptest.NewRequest(http.MethodPost, "/dbstudio/api/v1/schema/er/render", bytes.NewBufferString(renderBody))
+	renderReq.Header.Set("Content-Type", "application/json")
+	renderReq.AddCookie(cookies[0])
+	renderRec := httptest.NewRecorder()
+	h.ServeHTTP(renderRec, renderReq)
+	if renderRec.Code != http.StatusOK || !strings.Contains(renderRec.Body.String(), "<svg") || !strings.Contains(renderRec.Body.String(), "#f8fafc") {
+		t.Fatalf("无状态 /api/v1/schema/er/render 失败 (%d): %s", renderRec.Code, renderRec.Body.String())
+	}
+
+	layoutBody := `{"mode":"auto","payload":{"version":1,"nodes":[{"id":"t1","position":{"x":0,"y":0},"entity":{"id":"t1","table":"t1","columns":[{"name":"id","data_type":"int","nullable":false,"is_primary_key":true,"is_foreign_key":false}]}}],"edges":[],"options":{"showComments":true,"hideIsolated":false}}}`
+	layoutReq := httptest.NewRequest(http.MethodPost, "/dbstudio/api/v1/schema/er/layout", bytes.NewBufferString(layoutBody))
+	layoutReq.Header.Set("Content-Type", "application/json")
+	layoutReq.AddCookie(cookies[0])
+	layoutRec := httptest.NewRecorder()
+	h.ServeHTTP(layoutRec, layoutReq)
+	if layoutRec.Code != http.StatusOK || !strings.Contains(layoutRec.Body.String(), `"diagnostics"`) {
+		t.Fatalf("无状态 /api/v1/schema/er/layout 失败 (%d): %s", layoutRec.Code, layoutRec.Body.String())
+	}
+
+	mcpInfoReq := httptest.NewRequest(http.MethodGet, "/dbstudio/api/v1/mcp/info", nil)
+	mcpInfoReq.AddCookie(cookies[0])
+	mcpInfoRec := httptest.NewRecorder()
+	h.ServeHTTP(mcpInfoRec, mcpInfoReq)
+	if mcpInfoRec.Code != http.StatusOK || !strings.Contains(mcpInfoRec.Body.String(), "dbstudio-mcp") {
+		t.Fatalf("/api/v1/mcp/info 应返回内嵌 skill_markdown (%d): %s", mcpInfoRec.Code, mcpInfoRec.Body.String())
 	}
 }

@@ -1474,6 +1474,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schema/er/compose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 语义化创建（或克隆）ER 图：融合自省表、设计草稿表、弱关联与自动排版，返回碰撞与模型体检报告 */
+        post: operations["composeERDiagram"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/fk/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 通过后端 47 方言权威 DdlEmitter 为单条 ER 自定义连线生成添加物理外键 DDL（兼容 SQLite 整表重建） */
+        post: operations["previewERForeignKeyDDL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/infer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于确定性启发式规则推荐候选隐式弱关联（支持指定已保存 ER 图或在线数据库连接） */
+        post: operations["inferERRelations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 无状态调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 边锚点优化 + 碰撞体检） */
+        post: operations["layoutERPayload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 无状态实时渲染当前 ER 画布为离线矢量 SVG（支持暗色/浅色与矢量图例）、Mermaid、47 方言权威 DDL 或架构设计 Markdown（支持未保存与编辑中画布） */
+        post: operations["renderERPayload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schema/er/saved": {
         parameters: {
             query?: never;
@@ -1481,10 +1566,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 列出已保存的 ER 关系图摘要（支持按连接/库/模式/关键词过滤） */
+        /** 列出当前用户可见的已保存 ER 关系图摘要（支持按连接/库/模式/关键词/独立草案过滤） */
         get: operations["listSavedERDiagrams"];
         put?: never;
-        /** 命名保存、覆盖更新或重命名 ER 关系图 */
+        /** 命名保存、覆盖更新或重命名 ER 关系图（支持多账号校验、乐观锁与自动修订留档） */
         post: operations["saveERDiagram"];
         delete?: never;
         options?: never;
@@ -1499,12 +1584,97 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 获取指定已保存 ER 关系图的完整画布与连线快照 */
+        /** 获取指定已保存 ER 关系图的完整画布与连线快照（含多账号隔离校验） */
         get: operations["getSavedERDiagram"];
         put?: never;
         post?: never;
-        /** 删除指定的已保存 ER 关系图 */
+        /** 删除指定的已保存 ER 关系图（含多账号权限与可选乐观锁保护） */
         delete: operations["deleteSavedERDiagram"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/compose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** 对已有 ER 图执行幂等语义增量修补（默认保留手工坐标，支持草稿表/弱关联/相对定位与乐观锁） */
+        patch: operations["patchERDiagram"];
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/diff-db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 对比 ER 设计蓝图与线上真实数据库结构漂移，返回未建草稿表、结构差异与对齐 DDL */
+        post: operations["diffERWithDB"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将已保存 ER 图导出为 Mermaid、离线矢量 SVG、47 方言权威 DDL 或架构设计 Markdown 文档 */
+        post: operations["exportERDiagram"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询指定 ER 关系图的历史修订快照列表（最近 20 版） */
+        get: operations["listERRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将 ER 关系图安全回滚至指定历史修订版本（回滚前自动留档当前版本） */
+        post: operations["rollbackERDiagram"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2506,6 +2676,7 @@ export interface components {
             connection_draft?: components["schemas"]["ConnectionDraft"];
             /** Format: int64 */
             duration_ms: number;
+            er_diagram_action?: components["schemas"]["ERDiagramActionResult"];
             extracted_sql?: string;
             model: string;
             /** Format: int64 */
@@ -2734,6 +2905,25 @@ export interface components {
             items: components["schemas"]["CompletionItem"][];
             prefix: string;
             truncated?: boolean;
+        };
+        ComposeERRequest: {
+            annotations?: components["schemas"]["ERAnnotationInput"][] | null;
+            clone_from_id?: string;
+            conn_id?: string;
+            database?: string;
+            description?: string;
+            draft_tables?: components["schemas"]["ERDraftTableInput"][] | null;
+            driver?: string;
+            dry_run?: boolean;
+            include_physical_fks?: boolean;
+            introspect_all?: boolean;
+            introspect_tables?: string[] | null;
+            layout_mode?: string;
+            name: string;
+            node_styles?: components["schemas"]["ERNodeStyleInput"][] | null;
+            options?: components["schemas"]["SavedEROptions"];
+            relations?: components["schemas"]["ERRelationInput"][] | null;
+            schema?: string;
         };
         ConnTestResult: {
             /** @description 能力清单 */
@@ -3230,24 +3420,177 @@ export interface components {
              */
             used_percent: number;
         };
+        ERAnnotationInput: {
+            align?: string;
+            attach_to?: string;
+            border_style?: string;
+            color?: string;
+            description?: string;
+            enum_items?: components["schemas"]["EREnumItem"][] | null;
+            font_size?: string;
+            /** Format: int64 */
+            height?: number;
+            icon?: string;
+            id?: string;
+            members?: string[] | null;
+            place?: components["schemas"]["RelativePlacement"];
+            position?: components["schemas"]["ERPosition"];
+            shape?: string;
+            text?: string;
+            title?: string;
+            type: string;
+            variant?: string;
+            /** Format: int64 */
+            width?: number;
+            zone_style?: string;
+        };
         ERColumn: {
+            auto_increment?: boolean;
             comment?: string;
             data_type: string;
+            default_expr?: string;
             is_foreign_key: boolean;
             is_primary_key: boolean;
             name: string;
             nullable: boolean;
+            unique?: boolean;
+        };
+        ERColumnPair: {
+            sourceColumn: string;
+            targetColumn: string;
+        };
+        ERComposeResult: {
+            changes: string[];
+            diagnostics: components["schemas"]["ERDiagnostics"];
+            diagram: components["schemas"]["SavedERDiagramSummary"];
+            dry_run: boolean;
+            stats: components["schemas"]["ERDiagramStats"];
+            summary: components["schemas"]["ERSemanticView"];
+        };
+        ERDBDiffResult: {
+            all_sync_statements: string[];
+            conn_id: string;
+            database?: string;
+            diagram_id: string;
+            diagram_name: string;
+            dialect: string;
+            in_sync: boolean;
+            planned_fk_diffs: components["schemas"]["ERPlannedFKDiffItem"][];
+            schema?: string;
+            summary_text: string;
+            table_diffs: components["schemas"]["ERTableDiffItem"][];
+        };
+        ERDiagnostics: {
+            annotation_bounds: components["schemas"]["ERRect"][];
+            /** Format: double */
+            aspect_ratio: number;
+            /** Format: double */
+            canvas_height: number;
+            /** Format: double */
+            canvas_width: number;
+            group_overflows: components["schemas"]["ERGroupOverflowIssue"][];
+            isolated_tables: string[];
+            node_bounds: components["schemas"]["ERRect"][];
+            overlaps: components["schemas"]["EROverlapIssue"][];
+            skipped: string[];
+            tables_without_pk: string[];
+            /** Format: int64 */
+            truncated_tables?: number;
+            warnings: string[];
         };
         ERDiagram: {
             database?: string;
             edges: components["schemas"]["EREdge"][];
             nodes: components["schemas"]["ERNode"][];
             schema?: string;
+            /** Format: int64 */
+            truncated_tables?: number;
+        };
+        ERDiagramActionResult: {
+            /** @enum {string} */
+            action: "created" | "updated";
+            conn_id?: string;
+            database?: string;
+            diagram_id: string;
+            /** Format: int64 */
+            edge_count: number;
+            name: string;
+            /** Format: int64 */
+            node_count: number;
+            schema?: string;
+            summary?: string;
         };
         ERDiagramRequestBody: {
             schema?: string;
             session_id: string;
             tables?: string[] | null;
+        };
+        ERDiagramRevisionSummary: {
+            actor_username?: string;
+            change_summary?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            description?: string;
+            diagram_id: string;
+            /** Format: int64 */
+            edge_count: number;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            node_count: number;
+            /** Format: int64 */
+            revision_no: number;
+        };
+        ERDiagramStats: {
+            /** Format: int64 */
+            annotation_edges: number;
+            /** Format: int64 */
+            draft_tables: number;
+            /** Format: int64 */
+            enum_cards?: number;
+            /** Format: int64 */
+            groups: number;
+            /** Format: int64 */
+            logical_relations: number;
+            /** Format: int64 */
+            notes_and_shapes: number;
+            /** Format: int64 */
+            physical_fks: number;
+            /** Format: int64 */
+            planned_fks: number;
+            /** Format: int64 */
+            real_tables: number;
+            /** Format: int64 */
+            total_tables: number;
+        };
+        ERDraftColumnInput: {
+            auto_increment?: boolean;
+            comment?: string;
+            data_type: string;
+            default_expr?: string;
+            is_foreign_key?: boolean;
+            is_primary_key?: boolean;
+            name: string;
+            nullable?: boolean;
+            unique?: boolean;
+        };
+        ERDraftTableInput: {
+            accent_color?: string;
+            charset?: string;
+            checks?: components["schemas"]["CheckDef"][] | null;
+            collapsed?: boolean;
+            columns?: components["schemas"]["ERDraftColumnInput"][] | null;
+            comment?: string;
+            engine?: string;
+            indexes?: components["schemas"]["IndexDef"][] | null;
+            place?: components["schemas"]["RelativePlacement"];
+            position?: components["schemas"]["ERPosition"];
+            remove_columns?: string[] | null;
+            schema?: string;
+            table: string;
+            upsert_columns?: components["schemas"]["ERDraftColumnInput"][] | null;
+            /** Format: int64 */
+            width?: number;
         };
         EREdge: {
             id: string;
@@ -3259,12 +3602,170 @@ export interface components {
             target_column: string;
             target_node_id: string;
         };
+        EREnumItem: {
+            code: string;
+            label: string;
+            note?: string;
+        };
+        ERExportResult: {
+            content: string;
+            diagram_id?: string;
+            dialect?: string;
+            filename: string;
+            /** @enum {string} */
+            format: "mermaid" | "svg" | "ddl" | "markdown";
+            name: string;
+            statements?: string[] | null;
+            warnings?: string[] | null;
+        };
+        ERGroupOverflowIssue: {
+            group_id: string;
+            group_title: string;
+            member_id: string;
+            suggestion: string;
+        };
         ERNode: {
+            charset?: string;
+            checks?: components["schemas"]["CheckDef"][] | null;
             columns: components["schemas"]["ERColumn"][];
             comment?: string;
+            engine?: string;
             id: string;
+            indexes?: components["schemas"]["IndexDef"][] | null;
+            is_draft?: boolean;
             schema?: string;
             table: string;
+        };
+        ERNodeStyleInput: {
+            accent_color?: string;
+            collapsed?: boolean;
+            place?: components["schemas"]["RelativePlacement"];
+            position?: components["schemas"]["ERPosition"];
+            table: string;
+            /** Format: int64 */
+            width?: number;
+        };
+        EROverlapIssue: {
+            node_a: string;
+            node_b: string;
+            /** Format: double */
+            overlap_height: number;
+            /** Format: double */
+            overlap_width: number;
+            suggestion: string;
+        };
+        ERPlannedFKDiffItem: {
+            column_pairs: components["schemas"]["ERColumnPair"][] | null;
+            edge_id: string;
+            source: string;
+            /** @enum {string} */
+            status: "pending" | "fulfilled" | "source_uncreated";
+            sync_statements?: string[] | null;
+            target: string;
+        };
+        ERPosition: {
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
+        ERRect: {
+            /** Format: double */
+            height: number;
+            id: string;
+            kind: string;
+            label?: string;
+            /** Format: double */
+            width: number;
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
+        ERRelationInput: {
+            animated?: boolean;
+            /** Format: double */
+            bend_offset?: number;
+            bidirectional?: boolean;
+            cardinality?: string;
+            column_pairs?: components["schemas"]["ERColumnPair"][] | null;
+            fk_name?: string;
+            id?: string;
+            note?: string;
+            on_delete?: string;
+            on_update?: string;
+            path_type?: string;
+            relation_kind?: string;
+            source: string;
+            source_column?: string;
+            source_side?: string;
+            target: string;
+            target_column?: string;
+            target_side?: string;
+        };
+        ERSemanticAnnotation: {
+            bounds?: components["schemas"]["ERRect"];
+            color?: string;
+            description?: string;
+            id: string;
+            members?: string[] | null;
+            text?: string;
+            title?: string;
+            type: string;
+        };
+        ERSemanticEdge: {
+            cardinality?: string;
+            column_pairs?: components["schemas"]["ERColumnPair"][] | null;
+            fk_name?: string;
+            id: string;
+            note?: string;
+            origin: string;
+            relation_kind?: string;
+            source: string;
+            target: string;
+        };
+        ERSemanticNode: {
+            bounds?: components["schemas"]["ERRect"];
+            /** Format: int64 */
+            column_count: number;
+            columns?: components["schemas"]["ERColumn"][] | null;
+            comment?: string;
+            /** Format: int64 */
+            hidden_columns?: number;
+            id: string;
+            is_draft?: boolean;
+            primary_key: string[];
+            schema?: string;
+            table: string;
+        };
+        ERSemanticView: {
+            annotations: components["schemas"]["ERSemanticAnnotation"][];
+            conn_id?: string;
+            conn_name?: string;
+            database?: string;
+            description?: string;
+            driver?: string;
+            id: string;
+            isolated_tables: string[];
+            name: string;
+            raw_payload?: components["schemas"]["SavedERPayload"];
+            relations: components["schemas"]["ERSemanticEdge"][];
+            schema?: string;
+            stats: components["schemas"]["ERDiagramStats"];
+            tables: components["schemas"]["ERSemanticNode"][];
+            /** Format: int64 */
+            updated_at_ms: number;
+            view_mode: string;
+        };
+        ERTableDiffItem: {
+            is_draft: boolean;
+            requires_rebuild?: boolean;
+            /** @enum {string} */
+            status: "uncreated_draft" | "promotable_draft" | "drifted" | "missing_in_db";
+            summary: string;
+            sync_statements: string[];
+            table_id: string;
+            warnings?: string[] | null;
         };
         EditApplyResult: {
             /** Format: int64 */
@@ -3469,6 +3970,20 @@ export interface components {
             session_id?: string;
             sql: string;
         };
+        ExportERDiagramHTTPRequestBody: {
+            /**
+             * @description DDL 导出范围
+             * @enum {string}
+             */
+            ddl_scope?: "draft_only" | "all";
+            /**
+             * @description 导出格式
+             * @enum {string}
+             */
+            format: "mermaid" | "svg" | "ddl" | "markdown";
+            /** @description format=ddl 时的目标方言 ID */
+            target_dialect?: string;
+        };
         ExportRequest: {
             columns?: string[] | null;
             conn_id: string;
@@ -3645,6 +4160,33 @@ export interface components {
             where?: string;
             with_params?: components["schemas"]["StorageParam"][] | null;
         };
+        InferERRelationsRequest: {
+            conn_id?: string;
+            database?: string;
+            diagram_id?: string;
+            min_confidence?: string;
+            schema?: string;
+            tables?: string[] | null;
+        };
+        InferERRelationsResult: {
+            /** Format: int64 */
+            candidate_count: number;
+            candidates: components["schemas"]["InferredERRelation"][];
+            /** Format: int64 */
+            existing_edges: number;
+            /** Format: int64 */
+            table_count: number;
+        };
+        InferredERRelation: {
+            already_linked?: boolean;
+            cardinality: string;
+            column_pairs: components["schemas"]["ERColumnPair"][] | null;
+            /** @enum {string} */
+            confidence: "high" | "medium" | "low";
+            reason: string;
+            source_table: string;
+            target_table: string;
+        };
         InspectCompareTablesRequest: {
             refresh?: boolean;
             source: components["schemas"]["EndpointRef"];
@@ -3667,6 +4209,18 @@ export interface components {
         };
         JobsListResponseBody: {
             jobs: components["schemas"]["Record"][];
+        };
+        LayoutERPayloadRequest: {
+            /** @enum {string} */
+            mode?: "auto" | "grid" | "manual";
+            payload: components["schemas"]["SavedERPayload"];
+        };
+        LayoutERPayloadResult: {
+            diagnostics: components["schemas"]["ERDiagnostics"];
+            payload: components["schemas"]["SavedERPayload"];
+        };
+        ListERRevisionsHTTPResponseBody: {
+            items: components["schemas"]["ERDiagramRevisionSummary"][];
         };
         ListHistoryResponseBody: {
             items: components["schemas"]["SQLHistoryEntry"][];
@@ -3722,7 +4276,9 @@ export interface components {
             target: string;
         };
         MCPInfoHTTPResponseBody: {
-            /** @description 当前 HTTP MCP 是否放行写工具 */
+            /** @description 当前 HTTP MCP 是否放行 ER 图本地画布建模写工具 */
+            allow_er_write: boolean;
+            /** @description 当前 HTTP MCP 是否放行数据库写工具（execute_sql/save_connection） */
             allow_write: boolean;
             /** @description 是否已启用访问认证 */
             auth_enabled: boolean;
@@ -3734,6 +4290,8 @@ export interface components {
             http_enabled: boolean;
             /** @description 相对站点根的 MCP HTTP 端点路径 */
             http_endpoint: string;
+            /** @description 内嵌权威 DBStudio MCP SKILL.md 全文（供外部 Agent 一键复制或安装） */
+            skill_markdown: string;
         };
         NL2SQLRequest: {
             conn_id?: string;
@@ -3874,6 +4432,31 @@ export interface components {
             target: components["schemas"]["EndpointRef"];
             upload_id?: string;
         };
+        PatchERRequest: {
+            add_introspect_tables?: string[] | null;
+            change_summary?: string;
+            conn_id?: string;
+            database?: string;
+            description?: string;
+            diagram_id: string;
+            driver?: string;
+            dry_run?: boolean;
+            /** Format: int64 */
+            expected_updated_at_ms?: number;
+            layout_mode?: string;
+            move_or_style_nodes?: components["schemas"]["ERNodeStyleInput"][] | null;
+            name?: string;
+            options?: components["schemas"]["SavedEROptions"];
+            refresh_from_db?: boolean;
+            relayout?: boolean;
+            remove_annotation_ids?: string[] | null;
+            remove_relation_ids?: string[] | null;
+            remove_tables?: string[] | null;
+            schema?: string;
+            upsert_annotations?: components["schemas"]["ERAnnotationInput"][] | null;
+            upsert_draft_tables?: components["schemas"]["ERDraftTableInput"][] | null;
+            upsert_relations?: components["schemas"]["ERRelationInput"][] | null;
+        };
         PatchInspectRequest: {
             artifact_name?: string;
             job_id?: string;
@@ -3963,6 +4546,17 @@ export interface components {
             sql: string;
             status: string;
         };
+        PreviewERForeignKeyRequest: {
+            column_pairs: components["schemas"]["ERColumnPair"][] | null;
+            fk_name?: string;
+            on_delete?: string;
+            on_update?: string;
+            session_id: string;
+            source_schema?: string;
+            source_table: string;
+            target_schema?: string;
+            target_table: string;
+        };
         Principal: {
             display_name: string;
             /** @enum {string} */
@@ -4042,6 +4636,29 @@ export interface components {
             title: string;
             warnings: string[];
         };
+        RelativePlacement: {
+            /** Format: double */
+            gap?: number;
+            near: string;
+            side: string;
+        };
+        RenderERPayloadRequest: {
+            conn_name?: string;
+            database?: string;
+            /** @enum {string} */
+            ddl_scope?: "draft_only" | "all";
+            description?: string;
+            driver?: string;
+            /** @enum {string} */
+            format: "mermaid" | "svg" | "ddl" | "markdown";
+            include_legend?: boolean;
+            name?: string;
+            payload: components["schemas"]["SavedERPayload"];
+            schema?: string;
+            target_dialect?: string;
+            /** @enum {string} */
+            theme?: "dark" | "light";
+        };
         RestoreRequest: {
             drop_if_exists?: boolean;
             skip_errors?: boolean;
@@ -4055,6 +4672,15 @@ export interface components {
             columns: components["schemas"]["ColumnMeta"][];
             rows: (unknown[] | null)[];
             truncated?: boolean;
+        };
+        RollbackERDiagramHTTPRequestBody: {
+            /**
+             * Format: int64
+             * @description 可选乐观锁时间戳
+             */
+            expected_updated_at_ms?: number;
+            /** @description 目标历史修订 ID */
+            revision_id: string;
         };
         RoutineCompileHTTPRequestBody: {
             /** @description Oracle/达梦编译后是否启用 DEBUG 符号 */
@@ -4231,6 +4857,8 @@ export interface components {
             mode: "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
         };
         SaveERDiagramRequestBody: {
+            /** @description 可选：写入历史修订的变更摘要 */
+            change_summary?: string;
             /** @description 归属连接 ID */
             conn_id?: string;
             /** @description 归属连接名称 */
@@ -4246,6 +4874,11 @@ export interface components {
              * @description 连线数量（含物理外键与自定义连线）
              */
             edge_count?: number;
+            /**
+             * Format: int64
+             * @description 可选乐观锁：更新已有图时校验最新时间戳防静默覆盖
+             */
+            expected_updated_at_ms?: number;
             /** @description 可选：传入已有 ID 时执行覆盖更新或重命名 */
             id?: string;
             /** @description ER 图保存名称 */
@@ -4259,6 +4892,32 @@ export interface components {
             payload_json?: string;
             /** @description 归属模式名 */
             schema?: string;
+        };
+        SavedERAnnotation: {
+            data: components["schemas"]["SavedERAnnotationData"];
+            /** Format: int64 */
+            height: number;
+            id: string;
+            position: components["schemas"]["ERPosition"];
+            type: string;
+            /** Format: int64 */
+            width: number;
+        };
+        SavedERAnnotationData: {
+            align?: string;
+            borderStyle?: string;
+            color: string;
+            description?: string;
+            enumItems?: components["schemas"]["EREnumItem"][] | null;
+            fontSize?: string;
+            icon?: string;
+            members?: string[] | null;
+            shape?: string;
+            targetColumn?: string;
+            text?: string;
+            title?: string;
+            variant?: string;
+            zoneStyle?: string;
         };
         SavedERDiagram: {
             conn_id?: string;
@@ -4300,6 +4959,56 @@ export interface components {
             schema?: string;
             /** Format: int64 */
             updated_at_ms: number;
+        };
+        SavedEREdge: {
+            data: components["schemas"]["SavedEREdgeData"];
+            id: string;
+            source: string;
+            sourceHandle?: string;
+            target: string;
+            targetHandle?: string;
+        };
+        SavedEREdgeData: {
+            animated?: boolean;
+            /** Format: double */
+            bendOffset?: number;
+            bidirectional?: boolean;
+            cardinality?: string;
+            columnPairs?: components["schemas"]["ERColumnPair"][] | null;
+            fkName?: string;
+            note?: string;
+            onDelete?: string;
+            onUpdate?: string;
+            origin: string;
+            pathType?: string;
+            relationKind?: string;
+            sourceColumn?: string;
+            targetColumn?: string;
+        };
+        SavedERNode: {
+            accentColor?: string;
+            collapsed?: boolean;
+            entity: components["schemas"]["ERNode"];
+            id: string;
+            position: components["schemas"]["ERPosition"];
+            /** Format: int64 */
+            width?: number;
+        };
+        SavedEROptions: {
+            compactColumns?: boolean;
+            edgeLabelMode?: string;
+            hideIsolated: boolean;
+            hideLegend?: boolean;
+            notation?: string;
+            showComments: boolean;
+        };
+        SavedERPayload: {
+            annotations?: components["schemas"]["SavedERAnnotation"][] | null;
+            edges: components["schemas"]["SavedEREdge"][] | null;
+            nodes: components["schemas"]["SavedERNode"][] | null;
+            options: components["schemas"]["SavedEROptions"];
+            /** Format: int64 */
+            version: number;
         };
         SavepointRequestBody: {
             /** @description 保存点名称（留空则自动生成 sp_N） */
@@ -8025,6 +8734,171 @@ export interface operations {
             };
         };
     };
+    composeERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeERRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERComposeResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    previewERForeignKeyDDL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewERForeignKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DDLPlan"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    inferERRelations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InferERRelationsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InferERRelationsResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    layoutERPayload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LayoutERPayloadRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutERPayloadResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    renderERPayload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenderERPayloadRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERExportResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listSavedERDiagrams: {
         parameters: {
             query?: {
@@ -8036,6 +8910,8 @@ export interface operations {
                 schema?: string;
                 /** @description 可选：按名称、备注、库名或模式名搜索 */
                 q?: string;
+                /** @description 可选：仅列出未绑定数据库连接的独立设计草案 ER 图 */
+                standalone_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -8098,7 +8974,10 @@ export interface operations {
     };
     getSavedERDiagram: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选乐观锁时间戳 */
+                expected_updated_at_ms?: number;
+            };
             header?: never;
             path: {
                 /** @description 已保存 ER 图唯一 ID */
@@ -8130,7 +9009,10 @@ export interface operations {
     };
     deleteSavedERDiagram: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选乐观锁时间戳 */
+                expected_updated_at_ms?: number;
+            };
             header?: never;
             path: {
                 /** @description 已保存 ER 图唯一 ID */
@@ -8147,6 +9029,184 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeleteSavedERDiagramResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    patchERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 要修补的已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchERRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERComposeResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    diffERWithDB: {
+        parameters: {
+            query?: {
+                /** @description 可选乐观锁时间戳 */
+                expected_updated_at_ms?: number;
+            };
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERDBDiffResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    exportERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 要导出的已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportERDiagramHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERExportResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listERRevisions: {
+        parameters: {
+            query?: {
+                /** @description 最多返回修订条数 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListERRevisionsHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rollbackERDiagram: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RollbackERDiagramHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedERDiagram"];
                 };
             };
             /** @description Error */

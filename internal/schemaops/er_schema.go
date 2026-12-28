@@ -1,0 +1,174 @@
+package schemaops
+
+// 精简嵌套 ER JSON Schema 单一事实源（供 MCP Server 与内置 AI 助手共享，严禁 $ref/$defs/oneOf，确保全模型客户端 100% 兼容）
+
+func ERPositionSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"x": map[string]any{"type": "number"},
+			"y": map[string]any{"type": "number"},
+		},
+	}
+}
+
+func ERRelativePlaceSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"near": map[string]any{"type": "string", "description": "参照表名或标注 ID"},
+			"side": map[string]any{"type": "string", "enum": []string{"right", "left", "bottom", "top"}},
+			"gap":  map[string]any{"type": "number", "description": "间距像素（默认 80）"},
+		},
+	}
+}
+
+func ERDraftColumnItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name":           map[string]any{"type": "string"},
+			"data_type":      map[string]any{"type": "string"},
+			"nullable":       map[string]any{"type": "boolean"},
+			"is_primary_key": map[string]any{"type": "boolean"},
+			"is_foreign_key": map[string]any{"type": "boolean"},
+			"default_expr":   map[string]any{"type": "string"},
+			"auto_increment": map[string]any{"type": "boolean"},
+			"unique":         map[string]any{"type": "boolean"},
+			"comment":        map[string]any{"type": "string"},
+		},
+		"required": []string{"name", "data_type"},
+	}
+}
+
+func ERDraftTableItemSchema(includePatchFields bool) map[string]any {
+	props := map[string]any{
+		"table":        map[string]any{"type": "string"},
+		"schema":       map[string]any{"type": "string"},
+		"comment":      map[string]any{"type": "string"},
+		"engine":       map[string]any{"type": "string"},
+		"charset":      map[string]any{"type": "string"},
+		"columns":      map[string]any{"type": "array", "items": ERDraftColumnItemSchema()},
+		"indexes":      map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "unique": map[string]any{"type": "boolean"}, "columns": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}},
+		"checks":       map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "expression": map[string]any{"type": "string"}}}},
+		"position":     ERPositionSchema(),
+		"place":        ERRelativePlaceSchema(),
+		"width":        map[string]any{"type": "integer"},
+		"collapsed":    map[string]any{"type": "boolean"},
+		"accent_color": map[string]any{"type": "string", "enum": []string{"", "blue", "emerald", "purple", "amber", "rose", "cyan", "slate"}},
+	}
+	if includePatchFields {
+		props["upsert_columns"] = map[string]any{"type": "array", "items": ERDraftColumnItemSchema()}
+		props["remove_columns"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	}
+	return map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   []string{"table"},
+	}
+}
+
+func ERNodeStyleItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"table":        map[string]any{"type": "string"},
+			"position":     ERPositionSchema(),
+			"place":        ERRelativePlaceSchema(),
+			"width":        map[string]any{"type": "integer"},
+			"collapsed":    map[string]any{"type": "boolean"},
+			"accent_color": map[string]any{"type": "string", "enum": []string{"", "blue", "emerald", "purple", "amber", "rose", "cyan", "slate"}},
+		},
+		"required": []string{"table"},
+	}
+}
+
+func ERRelationItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":            map[string]any{"type": "string"},
+			"source":        map[string]any{"type": "string"},
+			"target":        map[string]any{"type": "string"},
+			"source_column": map[string]any{"type": "string"},
+			"target_column": map[string]any{"type": "string"},
+			"column_pairs": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"sourceColumn": map[string]any{"type": "string"},
+						"targetColumn": map[string]any{"type": "string"},
+					},
+				},
+			},
+			"relation_kind": map[string]any{"type": "string", "enum": []string{"logical", "planned_fk"}},
+			"cardinality":   map[string]any{"type": "string", "enum": []string{"1:1", "1:N", "N:1", "N:M"}},
+			"note":          map[string]any{"type": "string"},
+			"fk_name":       map[string]any{"type": "string"},
+			"on_delete":     map[string]any{"type": "string"},
+			"on_update":     map[string]any{"type": "string"},
+			"source_side":   map[string]any{"type": "string", "enum": []string{"auto", "left", "right", "top", "bottom"}},
+			"target_side":   map[string]any{"type": "string", "enum": []string{"auto", "left", "right", "top", "bottom"}},
+			"path_type":     map[string]any{"type": "string", "enum": []string{"smoothstep", "bezier"}},
+			"bend_offset":   map[string]any{"type": "number"},
+			"bidirectional": map[string]any{"type": "boolean", "description": "仅批注/架构连线生效：两端箭头"},
+			"animated":      map[string]any{"type": "boolean", "description": "仅批注/架构连线生效：数据流虚线动画"},
+		},
+		"required": []string{"source", "target"},
+	}
+}
+
+func ERAnnotationItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":           map[string]any{"type": "string"},
+			"type":         map[string]any{"type": "string", "enum": []string{"groupZone", "textNote", "shapeBadge", "enumCard"}},
+			"title":        map[string]any{"type": "string"},
+			"description":  map[string]any{"type": "string"},
+			"text":         map[string]any{"type": "string"},
+			"variant":      map[string]any{"type": "string", "enum": []string{"note", "text"}},
+			"shape":        map[string]any{"type": "string", "enum": []string{"rounded", "pill", "diamond", "cylinder", "queue"}},
+			"icon":         map[string]any{"type": "string", "enum": []string{"none", "service", "user", "clock", "cloud"}},
+			"zone_style":   map[string]any{"type": "string", "enum": []string{"box", "lane"}},
+			"color":        map[string]any{"type": "string", "enum": []string{"blue", "emerald", "purple", "amber", "rose", "cyan", "slate", "none"}},
+			"border_style": map[string]any{"type": "string", "enum": []string{"solid", "dashed"}},
+			"font_size":    map[string]any{"type": "string", "enum": []string{"sm", "md", "lg", "xl"}},
+			"align":        map[string]any{"type": "string", "enum": []string{"left", "center", "right"}},
+			"members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"attach_to":    map[string]any{"type": "string", "description": "附着目标表名（如 orders）或字段级写法（如 orders.status）"},
+			"enum_items": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"code":  map[string]any{"type": "string"},
+						"label": map[string]any{"type": "string"},
+						"note":  map[string]any{"type": "string"},
+					},
+					"required": []string{"code", "label"},
+				},
+			},
+			"position": ERPositionSchema(),
+			"place":    ERRelativePlaceSchema(),
+			"width":    map[string]any{"type": "integer"},
+			"height":   map[string]any{"type": "integer"},
+		},
+		"required": []string{"type"},
+	}
+}
+
+func EROptionsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"showComments":   map[string]any{"type": "boolean"},
+			"hideIsolated":   map[string]any{"type": "boolean"},
+			"compactColumns": map[string]any{"type": "boolean"},
+			"edgeLabelMode":  map[string]any{"type": "string", "enum": []string{"compact", "full", "hidden"}},
+			"notation":       map[string]any{"type": "string", "enum": []string{"arrow", "crowsfoot"}},
+			"hideLegend":     map[string]any{"type": "boolean"},
+		},
+	}
+}

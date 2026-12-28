@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -33,29 +34,30 @@ import (
 
 // ServerConfig 服务端运行配置与依赖注入
 type ServerConfig struct {
-	BasePath        string             // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
-	WebFS           fs.FS              // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
-	Store           *storage.Store     // 本地加密配置仓库
-	Drivers         *driver.Registry   // 数据库驱动注册表
-	Sessions        *session.Manager   // 应用侧会话管理器
-	Catalog         *catalog.Service   // 可选：为空且 Sessions 非空时自动构造
-	Completer       *query.Completer   // 可选：为空且 Sessions 非空时自动构造
-	Runner          *query.Runner      // 可选：为空且 Sessions 非空时自动构造
-	Editor          *query.Editor      // 可选：为空且 Sessions 非空时自动构造
-	SchemaOps       *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
-	Jobs            *job.Manager       // 可选：统一后台任务中心
-	Pipeline        *pipeline.Service  // 可选：7 合 1 数据搬运引擎
-	Compare         *compare.Service   // 可选：双向结构与数据比对引擎
-	DBA             *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
-	AI              *ai.Service        // 可选：多供应商 AI 网关与智能体服务
-	Routines        *routine.Service   // 可选：存储过程/函数编写、编译诊断与参数试跑引擎
-	Debugger        *debugger.Service  // 可选：双连接存储过程断点调试器服务
-	Auth            *auth.Service      // 可选：统一认证与多账号服务（为空时按本地设置自动初始化）
-	EnableMCPHTTP   bool               // 是否在 /mcp 挂载 Streamable HTTP MCP 端点
-	MCPAllowWrite   bool               // /mcp 端点是否显式允许写工具（默认只读）
-	MaxUploadMB     int64              // 单次上传大小上限（MB，<=0 默认 512；显式 -1 表示无大小限制仅按磁盘水位保护）
-	MinFreeDiskMB   int64              // 上传前最低磁盘剩余安全线（MB，<=0 默认 200）
-	AllowLocalPaths bool               // 是否允许普通成员使用服务端本地 SQLite/PEM 文件路径（默认 false）
+	BasePath          string             // 反代虚拟前缀（归一化为 "" 或 "/prefix"）
+	WebFS             fs.FS              // 可选：显式注入静态前端文件系统（为空则自动解析 webembed）
+	Store             *storage.Store     // 本地加密配置仓库
+	Drivers           *driver.Registry   // 数据库驱动注册表
+	Sessions          *session.Manager   // 应用侧会话管理器
+	Catalog           *catalog.Service   // 可选：为空且 Sessions 非空时自动构造
+	Completer         *query.Completer   // 可选：为空且 Sessions 非空时自动构造
+	Runner            *query.Runner      // 可选：为空且 Sessions 非空时自动构造
+	Editor            *query.Editor      // 可选：为空且 Sessions 非空时自动构造
+	SchemaOps         *schemaops.Service // 可选：为空且 Sessions 非空时自动构造
+	Jobs              *job.Manager       // 可选：统一后台任务中心
+	Pipeline          *pipeline.Service  // 可选：7 合 1 数据搬运引擎
+	Compare           *compare.Service   // 可选：双向结构与数据比对引擎
+	DBA               *dba.Service       // 可选：深度 DBA 运维与定期任务调度服务
+	AI                *ai.Service        // 可选：多供应商 AI 网关与智能体服务
+	Routines          *routine.Service   // 可选：存储过程/函数编写、编译诊断与参数试跑引擎
+	Debugger          *debugger.Service  // 可选：双连接存储过程断点调试器服务
+	Auth              *auth.Service      // 可选：统一认证与多账号服务（为空时按本地设置自动初始化）
+	EnableMCPHTTP     bool               // 是否在 /mcp 挂载 Streamable HTTP MCP 端点
+	MCPAllowWrite     bool               // /mcp 端点是否显式允许数据库写工具（默认只读）
+	MCPDisableERWrite bool               // /mcp 端点是否显式禁用 ER 图本地画布写工具（默认 false 即允许）
+	MaxUploadMB       int64              // 单次上传大小上限（MB，<=0 默认 512；显式 -1 表示无大小限制仅按磁盘水位保护）
+	MinFreeDiskMB     int64              // 上传前最低磁盘剩余安全线（MB，<=0 默认 200）
+	AllowLocalPaths   bool               // 是否允许普通成员使用服务端本地 SQLite/PEM 文件路径（默认 false）
 }
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
@@ -147,6 +149,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if opsSvc == nil {
 			opsSvc = schemaops.NewService(cfg.Sessions, catSvc, compSvc)
 		}
+		if cfg.Store != nil {
+			opsSvc.SetStore(cfg.Store)
+		}
 		if pipeSvc == nil && jobMgr != nil {
 			pipeSvc = pipeline.NewService(cfg.Sessions, catSvc, jobMgr, dataDir)
 		}
@@ -199,10 +204,47 @@ func NewServer(cfg ServerConfig) *Server {
 			authSvc = autoAuth
 		}
 	}
+	if aiSvc != nil {
+		if opsSvc != nil {
+			aiSvc.SetSchemaOps(opsSvc)
+		}
+		aiSvc.SetAccessAndHooks(
+			func(ctx context.Context) bool {
+				return authSvc != nil && authSvc.IsEnabled(ctx)
+			},
+			func(action, diagramID, name, connID, ownerUserID string, updatedAtMs int64) {
+				wsHub.broadcastERChanged(ERUpdatedWSEvent{
+					Action:      action,
+					DiagramID:   diagramID,
+					Name:        name,
+					ConnID:      connID,
+					OwnerUserID: ownerUserID,
+					UpdatedAtMs: updatedAtMs,
+				})
+			},
+		)
+	}
 	var mcpSrv *mcp.Server
 	if cfg.EnableMCPHTTP && cfg.Sessions != nil {
 		mcpSrv = mcp.NewServer(cfg.Store, cfg.Sessions, catSvc, dbaSvc, routineSvc, mcp.Options{
-			AllowWrite: cfg.MCPAllowWrite,
+			AllowWrite:      cfg.MCPAllowWrite,
+			DisableERWrite:  cfg.MCPDisableERWrite,
+			AllowLocalPaths: cfg.AllowLocalPaths,
+			Drivers:         cfg.Drivers,
+			SchemaOps:       opsSvc,
+			EnforceMultiUser: func(ctx context.Context) bool {
+				return authSvc != nil && authSvc.IsEnabled(ctx)
+			},
+			OnERChanged: func(ev mcp.ERChangeEvent) {
+				wsHub.broadcastERChanged(ERUpdatedWSEvent{
+					Action:      ev.Action,
+					DiagramID:   ev.DiagramID,
+					Name:        ev.Name,
+					ConnID:      ev.ConnID,
+					OwnerUserID: ev.OwnerUserID,
+					UpdatedAtMs: ev.UpdatedAtMs,
+				})
+			},
 		})
 	}
 

@@ -42,6 +42,7 @@ func runSync(args []string) int {
 		return 1
 	}
 	defer func() { _ = store.Close() }()
+	driver.SetProtectedDataDir(*dataDir)
 
 	ctx := context.Background()
 	if *listOnly || (strings.TrimSpace(*profileKey) == "" && strings.TrimSpace(*profileFile) == "") {

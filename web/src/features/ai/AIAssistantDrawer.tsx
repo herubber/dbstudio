@@ -10,6 +10,7 @@ import {
   Database,
   FilePlus2,
   Loader2,
+  Network,
   Send,
   Settings,
   ShieldAlert,
@@ -18,11 +19,17 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { extractApiError, type ConnectionDraft, type ExplainReport, type ToolTrace } from '@/shared/api/types';
+import {
+  extractApiError,
+  type ConnectionDraft,
+  type ERDiagramActionResult,
+  type ExplainReport,
+  type ToolTrace,
+} from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
-import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
+import { openNewQueryTab, openSavedERDiagramTab, openTextOutputTab } from '@/features/connections/sessionActions';
 
 interface ChatTurn {
   id: string;
@@ -30,6 +37,7 @@ interface ChatTurn {
   content: string;
   extractedSQL?: string;
   connectionDraft?: ConnectionDraft;
+  erDiagramAction?: ERDiagramActionResult;
   requiresApproval?: boolean;
   toolTraces?: ToolTrace[];
   meta?: string;
@@ -212,6 +220,9 @@ export function AIAssistantDrawer() {
         toast.error('AI 回复失败', extractApiError(error));
         return;
       }
+      if (data.er_diagram_action) {
+        useWorkbenchStore.getState().bumpERRefresh();
+      }
       setTurns((prev) => [
         ...prev,
         {
@@ -220,6 +231,7 @@ export function AIAssistantDrawer() {
           content: data.reply,
           extractedSQL: data.extracted_sql,
           connectionDraft: data.connection_draft,
+          erDiagramAction: data.er_diagram_action,
           requiresApproval: data.requires_approval,
           toolTraces: data.tool_traces,
           meta: `${data.model || 'default'} · ${data.privacy_mode} · ${data.duration_ms}ms`,
@@ -498,6 +510,52 @@ export function AIAssistantDrawer() {
                   )}
 
                   <div className="whitespace-pre-wrap leading-relaxed break-words">{t.content}</div>
+
+                  {/* AI 生成或更新的 ER 关系图产物卡片（一键在工作台打开查看） */}
+                  {t.erDiagramAction && (
+                    <div className="p-2.5 rounded-lg border border-purple-500/40 bg-purple-500/8 space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-medium text-purple-200 min-w-0">
+                          <Network className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                          <span className="truncate">
+                            {t.erDiagramAction.action === 'updated' ? '已更新 ER 图' : '已创建 ER 图'}：{t.erDiagramAction.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                          {t.erDiagramAction.node_count} 表 · {t.erDiagramAction.edge_count} 关系
+                        </span>
+                      </div>
+                      {t.erDiagramAction.summary && (
+                        <div className="text-[10.5px] text-[var(--text-secondary)] truncate">
+                          {t.erDiagramAction.summary}
+                        </div>
+                      )}
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const act = t.erDiagramAction!;
+                            openSavedERDiagramTab({
+                              id: act.diagram_id,
+                              name: act.name,
+                              conn_id: act.conn_id,
+                              database: act.database,
+                              schema: act.schema,
+                              node_count: act.node_count,
+                              edge_count: act.edge_count,
+                              created_at_ms: Date.now(),
+                              updated_at_ms: Date.now(),
+                            });
+                            setOpen(false);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <ArrowRight className="w-3 h-3" />
+                          在工作台打开 ER 图
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* AI 生成的结构化连接草稿卡片（一键预填连接表单，人工确认补密保存） */}
                   {t.connectionDraft && (

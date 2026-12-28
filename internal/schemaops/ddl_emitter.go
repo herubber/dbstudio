@@ -602,9 +602,21 @@ func EmitDropObject(kind catalog.ObjectKind, schema, name string, opts EmitOptio
 	}
 }
 
-// EmitCreateDatabase 生成跨方言建库语句
+// EmitCreateDatabase 生成跨方言建库语句（兼容 PG/Kingbase-Oracle/PolarDB-O 内核及 collation/TEMPLATE template0）
 func EmitCreateDatabase(name, charset, collation string, opts EmitOptions) []string {
 	qName := qIdent(name, opts)
+	if isPGKernel(opts.Dialect) {
+		sql := "CREATE DATABASE " + qName
+		cs := strings.TrimSpace(charset)
+		col := strings.TrimSpace(collation)
+		if cs != "" {
+			sql += fmt.Sprintf(" ENCODING '%s'", escapeSQLText(cs))
+		}
+		if col != "" {
+			sql += fmt.Sprintf(" LC_COLLATE '%s' LC_CTYPE '%s' TEMPLATE template0", escapeSQLText(col), escapeSQLText(col))
+		}
+		return []string{sql}
+	}
 	switch opts.Dialect.Family() {
 	case core.FamilyMySQLLike:
 		sql := "CREATE DATABASE " + qName
@@ -613,12 +625,6 @@ func EmitCreateDatabase(name, charset, collation string, opts EmitOptions) []str
 		}
 		if strings.TrimSpace(collation) != "" {
 			sql += " COLLATE " + strings.TrimSpace(collation)
-		}
-		return []string{sql}
-	case core.FamilyPGLike:
-		sql := "CREATE DATABASE " + qName
-		if strings.TrimSpace(charset) != "" {
-			sql += fmt.Sprintf(" ENCODING '%s'", escapeSQLText(strings.TrimSpace(charset)))
 		}
 		return []string{sql}
 	default:
@@ -638,7 +644,7 @@ func EmitCreateSchema(name string, opts EmitOptions) []string {
 
 func EmitDropSchema(name string, cascade bool, opts EmitOptions) []string {
 	sql := "DROP SCHEMA " + qIdent(name, opts)
-	if cascade && opts.Dialect.Family() == core.FamilyPGLike {
+	if cascade && isPGKernel(opts.Dialect) {
 		sql += " CASCADE"
 	}
 	return []string{sql}

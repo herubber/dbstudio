@@ -241,6 +241,20 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_er_diagrams_scope ON er_diagrams(conn_id, database_name, schema_name, updated_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_er_diagrams_updated ON er_diagrams(updated_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS er_diagram_revisions (
+			id             TEXT PRIMARY KEY,
+			diagram_id     TEXT NOT NULL,
+			revision_no    INTEGER NOT NULL,
+			name           TEXT NOT NULL,
+			description    TEXT NOT NULL DEFAULT '',
+			node_count     INTEGER NOT NULL DEFAULT 0,
+			edge_count     INTEGER NOT NULL DEFAULT 0,
+			payload_json   TEXT NOT NULL DEFAULT '{}',
+			actor_username TEXT NOT NULL DEFAULT '',
+			change_summary TEXT NOT NULL DEFAULT '',
+			created_at     INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_er_revisions_diagram ON er_diagram_revisions(diagram_id, revision_no DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -348,6 +362,33 @@ func (s *Store) ListConnectionsForUser(ctx context.Context, userID string, inclu
 func (s *Store) GetConnection(ctx context.Context, connID string) (core.ConnectionProfile, error) {
 	p, err := s.getConnectionInternal(ctx, connID, false)
 	return p, err
+}
+
+// CanUserAccessConnection 判断指定用户是否可访问目标连接（遵守共享/私有隔离规则）。
+// includeAllPrivate=true 仅用于未开启认证的单机模式或本地 stdio 模式。
+func (s *Store) CanUserAccessConnection(ctx context.Context, connID, userID string, includeAllPrivate bool) (bool, error) {
+	cid := strings.TrimSpace(connID)
+	if cid == "" {
+		return true, nil
+	}
+	if includeAllPrivate {
+		return true, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var vis, ownerID string
+	err := s.db.QueryRowContext(ctx, `SELECT visibility, owner_user_id FROM connections WHERE conn_id = ?`, cid).Scan(&vis, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, core.NewError(core.CodeNotFound, "连接配置不存在: "+cid, err)
+	}
+	if err != nil {
+		return false, core.NewError(core.CodeInternal, "查询连接可见性失败", err)
+	}
+	if vis == "private" && strings.TrimSpace(ownerID) != strings.TrimSpace(userID) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // GetConnectionWithSecrets 获取含解密后凭据的完整连接配置（仅限服务端建连使用）

@@ -1183,6 +1183,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "er_diagram_action": {
+            "$ref": "#/components/schemas/ERDiagramActionResult"
+          },
           "extracted_sql": {
             "type": "string"
           },
@@ -1928,6 +1931,96 @@
           "prefix",
           "items",
           "elapsed_ms"
+        ],
+        "type": "object"
+      },
+      "ComposeERRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/ERAnnotationInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "clone_from_id": {
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "draft_tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERDraftTableInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "driver": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "include_physical_fks": {
+            "type": "boolean"
+          },
+          "introspect_all": {
+            "type": "boolean"
+          },
+          "introspect_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "layout_mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_styles": {
+            "items": {
+              "$ref": "#/components/schemas/ERNodeStyleInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "options": {
+            "$ref": "#/components/schemas/SavedEROptions"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/ERRelationInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -3598,13 +3691,102 @@
         ],
         "type": "object"
       },
+      "ERAnnotationInput": {
+        "additionalProperties": false,
+        "properties": {
+          "align": {
+            "type": "string"
+          },
+          "attach_to": {
+            "type": "string"
+          },
+          "border_style": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enum_items": {
+            "items": {
+              "$ref": "#/components/schemas/EREnumItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "font_size": {
+            "type": "string"
+          },
+          "height": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "place": {
+            "$ref": "#/components/schemas/RelativePlacement"
+          },
+          "position": {
+            "$ref": "#/components/schemas/ERPosition"
+          },
+          "shape": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "zone_style": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "ERColumn": {
         "additionalProperties": false,
         "properties": {
+          "auto_increment": {
+            "type": "boolean"
+          },
           "comment": {
             "type": "string"
           },
           "data_type": {
+            "type": "string"
+          },
+          "default_expr": {
             "type": "string"
           },
           "is_foreign_key": {
@@ -3618,6 +3800,9 @@
           },
           "nullable": {
             "type": "boolean"
+          },
+          "unique": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3626,6 +3811,199 @@
           "nullable",
           "is_primary_key",
           "is_foreign_key"
+        ],
+        "type": "object"
+      },
+      "ERColumnPair": {
+        "additionalProperties": false,
+        "properties": {
+          "sourceColumn": {
+            "type": "string"
+          },
+          "targetColumn": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceColumn",
+          "targetColumn"
+        ],
+        "type": "object"
+      },
+      "ERComposeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "diagnostics": {
+            "$ref": "#/components/schemas/ERDiagnostics"
+          },
+          "diagram": {
+            "$ref": "#/components/schemas/SavedERDiagramSummary"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ERDiagramStats"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ERSemanticView"
+          }
+        },
+        "required": [
+          "dry_run",
+          "diagram",
+          "stats",
+          "diagnostics",
+          "changes",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ERDBDiffResult": {
+        "additionalProperties": false,
+        "properties": {
+          "all_sync_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "diagram_name": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "in_sync": {
+            "type": "boolean"
+          },
+          "planned_fk_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERPlannedFKDiffItem"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "summary_text": {
+            "type": "string"
+          },
+          "table_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERTableDiffItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "diagram_id",
+          "diagram_name",
+          "conn_id",
+          "dialect",
+          "in_sync",
+          "table_diffs",
+          "planned_fk_diffs",
+          "all_sync_statements",
+          "summary_text"
+        ],
+        "type": "object"
+      },
+      "ERDiagnostics": {
+        "additionalProperties": false,
+        "properties": {
+          "annotation_bounds": {
+            "items": {
+              "$ref": "#/components/schemas/ERRect"
+            },
+            "type": "array"
+          },
+          "aspect_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "canvas_height": {
+            "format": "double",
+            "type": "number"
+          },
+          "canvas_width": {
+            "format": "double",
+            "type": "number"
+          },
+          "group_overflows": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupOverflowIssue"
+            },
+            "type": "array"
+          },
+          "isolated_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "node_bounds": {
+            "items": {
+              "$ref": "#/components/schemas/ERRect"
+            },
+            "type": "array"
+          },
+          "overlaps": {
+            "items": {
+              "$ref": "#/components/schemas/EROverlapIssue"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tables_without_pk": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "canvas_width",
+          "canvas_height",
+          "aspect_ratio",
+          "isolated_tables",
+          "tables_without_pk",
+          "overlaps",
+          "group_overflows",
+          "warnings",
+          "skipped",
+          "node_bounds",
+          "annotation_bounds"
         ],
         "type": "object"
       },
@@ -3649,11 +4027,61 @@
           },
           "schema": {
             "type": "string"
+          },
+          "truncated_tables": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "nodes",
           "edges"
+        ],
+        "type": "object"
+      },
+      "ERDiagramActionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "created",
+              "updated"
+            ],
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "edge_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "diagram_id",
+          "name",
+          "node_count",
+          "edge_count"
         ],
         "type": "object"
       },
@@ -3678,6 +4106,234 @@
         },
         "required": [
           "session_id"
+        ],
+        "type": "object"
+      },
+      "ERDiagramRevisionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_username": {
+            "type": "string"
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "edge_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "revision_no": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "diagram_id",
+          "revision_no",
+          "name",
+          "node_count",
+          "edge_count",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "ERDiagramStats": {
+        "additionalProperties": false,
+        "properties": {
+          "annotation_edges": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "draft_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "enum_cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "groups": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "logical_relations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "notes_and_shapes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "physical_fks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "planned_fks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "real_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_tables": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_tables",
+          "real_tables",
+          "draft_tables",
+          "physical_fks",
+          "planned_fks",
+          "logical_relations",
+          "annotation_edges",
+          "groups",
+          "notes_and_shapes"
+        ],
+        "type": "object"
+      },
+      "ERDraftColumnInput": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_increment": {
+            "type": "boolean"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": "string"
+          },
+          "default_expr": {
+            "type": "string"
+          },
+          "is_foreign_key": {
+            "type": "boolean"
+          },
+          "is_primary_key": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "unique": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "data_type"
+        ],
+        "type": "object"
+      },
+      "ERDraftTableInput": {
+        "additionalProperties": false,
+        "properties": {
+          "accent_color": {
+            "type": "string"
+          },
+          "charset": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "collapsed": {
+            "type": "boolean"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERDraftColumnInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "indexes": {
+            "items": {
+              "$ref": "#/components/schemas/IndexDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "place": {
+            "$ref": "#/components/schemas/RelativePlacement"
+          },
+          "position": {
+            "$ref": "#/components/schemas/ERPosition"
+          },
+          "remove_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "upsert_columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERDraftColumnInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "width": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table"
         ],
         "type": "object"
       },
@@ -3719,9 +4375,118 @@
         ],
         "type": "object"
       },
+      "EREnumItem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ERExportResult": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "mermaid",
+              "svg",
+              "ddl",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "format",
+          "filename",
+          "content"
+        ],
+        "type": "object"
+      },
+      "ERGroupOverflowIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "group_title": {
+            "type": "string"
+          },
+          "member_id": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "group_title",
+          "member_id",
+          "suggestion"
+        ],
+        "type": "object"
+      },
       "ERNode": {
         "additionalProperties": false,
         "properties": {
+          "charset": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "columns": {
             "items": {
               "$ref": "#/components/schemas/ERColumn"
@@ -3731,8 +4496,23 @@
           "comment": {
             "type": "string"
           },
+          "engine": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
+          },
+          "indexes": {
+            "items": {
+              "$ref": "#/components/schemas/IndexDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "is_draft": {
+            "type": "boolean"
           },
           "schema": {
             "type": "string"
@@ -3745,6 +4525,505 @@
           "id",
           "table",
           "columns"
+        ],
+        "type": "object"
+      },
+      "ERNodeStyleInput": {
+        "additionalProperties": false,
+        "properties": {
+          "accent_color": {
+            "type": "string"
+          },
+          "collapsed": {
+            "type": "boolean"
+          },
+          "place": {
+            "$ref": "#/components/schemas/RelativePlacement"
+          },
+          "position": {
+            "$ref": "#/components/schemas/ERPosition"
+          },
+          "table": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
+      "EROverlapIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "node_a": {
+            "type": "string"
+          },
+          "node_b": {
+            "type": "string"
+          },
+          "overlap_height": {
+            "format": "double",
+            "type": "number"
+          },
+          "overlap_width": {
+            "format": "double",
+            "type": "number"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_a",
+          "node_b",
+          "overlap_width",
+          "overlap_height",
+          "suggestion"
+        ],
+        "type": "object"
+      },
+      "ERPlannedFKDiffItem": {
+        "additionalProperties": false,
+        "properties": {
+          "column_pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edge_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "fulfilled",
+              "source_uncreated"
+            ],
+            "type": "string"
+          },
+          "sync_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "source",
+          "target",
+          "column_pairs",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ERPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "ERRect": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "width": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "ERRelationInput": {
+        "additionalProperties": false,
+        "properties": {
+          "animated": {
+            "type": "boolean"
+          },
+          "bend_offset": {
+            "format": "double",
+            "type": "number"
+          },
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "cardinality": {
+            "type": "string"
+          },
+          "column_pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fk_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "on_delete": {
+            "type": "string"
+          },
+          "on_update": {
+            "type": "string"
+          },
+          "path_type": {
+            "type": "string"
+          },
+          "relation_kind": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_column": {
+            "type": "string"
+          },
+          "source_side": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_column": {
+            "type": "string"
+          },
+          "target_side": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "type": "object"
+      },
+      "ERSemanticAnnotation": {
+        "additionalProperties": false,
+        "properties": {
+          "bounds": {
+            "$ref": "#/components/schemas/ERRect"
+          },
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ERSemanticEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "cardinality": {
+            "type": "string"
+          },
+          "column_pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fk_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "relation_kind": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "source",
+          "target"
+        ],
+        "type": "object"
+      },
+      "ERSemanticNode": {
+        "additionalProperties": false,
+        "properties": {
+          "bounds": {
+            "$ref": "#/components/schemas/ERRect"
+          },
+          "column_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "hidden_columns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_draft": {
+            "type": "boolean"
+          },
+          "primary_key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "table",
+          "column_count",
+          "primary_key"
+        ],
+        "type": "object"
+      },
+      "ERSemanticView": {
+        "additionalProperties": false,
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/ERSemanticAnnotation"
+            },
+            "type": "array"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "conn_name": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "isolated_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "raw_payload": {
+            "$ref": "#/components/schemas/SavedERPayload"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/ERSemanticEdge"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ERDiagramStats"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERSemanticNode"
+            },
+            "type": "array"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "view_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "updated_at_ms",
+          "view_mode",
+          "stats",
+          "tables",
+          "relations",
+          "annotations",
+          "isolated_tables"
+        ],
+        "type": "object"
+      },
+      "ERTableDiffItem": {
+        "additionalProperties": false,
+        "properties": {
+          "is_draft": {
+            "type": "boolean"
+          },
+          "requires_rebuild": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "uncreated_draft",
+              "promotable_draft",
+              "drifted",
+              "missing_in_db"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "sync_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "table_id",
+          "is_draft",
+          "status",
+          "summary",
+          "sync_statements"
         ],
         "type": "object"
       },
@@ -4461,6 +5740,37 @@
         },
         "required": [
           "sql"
+        ],
+        "type": "object"
+      },
+      "ExportERDiagramHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ddl_scope": {
+            "description": "DDL 导出范围",
+            "enum": [
+              "draft_only",
+              "all"
+            ],
+            "type": "string"
+          },
+          "format": {
+            "description": "导出格式",
+            "enum": [
+              "mermaid",
+              "svg",
+              "ddl",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "target_dialect": {
+            "description": "format=ddl 时的目标方言 ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
         ],
         "type": "object"
       },
@@ -5191,6 +6501,112 @@
         ],
         "type": "object"
       },
+      "InferERRelationsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "min_confidence": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "InferERRelationsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/InferredERRelation"
+            },
+            "type": "array"
+          },
+          "existing_edges": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table_count",
+          "existing_edges",
+          "candidate_count",
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "InferredERRelation": {
+        "additionalProperties": false,
+        "properties": {
+          "already_linked": {
+            "type": "boolean"
+          },
+          "cardinality": {
+            "type": "string"
+          },
+          "column_pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "target_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_table",
+          "target_table",
+          "column_pairs",
+          "cardinality",
+          "confidence",
+          "reason"
+        ],
+        "type": "object"
+      },
       "InspectCompareTablesRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5286,6 +6702,57 @@
         },
         "required": [
           "jobs"
+        ],
+        "type": "object"
+      },
+      "LayoutERPayloadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "auto",
+              "grid",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SavedERPayload"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      },
+      "LayoutERPayloadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnostics": {
+            "$ref": "#/components/schemas/ERDiagnostics"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SavedERPayload"
+          }
+        },
+        "required": [
+          "payload",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "ListERRevisionsHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ERDiagramRevisionSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -5497,8 +6964,12 @@
       "MCPInfoHTTPResponseBody": {
         "additionalProperties": false,
         "properties": {
+          "allow_er_write": {
+            "description": "当前 HTTP MCP 是否放行 ER 图本地画布建模写工具",
+            "type": "boolean"
+          },
           "allow_write": {
-            "description": "当前 HTTP MCP 是否放行写工具",
+            "description": "当前 HTTP MCP 是否放行数据库写工具（execute_sql/save_connection）",
             "type": "boolean"
           },
           "auth_enabled": {
@@ -5520,6 +6991,10 @@
           "http_endpoint": {
             "description": "相对站点根的 MCP HTTP 端点路径",
             "type": "string"
+          },
+          "skill_markdown": {
+            "description": "内嵌权威 DBStudio MCP SKILL.md 全文（供外部 Agent 一键复制或安装）",
+            "type": "string"
           }
         },
         "required": [
@@ -5528,7 +7003,9 @@
           "http_enabled",
           "http_endpoint",
           "allow_write",
-          "auth_enabled"
+          "allow_er_write",
+          "auth_enabled",
+          "skill_markdown"
         ],
         "type": "object"
       },
@@ -5991,6 +7468,130 @@
         ],
         "type": "object"
       },
+      "PatchERRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "add_introspect_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "expected_updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "layout_mode": {
+            "type": "string"
+          },
+          "move_or_style_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ERNodeStyleInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/SavedEROptions"
+          },
+          "refresh_from_db": {
+            "type": "boolean"
+          },
+          "relayout": {
+            "type": "boolean"
+          },
+          "remove_annotation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "remove_relation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "remove_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "upsert_annotations": {
+            "items": {
+              "$ref": "#/components/schemas/ERAnnotationInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "upsert_draft_tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERDraftTableInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "upsert_relations": {
+            "items": {
+              "$ref": "#/components/schemas/ERRelationInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "diagram_id"
+        ],
+        "type": "object"
+      },
       "PatchInspectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6296,6 +7897,51 @@
         ],
         "type": "object"
       },
+      "PreviewERForeignKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "column_pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fk_name": {
+            "type": "string"
+          },
+          "on_delete": {
+            "type": "string"
+          },
+          "on_update": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source_schema": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "target_schema": {
+            "type": "string"
+          },
+          "target_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "source_table",
+          "target_table",
+          "column_pairs"
+        ],
+        "type": "object"
+      },
       "Principal": {
         "additionalProperties": false,
         "properties": {
@@ -6590,6 +8236,86 @@
         ],
         "type": "object"
       },
+      "RelativePlacement": {
+        "additionalProperties": false,
+        "properties": {
+          "gap": {
+            "format": "double",
+            "type": "number"
+          },
+          "near": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "near",
+          "side"
+        ],
+        "type": "object"
+      },
+      "RenderERPayloadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_name": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "ddl_scope": {
+            "enum": [
+              "draft_only",
+              "all"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "mermaid",
+              "svg",
+              "ddl",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "include_legend": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SavedERPayload"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "target_dialect": {
+            "type": "string"
+          },
+          "theme": {
+            "enum": [
+              "dark",
+              "light"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "payload"
+        ],
+        "type": "object"
+      },
       "RestoreRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6653,6 +8379,24 @@
         "required": [
           "columns",
           "rows"
+        ],
+        "type": "object"
+      },
+      "RollbackERDiagramHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_updated_at_ms": {
+            "description": "可选乐观锁时间戳",
+            "format": "int64",
+            "type": "integer"
+          },
+          "revision_id": {
+            "description": "目标历史修订 ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id"
         ],
         "type": "object"
       },
@@ -7136,6 +8880,10 @@
       "SaveERDiagramRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "change_summary": {
+            "description": "可选：写入历史修订的变更摘要",
+            "type": "string"
+          },
           "conn_id": {
             "description": "归属连接 ID",
             "type": "string"
@@ -7158,6 +8906,11 @@
           },
           "edge_count": {
             "description": "连线数量（含物理外键与自定义连线）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "expected_updated_at_ms": {
+            "description": "可选乐观锁：更新已有图时校验最新时间戳防静默覆盖",
             "format": "int64",
             "type": "integer"
           },
@@ -7185,6 +8938,103 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "SavedERAnnotation": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SavedERAnnotationData"
+          },
+          "height": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "position": {
+            "$ref": "#/components/schemas/ERPosition"
+          },
+          "type": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "position",
+          "width",
+          "height",
+          "data"
+        ],
+        "type": "object"
+      },
+      "SavedERAnnotationData": {
+        "additionalProperties": false,
+        "properties": {
+          "align": {
+            "type": "string"
+          },
+          "borderStyle": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enumItems": {
+            "items": {
+              "$ref": "#/components/schemas/EREnumItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fontSize": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "shape": {
+            "type": "string"
+          },
+          "targetColumn": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "zoneStyle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "color"
         ],
         "type": "object"
       },
@@ -7309,6 +9159,198 @@
           "edge_count",
           "created_at_ms",
           "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "SavedEREdge": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SavedEREdgeData"
+          },
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sourceHandle": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetHandle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target",
+          "data"
+        ],
+        "type": "object"
+      },
+      "SavedEREdgeData": {
+        "additionalProperties": false,
+        "properties": {
+          "animated": {
+            "type": "boolean"
+          },
+          "bendOffset": {
+            "format": "double",
+            "type": "number"
+          },
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "cardinality": {
+            "type": "string"
+          },
+          "columnPairs": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fkName": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "onDelete": {
+            "type": "string"
+          },
+          "onUpdate": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "pathType": {
+            "type": "string"
+          },
+          "relationKind": {
+            "type": "string"
+          },
+          "sourceColumn": {
+            "type": "string"
+          },
+          "targetColumn": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "type": "object"
+      },
+      "SavedERNode": {
+        "additionalProperties": false,
+        "properties": {
+          "accentColor": {
+            "type": "string"
+          },
+          "collapsed": {
+            "type": "boolean"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/ERNode"
+          },
+          "id": {
+            "type": "string"
+          },
+          "position": {
+            "$ref": "#/components/schemas/ERPosition"
+          },
+          "width": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "position",
+          "entity"
+        ],
+        "type": "object"
+      },
+      "SavedEROptions": {
+        "additionalProperties": false,
+        "properties": {
+          "compactColumns": {
+            "type": "boolean"
+          },
+          "edgeLabelMode": {
+            "type": "string"
+          },
+          "hideIsolated": {
+            "type": "boolean"
+          },
+          "hideLegend": {
+            "type": "boolean"
+          },
+          "notation": {
+            "type": "string"
+          },
+          "showComments": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "showComments",
+          "hideIsolated"
+        ],
+        "type": "object"
+      },
+      "SavedERPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/SavedERAnnotation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/SavedEREdge"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/SavedERNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "options": {
+            "$ref": "#/components/schemas/SavedEROptions"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "nodes",
+          "edges",
+          "options"
         ],
         "type": "object"
       },
@@ -13514,6 +15556,211 @@
         ]
       }
     },
+    "/api/v1/schema/er/compose": {
+      "post": {
+        "operationId": "composeERDiagram",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposeERRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERComposeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "语义化创建（或克隆）ER 图：融合自省表、设计草稿表、弱关联与自动排版，返回碰撞与模型体检报告",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/fk/preview": {
+      "post": {
+        "operationId": "previewERForeignKeyDDL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewERForeignKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DDLPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "通过后端 47 方言权威 DdlEmitter 为单条 ER 自定义连线生成添加物理外键 DDL（兼容 SQLite 整表重建）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/infer": {
+      "post": {
+        "operationId": "inferERRelations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferERRelationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InferERRelationsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "基于确定性启发式规则推荐候选隐式弱关联（支持指定已保存 ER 图或在线数据库连接）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/layout": {
+      "post": {
+        "operationId": "layoutERPayload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LayoutERPayloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LayoutERPayloadResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "无状态调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 边锚点优化 + 碰撞体检）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/render": {
+      "post": {
+        "operationId": "renderERPayload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderERPayloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERExportResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "无状态实时渲染当前 ER 画布为离线矢量 SVG（支持暗色/浅色与矢量图例）、Mermaid、47 方言权威 DDL 或架构设计 Markdown（支持未保存与编辑中画布）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
     "/api/v1/schema/er/saved": {
       "get": {
         "operationId": "listSavedERDiagrams",
@@ -13557,6 +15804,16 @@
               "description": "可选：按名称、备注、库名或模式名搜索",
               "type": "string"
             }
+          },
+          {
+            "description": "可选：仅列出未绑定数据库连接的独立设计草案 ER 图",
+            "explode": false,
+            "in": "query",
+            "name": "standalone_only",
+            "schema": {
+              "description": "可选：仅列出未绑定数据库连接的独立设计草案 ER 图",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -13581,7 +15838,7 @@
             "description": "Error"
           }
         },
-        "summary": "列出已保存的 ER 关系图摘要（支持按连接/库/模式/关键词过滤）",
+        "summary": "列出当前用户可见的已保存 ER 关系图摘要（支持按连接/库/模式/关键词/独立草案过滤）",
         "tags": [
           "SchemaOps"
         ]
@@ -13620,7 +15877,7 @@
             "description": "Error"
           }
         },
-        "summary": "命名保存、覆盖更新或重命名 ER 关系图",
+        "summary": "命名保存、覆盖更新或重命名 ER 关系图（支持多账号校验、乐观锁与自动修订留档）",
         "tags": [
           "SchemaOps"
         ]
@@ -13638,6 +15895,17 @@
             "schema": {
               "description": "已保存 ER 图唯一 ID",
               "type": "string"
+            }
+          },
+          {
+            "description": "可选乐观锁时间戳",
+            "explode": false,
+            "in": "query",
+            "name": "expected_updated_at_ms",
+            "schema": {
+              "description": "可选乐观锁时间戳",
+              "format": "int64",
+              "type": "integer"
             }
           }
         ],
@@ -13663,7 +15931,7 @@
             "description": "Error"
           }
         },
-        "summary": "删除指定的已保存 ER 关系图",
+        "summary": "删除指定的已保存 ER 关系图（含多账号权限与可选乐观锁保护）",
         "tags": [
           "SchemaOps"
         ]
@@ -13679,6 +15947,17 @@
             "schema": {
               "description": "已保存 ER 图唯一 ID",
               "type": "string"
+            }
+          },
+          {
+            "description": "可选乐观锁时间戳",
+            "explode": false,
+            "in": "query",
+            "name": "expected_updated_at_ms",
+            "schema": {
+              "description": "可选乐观锁时间戳",
+              "format": "int64",
+              "type": "integer"
             }
           }
         ],
@@ -13704,7 +15983,275 @@
             "description": "Error"
           }
         },
-        "summary": "获取指定已保存 ER 关系图的完整画布与连线快照",
+        "summary": "获取指定已保存 ER 关系图的完整画布与连线快照（含多账号隔离校验）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/compose": {
+      "patch": {
+        "operationId": "patchERDiagram",
+        "parameters": [
+          {
+            "description": "要修补的已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "要修补的已保存 ER 图 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchERRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERComposeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "对已有 ER 图执行幂等语义增量修补（默认保留手工坐标，支持草稿表/弱关联/相对定位与乐观锁）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/diff-db": {
+      "post": {
+        "operationId": "diffERWithDB",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选乐观锁时间戳",
+            "explode": false,
+            "in": "query",
+            "name": "expected_updated_at_ms",
+            "schema": {
+              "description": "可选乐观锁时间戳",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERDBDiffResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "对比 ER 设计蓝图与线上真实数据库结构漂移，返回未建草稿表、结构差异与对齐 DDL",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/export": {
+      "post": {
+        "operationId": "exportERDiagram",
+        "parameters": [
+          {
+            "description": "要导出的已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "要导出的已保存 ER 图 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportERDiagramHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERExportResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将已保存 ER 图导出为 Mermaid、离线矢量 SVG、47 方言权威 DDL 或架构设计 Markdown 文档",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/revisions": {
+      "get": {
+        "operationId": "listERRevisions",
+        "parameters": [
+          {
+            "description": "已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "最多返回修订条数",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "最多返回修订条数",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListERRevisionsHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询指定 ER 关系图的历史修订快照列表（最近 20 版）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/rollback": {
+      "post": {
+        "operationId": "rollbackERDiagram",
+        "parameters": [
+          {
+            "description": "已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackERDiagramHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedERDiagram"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将 ER 关系图安全回滚至指定历史修订版本（回滚前自动留档当前版本）",
         "tags": [
           "SchemaOps"
         ]

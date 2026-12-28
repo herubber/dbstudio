@@ -58,6 +58,7 @@ import { ObjectOpsModal, type ObjectOpTarget } from './ObjectOpsModal';
 import {
   closeConnectionScope,
   closeDatabaseScope,
+  openBlankDesignERDiagramTab,
   openCompareTab,
   openDBAMonitorTab,
   openERDiagramTab,
@@ -183,6 +184,22 @@ export function NavigationTree() {
     }
     return map;
   }, [savedERsQuery.data]);
+
+  // 独立设计草稿 ER 图（未绑定 conn_id 或其绑定连接不在当前连接列表中），避免在对象树中隐身
+  const standaloneERs = useMemo(() => {
+    const validConnIds = new Set((connsQuery.data ?? []).map((c) => c.conn_id).filter(Boolean));
+    const q = filter.trim().toLowerCase();
+    return (savedERsQuery.data ?? []).filter((item) => {
+      const isStandalone = !item.conn_id || !validConnIds.has(item.conn_id);
+      if (!isStandalone) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.description ?? '').toLowerCase().includes(q) ||
+        (item.driver ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [savedERsQuery.data, connsQuery.data, filter]);
 
   const dialectSpecById = useMemo(() => {
     const map = new Map<string, DialectSpec>();
@@ -2469,6 +2486,74 @@ export function NavigationTree() {
             })}
           </div>
         ))}
+
+        {/* 独立设计草稿 ER 图分区（承接无数据库连接的设计态蓝图，让 MCP / AI / 手工创建的设计图一目了然） */}
+        <div className="pt-2 mt-2 border-t border-[var(--border-subtle)]/70">
+          <div className="px-2 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => ({ ...prev, __standalone_er__: !(prev.__standalone_er__ ?? true) }))}
+              className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {(expanded.__standalone_er__ ?? true) ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronRight className="w-3 h-3" />
+              )}
+              <span>设计草稿 ER 图 ({standaloneERs.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openBlankDesignERDiagramTab()}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-amber-400 cursor-pointer"
+              title="新建空白独立设计 ER 图（无需连接数据库）"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+          {(expanded.__standalone_er__ ?? true) && (
+            <div className="space-y-0.5 px-1">
+              {standaloneERs.length === 0 ? (
+                <div className="px-2 py-1 text-[11px] text-[var(--text-muted)] italic">
+                  暂无独立设计草案（可点 + 新建或通过 MCP 创建）
+                </div>
+              ) : (
+                standaloneERs.map((er) => (
+                  <div
+                    key={er.id}
+                    onClick={() => openSavedERDiagramTab(er)}
+                    onContextMenu={(e) =>
+                      showTreeMenu(e, [
+                        { label: '打开设计 ER 图', onClick: () => openSavedERDiagramTab(er) },
+                        {
+                          label: '重命名',
+                          onClick: () => setRenamingER({ id: er.id, name: er.name, saving: false }),
+                        },
+                        {
+                          label: '删除 ER 图',
+                          danger: true,
+                          divider: true,
+                          onClick: () => void handleDeleteSavedER(er),
+                        },
+                      ])
+                    }
+                    className="group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer hover:bg-[var(--bg-hover)] text-xs text-[var(--text-secondary)]"
+                    title={er.description ? `${er.name} — ${er.description}` : er.name}
+                  >
+                    <Network className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate flex-1 text-[var(--text-primary)]">{er.name}</span>
+                    {er.driver && (
+                      <span className="text-[9.5px] px-1 rounded bg-amber-500/10 text-amber-300 font-mono-code shrink-0">
+                        {er.driver}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">{er.node_count}表</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 对象树统一右键上下文菜单 */}

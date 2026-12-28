@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -7,10 +7,13 @@ import {
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
+import type { ERNode } from '@/shared/api/types';
 
 export type EdgeCardinality = '1:1' | '1:N' | 'N:1' | 'N:M';
 export type EdgeLabelMode = 'compact' | 'full' | 'hidden';
 export type EdgePathType = 'smoothstep' | 'bezier';
+export type EdgeRelationKind = 'logical' | 'planned_fk';
+export type ERNotationMode = 'arrow' | 'crowsfoot';
 
 export interface ColumnPair {
   sourceColumn: string;
@@ -23,6 +26,8 @@ export interface EREdgeActionHandlers {
 
 export interface ERFlowEdgeData extends Record<string, unknown> {
   origin: 'fk' | 'custom' | 'annotation';
+  /** 自定义表间关系语义：logical（默认，业务弱关联/逻辑外键）| planned_fk（规划待落库外键） */
+  relationKind?: EdgeRelationKind;
   sourceColumn?: string;
   targetColumn?: string;
   columnPairs?: ColumnPair[];
@@ -35,14 +40,210 @@ export interface ERFlowEdgeData extends Record<string, unknown> {
   pathType?: EdgePathType;
   /** 手动微调折线中轴/曲线弯曲偏移量（范围约 -0.35 ~ +0.35） */
   bendOffset?: number;
+  /** 仅 origin === 'annotation' 生效：两端箭头 */
+  bidirectional?: boolean;
+  /** 仅 origin === 'annotation' 生效：虚线数据流动效 */
+  animated?: boolean;
   /** 以下为运行时渲染派生字段，保存快照时剔除 */
   labelMode?: EdgeLabelMode;
+  notation?: ERNotationMode;
   pairIndex?: number;
   pairCount?: number;
   handlersRef?: React.MutableRefObject<EREdgeActionHandlers>;
 }
 
 export type ERFlowEdge = Edge<ERFlowEdgeData>;
+
+/** 将 tabId 规范化为安全的 SVG Marker ID 前缀（隔离多 ER 页签防隐藏 DOM 遮蔽） */
+export function sanitizeMarkerPrefix(tabId: string): string {
+  return `er-${tabId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+}
+
+/** 推算边的有效基数：物理 FK 根据源表外键列的唯一性/单列主键自动推导 1:1 或 N:1 */
+export function inferEdgeCardinality(data?: ERFlowEdgeData, srcEntity?: ERNode): EdgeCardinality {
+  if (data?.cardinality) return data.cardinality;
+  if (data?.origin === 'fk' && srcEntity) {
+    const pairs = getEdgeColumnPairs(data).filter((p) => p.sourceColumn.trim());
+    if (pairs.length === 1) {
+      const targetCol = pairs[0]!.sourceColumn.trim().toLowerCase();
+      const pkCount = srcEntity.columns.filter((c) => c.is_primary_key).length;
+      const col = srcEntity.columns.find((c) => c.name.toLowerCase() === targetCol);
+      if (col && (col.unique || (col.is_primary_key && pkCount === 1))) {
+        return '1:1';
+      }
+    } else if (pairs.length > 1 && Array.isArray(srcEntity.indexes)) {
+      const want = new Set(pairs.map((p) => p.sourceColumn.trim().toLowerCase()));
+      for (const idx of srcEntity.indexes) {
+        if (idx.unique && idx.columns.length === want.size) {
+          if (idx.columns.every((c) => want.has(c.toLowerCase()))) {
+            return '1:1';
+          }
+        }
+      }
+    }
+  }
+  return 'N:1';
+}
+
+/** 根据当前记法（箭头/鸦足）与边语义解析 React Flow 使用的 markerStart / markerEnd 字符串 ID */
+export function resolveEdgeMarkerIds(
+  edge: ERFlowEdge,
+  tabId: string,
+  notation: ERNotationMode,
+  srcEntity?: ERNode,
+): { markerStart?: string; markerEnd?: string } {
+  const prefix = sanitizeMarkerPrefix(tabId);
+  const origin = edge.data?.origin ?? 'custom';
+
+  if (origin === 'annotation') {
+    return {
+      markerStart: edge.data?.bidirectional ? `${prefix}-arrow-start` : undefined,
+      markerEnd: `${prefix}-arrow-end`,
+    };
+  }
+
+  if (notation === 'crowsfoot') {
+    const card = inferEdgeCardinality(edge.data, srcEntity);
+    const srcMany = card === 'N:1' || card === 'N:M';
+    const tgtMany = card === '1:N' || card === 'N:M';
+    return {
+      markerStart: srcMany ? `${prefix}-cf-many-start` : `${prefix}-cf-one-start`,
+      markerEnd: tgtMany ? `${prefix}-cf-many-end` : `${prefix}-cf-one-end`,
+    };
+  }
+
+  return {
+    markerStart: undefined,
+    markerEnd: `${prefix}-arrow-end`,
+  };
+}
+
+/**
+ * 页签隔离的 SVG Marker 定义：
+ * - 所有 Marker ID 带 tabId 前缀，彻底杜绝多 ER 标签页隐藏 DOM 互相遮蔽
+ * - 统一使用 context-stroke / context-fill，连线选中与悬停变色时端点符号自动同步高亮
+ */
+export const ERCrowsFootDefs = memo(function ERCrowsFootDefs({ tabId }: { tabId: string }) {
+  const p = sanitizeMarkerPrefix(tabId);
+  return (
+    <svg
+      aria-hidden="true"
+      style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none', overflow: 'hidden' }}
+    >
+      <defs>
+        {/* 标准实心箭头（终点） */}
+        <marker
+          id={`${p}-arrow-end`}
+          viewBox="0 0 12 12"
+          markerWidth="13"
+          markerHeight="13"
+          refX="10"
+          refY="6"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="context-stroke" />
+        </marker>
+
+        {/* 标准实心箭头（双向起点，朝向离开曲线指向源端点） */}
+        <marker
+          id={`${p}-arrow-start`}
+          viewBox="0 0 12 12"
+          markerWidth="13"
+          markerHeight="13"
+          refX="2"
+          refY="6"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path d="M 11 2 L 2 6 L 11 10 z" fill="context-stroke" />
+        </marker>
+
+        {/* Crow's Foot 一端 ||（终点，贴近目标节点边缘） */}
+        <marker
+          id={`${p}-cf-one-end`}
+          viewBox="0 0 16 16"
+          markerWidth="16"
+          markerHeight="16"
+          refX="15"
+          refY="8"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 1 8 L 15 8 M 7 2.5 L 7 13.5 M 11 2.5 L 11 13.5"
+            fill="none"
+            stroke="context-stroke"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+        </marker>
+
+        {/* Crow's Foot 一端 ||（起点，贴近源节点边缘） */}
+        <marker
+          id={`${p}-cf-one-start`}
+          viewBox="0 0 16 16"
+          markerWidth="16"
+          markerHeight="16"
+          refX="1"
+          refY="8"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 1 8 L 15 8 M 5 2.5 L 5 13.5 M 9 2.5 L 9 13.5"
+            fill="none"
+            stroke="context-stroke"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+        </marker>
+
+        {/* Crow's Foot 多端 三叉鸦足（终点，三叉张开抵向目标节点） */}
+        <marker
+          id={`${p}-cf-many-end`}
+          viewBox="0 0 18 18"
+          markerWidth="18"
+          markerHeight="18"
+          refX="16"
+          refY="9"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 1 9 L 16 9 M 16 2.5 L 4 9 L 16 15.5"
+            fill="none"
+            stroke="context-stroke"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </marker>
+
+        {/* Crow's Foot 多端 三叉鸦足（起点，三叉张开抵向源节点） */}
+        <marker
+          id={`${p}-cf-many-start`}
+          viewBox="0 0 18 18"
+          markerWidth="18"
+          markerHeight="18"
+          refX="2"
+          refY="9"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 2 9 L 17 9 M 2 2.5 L 14 9 L 2 15.5"
+            fill="none"
+            stroke="context-stroke"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </marker>
+      </defs>
+    </svg>
+  );
+});
 
 /** 统一解析边上的字段对应关系列表（兼容旧版逗号串与新版 columnPairs） */
 export function getEdgeColumnPairs(data?: ERFlowEdgeData): ColumnPair[] {
@@ -102,11 +303,17 @@ export function stripRuntimeEdgeData(
   if (!data) return { origin: 'custom' };
   const {
     labelMode: _lm,
+    notation: _nt,
     pairIndex: _pi,
     pairCount: _pc,
     handlersRef: _hr,
     ...rest
   } = data;
+  // bidirectional 与 animated 仅在 annotation 边上允许持久化
+  if (rest.origin !== 'annotation') {
+    delete rest.bidirectional;
+    delete rest.animated;
+  }
   if (opts?.dropEmptyPairs && Array.isArray(rest.columnPairs)) {
     return normalizeEdgePairsData(rest, rest.columnPairs, { dropEmpty: true });
   }
@@ -127,18 +334,17 @@ export function formatEdgeLabel(data?: ERFlowEdgeData, mode: EdgeLabelMode = 'co
   if (mode === 'compact') {
     if (data.origin === 'custom') {
       const card = data.cardinality || 'N:1';
+      const prefix = data.relationKind === 'planned_fk' ? '拟FK·' : '';
       if (note) {
         const shortNote = note.length > 12 ? `${note.slice(0, 11)}…` : note;
-        return `${card} · ${shortNote}`;
+        return `${prefix}${card} · ${shortNote}`;
       }
-      if (pairs.length > 1) return `${card} · ${pairs.length}列`;
-      return card;
+      if (pairs.length > 1) return `${prefix}${card} · ${pairs.length}列`;
+      return `${prefix}${card}`;
     }
-    // 物理外键在简洁模式下只放超紧凑 FK 徽标，绝不挡线
     return pairs.length > 1 ? `FK · ${pairs.length}列` : 'FK';
   }
 
-  // 完整模式
   const colPart =
     pairs.length > 0
       ? pairs.map((p) => `${p.sourceColumn || '*'} → ${p.targetColumn || '*'}`).join(' & ')
@@ -153,7 +359,6 @@ export function formatEdgeLabel(data?: ERFlowEdgeData, mode: EdgeLabelMode = 'co
   return colPart || data.fkName || 'FK';
 }
 
-/** 生成连线悬停浮层详情列表（用于悬停短徽标时无遮挡查阅全部字段映射） */
 function buildEdgeHoverLines(data?: ERFlowEdgeData): string[] {
   if (!data) return [];
   const lines: string[] = [];
@@ -171,10 +376,10 @@ function buildEdgeHoverLines(data?: ERFlowEdgeData): string[] {
 
 /**
  * 增强型 ER 关系连线组件：
- * - 宽 22px 隐形点击热区 + 点击胶囊标签直接选中连线并置顶，彻底解决文字挡线难选问题
- * - 同对表多条连线自动错开折线中轴（stepPosition）与标签偏移，杜绝相邻标签叠罗汉
- * - 支持折线 (smoothstep) / 曲线 (bezier) 切换与手动偏移微调
- * - 简洁模式下默认只展示极短徽标（如 N:1 / N:1·2列 / FK），悬停即浮显完整字段映射
+ * - 完整透传 markerStart 与 markerEnd，支持标准箭头与 Crow's Foot 专业鸦足双记法
+ * - 宽 22px 隐形点击热区 + 点击胶囊标签直接选中连线并置顶
+ * - 同对表多条连线自动错开折线中轴（stepPosition）与标签偏移
+ * - 批注连线支持可选双向箭头与虚线流动动效
  */
 export function ERRelationEdge({
   id,
@@ -184,6 +389,7 @@ export function ERRelationEdge({
   targetY,
   sourcePosition,
   targetPosition,
+  markerStart,
   markerEnd,
   selected,
   data,
@@ -193,13 +399,13 @@ export function ERRelationEdge({
   const origin = data?.origin ?? 'custom';
   const isAnno = origin === 'annotation';
   const isCustom = origin === 'custom';
+  const isPlannedFK = isCustom && data?.relationKind === 'planned_fk';
   const labelMode: EdgeLabelMode = data?.labelMode ?? 'compact';
   const pairIndex = data?.pairIndex ?? 0;
   const pairCount = data?.pairCount ?? 1;
   const bendOffset = data?.bendOffset ?? 0;
   const pathType: EdgePathType = data?.pathType ?? (isAnno ? 'bezier' : 'smoothstep');
 
-  // 同对表多条连线自动错峰：中轴左右错开，避免路径重叠与标签叠罗汉
   const spreadIndex = pairCount > 1 ? pairIndex - (pairCount - 1) / 2 : 0;
   const autoStepDelta = pairCount > 1 ? Math.max(-0.26, Math.min(0.26, spreadIndex * 0.14)) : 0;
   const stepPosition = Math.max(0.14, Math.min(0.86, 0.5 + autoStepDelta + bendOffset));
@@ -239,7 +445,6 @@ export function ERRelationEdge({
     labelY = ly;
   }
 
-  // 当两表横向间距较窄且同对表有多条连线时，给标签附加柔和的阶梯错开，避免两个胶囊互相盖住
   const dxAbs = Math.abs(targetX - sourceX);
   const dyAbs = Math.abs(targetY - sourceY);
   const extraLabelOffsetX =
@@ -250,12 +455,15 @@ export function ERRelationEdge({
   const finalLabelX = labelX + extraLabelOffsetX;
   const finalLabelY = labelY + extraLabelOffsetY;
 
-  const baseColor = isAnno ? '#22d3ee' : isCustom ? '#a855f7' : '#60a5fa';
-  const activeColor = isAnno ? '#67e8f9' : isCustom ? '#d8b4fe' : '#93c5fd';
+  const baseColor = isAnno ? '#22d3ee' : isPlannedFK ? '#10b981' : isCustom ? '#a855f7' : '#60a5fa';
+  const activeColor = isAnno ? '#67e8f9' : isPlannedFK ? '#34d399' : isCustom ? '#d8b4fe' : '#93c5fd';
   const strokeColor = selected || hovered ? activeColor : baseColor;
   const strokeWidth = selected ? 2.6 : hovered ? 2.3 : isCustom ? 1.8 : 1.5;
 
-  const shortText = formatEdgeLabel(data, labelMode === 'hidden' ? (selected || hovered ? 'compact' : 'hidden') : labelMode);
+  const shortText = formatEdgeLabel(
+    data,
+    labelMode === 'hidden' ? (selected || hovered ? 'compact' : 'hidden') : labelMode,
+  );
   const hoverLines = buildEdgeHoverLines(data);
   const showDetailPopover = (hovered || selected) && labelMode !== 'full' && hoverLines.length > 0;
 
@@ -264,12 +472,13 @@ export function ERRelationEdge({
       <BaseEdge
         id={id}
         path={edgePath}
+        markerStart={markerStart}
         markerEnd={markerEnd}
         interactionWidth={22}
         style={{
           stroke: strokeColor,
           strokeWidth,
-          strokeDasharray: isAnno ? '4 3' : isCustom ? '6 3' : undefined,
+          strokeDasharray: isAnno ? (data?.animated ? '6 4' : '4 3') : isCustom ? '6 3' : undefined,
           filter: selected ? `drop-shadow(0 0 4px ${baseColor}aa)` : undefined,
           cursor: 'pointer',
           transition: 'stroke 120ms, stroke-width 120ms',
@@ -306,14 +515,22 @@ export function ERRelationEdge({
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: selected || hovered ? activeColor : `${baseColor}88`,
-                  color: selected || hovered ? activeColor : isCustom ? '#c084fc' : isAnno ? '#67e8f9' : '#93c5fd',
+                  color:
+                    selected || hovered
+                      ? activeColor
+                      : isPlannedFK
+                        ? '#34d399'
+                        : isCustom
+                          ? '#c084fc'
+                          : isAnno
+                            ? '#67e8f9'
+                            : '#93c5fd',
                 }}
                 title="点击选中并编辑此连线；拖拽连线两端端点可直接换绑列"
               >
                 {shortText}
               </button>
 
-              {/* 悬停或选中时在胶囊上方优雅展开完整字段映射（不遮挡下方线条与其他胶囊） */}
               {showDetailPopover && (
                 <div
                   className="pointer-events-none absolute bottom-full mb-1.5 px-2 py-1 rounded-md border bg-[var(--bg-surface)]/95 shadow-xl text-[10.5px] font-mono-code whitespace-nowrap space-y-0.5 backdrop-blur-[3px]"

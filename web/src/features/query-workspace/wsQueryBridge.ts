@@ -409,6 +409,14 @@ export function initWSQueryBridge(): () => void {
         break;
       }
 
+      case 'er.updated': {
+        useWorkbenchStore.getState().bumpERRefresh();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('dbstudio:er-updated', { detail: env.payload }));
+        }
+        break;
+      }
+
       default:
         break;
     }

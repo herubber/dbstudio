@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,12 +36,23 @@ import (
 func main() {
 	initLogger()
 
-	// 无参数时默认进入 serve 模式，方便双击或直接运行单二进制
+	// 无参数时默认进入 serve 模式，方便双击或直接运行单二进制；顶层 -h/--help/-v/--version 优先命中
 	subcmd := "serve"
 	args := os.Args[1:]
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		subcmd = args[0]
-		args = args[1:]
+	if len(args) > 0 && len(args[0]) > 0 {
+		switch args[0] {
+		case "-h", "--help", "help":
+			subcmd = "help"
+			args = args[1:]
+		case "-v", "--version", "version":
+			subcmd = "version"
+			args = args[1:]
+		default:
+			if args[0][0] != '-' {
+				subcmd = args[0]
+				args = args[1:]
+			}
+		}
 	}
 
 	var exitCode int
@@ -96,7 +108,8 @@ func runServe(args []string) int {
 	maxUploadMB := fs.Int64("max-upload-mb", -999, "单次上传文件上限 MB（默认 512；设为 0 表示仅按磁盘安全水位保护）")
 	minFreeDiskMB := fs.Int64("min-free-disk-mb", -999, "允许上传的最低剩余磁盘空间安全线 MB（默认 200）")
 	enableMCPHTTP := fs.Bool("enable-mcp-http", false, "可选：在 /mcp 挂载 Streamable HTTP MCP 服务端点")
-	mcpAllowWrite := fs.Bool("mcp-allow-write", false, "可选：允许 HTTP MCP 端点执行写工具（默认只读）")
+	mcpAllowWrite := fs.Bool("mcp-allow-write", false, "可选：允许 HTTP MCP 端点执行数据库写工具（默认只读）")
+	mcpAllowERWrite := fs.Bool("mcp-allow-er-write", true, "可选：允许 HTTP MCP 端点创建/修改/删除 ER 图本地画布（默认开启，传 --mcp-allow-er-write=false 关闭）")
 	_ = fs.Parse(args)
 
 	// 追踪用户是否显式传了 CLI Flag（以支持严格三层覆盖：CLI > Env > YAML > Default）
@@ -149,6 +162,16 @@ func runServe(args []string) int {
 
 	effMCPHTTP := fileCfg.MCP.HTTPEnabled || parseEnvBool("DBSTUDIO_ENABLE_MCP_HTTP") || (setFlags["enable-mcp-http"] && *enableMCPHTTP)
 	effMCPWrite := fileCfg.MCP.AllowWrite || parseEnvBool("DBSTUDIO_MCP_ALLOW_WRITE") || (setFlags["mcp-allow-write"] && *mcpAllowWrite)
+	effMCPERWrite := fileCfg.MCP.EffectiveAllowERWrite()
+	if envV, ok := parseEnvBoolOptional("DBSTUDIO_MCP_ALLOW_ER_WRITE"); ok {
+		effMCPERWrite = envV
+	}
+	if setFlags["mcp-allow-er-write"] {
+		effMCPERWrite = *mcpAllowERWrite
+	}
+	if effMCPWrite {
+		effMCPERWrite = true
+	}
 
 	store, err := storage.Open(effDataDir, nil)
 	if err != nil {
@@ -186,16 +209,17 @@ func runServe(args []string) int {
 	sessions.StartSweeper(ctx)
 
 	srv := api.NewServer(api.ServerConfig{
-		BasePath:        effBasePath,
-		Store:           store,
-		Drivers:         drivers,
-		Sessions:        sessions,
-		Auth:            authSvc,
-		EnableMCPHTTP:   effMCPHTTP,
-		MCPAllowWrite:   effMCPWrite,
-		MaxUploadMB:     cfgMaxUpload,
-		MinFreeDiskMB:   effMinFreeDisk,
-		AllowLocalPaths: fileCfg.Auth.AllowLocalPaths,
+		BasePath:          effBasePath,
+		Store:             store,
+		Drivers:           drivers,
+		Sessions:          sessions,
+		Auth:              authSvc,
+		EnableMCPHTTP:     effMCPHTTP,
+		MCPAllowWrite:     effMCPWrite,
+		MCPDisableERWrite: !effMCPERWrite,
+		MaxUploadMB:       cfgMaxUpload,
+		MinFreeDiskMB:     effMinFreeDisk,
+		AllowLocalPaths:   fileCfg.Auth.AllowLocalPaths,
 	})
 	if dbaSvc := srv.DBAService(); dbaSvc != nil {
 		dbaSvc.StartScheduler(ctx)
@@ -229,7 +253,7 @@ func runServe(args []string) int {
 		slog.Info("已启用访问认证与防爆破保护", "mode", authSvc.Status(ctx, "").Mode, "trusted_proxies", strings.Join(effTrusted, ","), "session_ttl", ttlDur.String())
 	}
 	if effMCPHTTP {
-		slog.Info("已挂载 Streamable HTTP MCP 端点", "path", normalized+"/mcp", "allow_write", effMCPWrite)
+		slog.Info("已挂载 Streamable HTTP MCP 端点", "path", normalized+"/mcp", "allow_write", effMCPWrite, "allow_er_write", effMCPERWrite)
 	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("HTTP 服务异常退出", "error", err)
@@ -283,6 +307,7 @@ func runTaskTrigger(args []string) int {
 		return 1
 	}
 	defer func() { _ = store.Close() }()
+	driver.SetProtectedDataDir(*dataDir)
 
 	ctx := context.Background()
 	if *listOnly || *taskID == "" {
@@ -337,10 +362,27 @@ func runTaskTrigger(args []string) int {
 }
 
 func runMCP(args []string) int {
+	// 无锁子命令分流：dbstudio mcp tools / skill / install-skill / help 无需打开本地配置库，秒级响应
+	if len(args) > 0 {
+		switch args[0] {
+		case "skill":
+			return runMCPSkill(args[1:])
+		case "install-skill":
+			return runMCPInstallSkill(args[1:])
+		case "tools":
+			return runMCPTools(args[1:])
+		case "help", "--help", "-h":
+			printMCPUsage()
+			return 0
+		}
+	}
+
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	fs.Usage = printMCPUsage
 	defaultDataDir := storage.DefaultDataDir()
 	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
-	allowWrite := fs.Bool("allow-write", false, "显式允许写工具（save_connection / execute_sql），默认只读安全模式")
+	allowWrite := fs.Bool("allow-write", false, "显式允许业务库写工具（save_connection / create_database_or_schema / execute_sql / apply_er_ddl），默认只读安全模式")
+	allowERWrite := fs.Bool("allow-er-write", true, "允许创建/修改/删除 ER 图本地画布（不动业务数据库；默认开启，传 --allow-er-write=false 关闭）")
 	connsCSV := fs.String("connections", "", "可选：仅暴露逗号分隔的连接 ID 白名单（留空暴露全部）")
 	_ = fs.Parse(args)
 	if *dataDir == "" {
@@ -353,6 +395,7 @@ func runMCP(args []string) int {
 		return 1
 	}
 	defer func() { _ = store.Close() }()
+	driver.SetProtectedDataDir(*dataDir)
 
 	drivers := driver.NewDefaultRegistry()
 	sessions := session.NewManager(drivers, store, -1)
@@ -377,6 +420,9 @@ func runMCP(args []string) int {
 
 	mcpSrv := mcp.NewServer(store, sessions, catSvc, dbaSvc, rtSvc, mcp.Options{
 		AllowWrite:         *allowWrite,
+		DisableERWrite:     !*allowERWrite,
+		AllowLocalPaths:    true, // 本机 stdio 模式直接由宿主用户运行
+		Drivers:            drivers,
 		AllowedConnections: allowed,
 	})
 
@@ -390,12 +436,153 @@ func runMCP(args []string) int {
 	return 0
 }
 
+func runMCPSkill(args []string) int {
+	fs := flag.NewFlagSet("mcp skill", flag.ExitOnError)
+	outPath := fs.String("out", "", "可选：将 SKILL.md 写入指定文件路径（留空则输出到 stdout）")
+	_ = fs.Parse(args)
+	md := mcp.SkillMarkdown()
+	if strings.TrimSpace(*outPath) == "" {
+		_, _ = os.Stdout.WriteString(md)
+		return 0
+	}
+	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "创建目录失败: %v\n", err)
+		return 1
+	}
+	if err := os.WriteFile(*outPath, []byte(md), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *outPath, err)
+		return 1
+	}
+	fmt.Printf("[OK] 已导出 DBStudio MCP SKILL.md 至 %s\n", *outPath)
+	return 0
+}
+
+func runMCPInstallSkill(args []string) int {
+	fs := flag.NewFlagSet("mcp install-skill", flag.ExitOnError)
+	target := fs.String("target", "all", "安装目标：all（默认，仅写入本机已存在客户端）| claude | codex | gemini | antigravity | cursor | opencode")
+	customDir := fs.String("dir", "", "可选：自定义 skills 根目录（将写入 <dir>/dbstudio-mcp/SKILL.md）")
+	listOnly := fs.Bool("list", false, "仅探测并列出各客户端目录及安装状态，不修改磁盘")
+	uninstall := fs.Bool("uninstall", false, "卸载已安装的 dbstudio-mcp SKILL.md")
+	force := fs.Bool("force", false, "强制覆盖已被本地手工修改过的 SKILL.md")
+	_ = fs.Parse(args)
+
+	results, err := mcp.InstallSkill(mcp.SkillInstallOptions{
+		Target:    *target,
+		CustomDir: *customDir,
+		Force:     *force,
+		Uninstall: *uninstall,
+		ListOnly:  *listOnly,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "执行失败: %v\n", err)
+		return 1
+	}
+	actionCount := 0
+	for _, r := range results {
+		fmt.Printf("[%-11s] %-18s %s — %s\n", r.Agent, r.Status, r.TargetFile, r.Message)
+		if r.Status == "installed" || r.Status == "updated" || r.Status == "unchanged" || r.Status == "uninstalled" {
+			actionCount++
+		}
+	}
+	if !*listOnly && !*uninstall && actionCount == 0 {
+		fmt.Println("提示：未检测到已安装的 AI Agent 宿主目录。可通过 --target claude|codex|gemini|antigravity|cursor|opencode 或 --dir <路径> 显式指定目标。")
+	}
+	return 0
+}
+
+func runMCPTools(args []string) int {
+	fs := flag.NewFlagSet("mcp tools", flag.ExitOnError)
+	allowWrite := fs.Bool("allow-write", false, "同时列出启用 --allow-write 后的全部业务库写工具")
+	allowERWrite := fs.Bool("allow-er-write", true, "是否包含 ER 图本地画布建模工具（默认 true）")
+	asJSON := fs.Bool("json", false, "以完整 JSON（含工具入参 Schema、Prompts 与资源清单）输出，供 AI Agent 直接解析")
+	_ = fs.Parse(args)
+
+	cat := mcp.DescribeCapabilities(mcp.Options{
+		AllowWrite:     *allowWrite,
+		DisableERWrite: !*allowERWrite,
+	})
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(cat)
+		return 0
+	}
+
+	fmt.Printf("DBStudio MCP 能力清单 (%s | 协议 %s)\n", cat.Version, cat.ProtocolVersion)
+	fmt.Printf("策略: allow_write=%v, allow_er_write=%v\n\n", cat.AllowWrite, cat.AllowERWrite)
+	fmt.Printf("【可用工具 (%d 个)】\n", len(cat.Tools))
+	for _, t := range cat.Tools {
+		fmt.Printf("  - %-26s %s\n", t.Name, t.Description)
+	}
+	fmt.Printf("\n【内置 Prompts (%d 个)】\n", len(cat.Prompts))
+	for _, p := range cat.Prompts {
+		fmt.Printf("  - %-22s %s\n", p.Name, p.Description)
+	}
+	fmt.Printf("\n【静态资源 (%d 个)】\n", len(cat.Resources))
+	for _, r := range cat.Resources {
+		fmt.Printf("  - %-28s %s\n", r.URI, r.Description)
+	}
+	if !*allowWrite {
+		fmt.Println("\n提示：追加 `--allow-write` 可查看建连/建库/写 SQL/ER 一键落库工具；追加 `--json` 可输出完整参数 Schema。")
+	}
+	return 0
+}
+
+func printMCPUsage() {
+	exe, _ := os.Executable()
+	if exe == "" {
+		exe = "dbstudio"
+	}
+	fmt.Printf(`DBStudio MCP Server — 47 方言数据库运维与专业 ER 建模协议服务
+
+用法:
+  dbstudio mcp [运行参数]                  启动标准 stdio MCP Server（默认只读库 + 可写本地 ER 画布）
+  dbstudio mcp tools [--allow-write] [--json]   无锁列出全部可用 MCP 工具、Prompts 与参数 Schema
+  dbstudio mcp skill [--out <path>]        打印或导出内嵌权威 SKILL.md（供任意 AI Agent 理解全流程）
+  dbstudio mcp install-skill [选项]        一键安装 SKILL.md 到本机已存在的 AI 客户端目录
+
+运行参数（stdio 模式）:
+  --data-dir <dir>           本地加密配置库数据目录（默认 %s）
+  --allow-er-write=true      允许创建/修改/删除/回滚本地 ER 画布（默认开启，绝不动业务库）
+  --allow-write              显式解锁业务库写工具：save_connection / create_database_or_schema / execute_sql / apply_er_ddl
+  --connections <id1,id2>    可选：仅暴露指定的连接 ID 白名单
+
+install-skill 常用选项:
+  --list                     仅探测本机各 Agent Skill 目录与安装状态
+  --target <name>            all(默认) | claude | codex | gemini | antigravity | cursor | opencode
+  --dir <path>               自定义 skills 根目录（写入 <dir>/dbstudio-mcp/SKILL.md）
+  --force / --uninstall      强制覆盖本地手改版本 / 卸载
+
+AI Agent 快速接入示例（T3 Code / Claude Code / Codex / Cursor）:
+  1. 安装技能指引:  %q mcp install-skill
+  2. 查看完整能力:  %q mcp tools --allow-write --json
+  3. MCP stdio 配置:
+     command: %q
+     args:    ["mcp"]                     # 默认安全模式（业务库只读 + ER 建模可写）
+     args:    ["mcp", "--allow-write"]    # 开启全流程建连/建库/写 SQL/ER 落库转正
+  4. T3 Code Agent 可通过 t3_mcp_server_update 直接注册上述 command 与 args，
+     或在已运行 Web 服务（dbstudio serve --enable-mcp-http）时以 Streamable HTTP URL 接入 /mcp。
+`, storage.DefaultDataDir(), exe, exe, exe)
+}
+
 func parseEnvBool(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	v, _ := parseEnvBoolOptional(key)
+	return v
+}
+
+func parseEnvBoolOptional(key string) (bool, bool) {
+	raw, exists := os.LookupEnv(key)
+	if !exists {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
 	default:
-		return false
+		return false, false
 	}
 }
 
@@ -449,17 +636,24 @@ func envOr(key, fallback string) string {
 }
 
 func printUsage() {
-	fmt.Println(`DBStudio — 新一代跨平台通用数据库查询分析与运维工具
+	fmt.Println(`DBStudio — 新一代跨平台通用数据库查询分析、ER 建模与运维工具（47 方言单二进制）
 
 用法:
   dbstudio [子命令] [参数]
 
 子命令:
   serve         启动 Web 服务端（默认，监听 127.0.0.1:8520；支持 --auth-password 与 --enable-mcp-http）
-  mcp           启动内置 MCP Server（stdio 模式，供 Antigravity / Claude Code / Cursor 直接接入）
+  mcp           启动内置 MCP Server（stdio 模式），并提供 tools / skill / install-skill 自发现子命令
   sync          增量数据比对与同步触发器（默认 --dry-run 只读，显式 --apply 写入，适配 Crontab）
   task-trigger  定期任务单次触发器（供系统 crontab / systemd timer 无常驻调用）
   tui           启动终端 TUI 客户端（Phase 10 接入）
   openapi       导出 OpenAPI 3.1 JSON 契约
-  version       打印版本与平台信息`)
+  version       打印版本与平台信息
+
+AI Agent / T3 Code 快速发现与接入:
+  dbstudio mcp --help                   查看 MCP 模式、权限开关与接入方式
+  dbstudio mcp tools [--allow-write]    列出全部可用 MCP 工具、Prompts 与资源（加 --json 输出完整 Schema）
+  dbstudio mcp skill                    输出内嵌权威 SKILL.md 使用手册
+  dbstudio mcp install-skill            一键安装 SKILL.md 到本机已存在的 Claude / Codex / T3 Code(Gemini) / Cursor / OpenCode
+  dbstudio serve --help                 查看 Web 服务端与 HTTP /mcp 挂载参数`)
 }

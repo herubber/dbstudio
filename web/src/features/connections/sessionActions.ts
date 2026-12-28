@@ -343,7 +343,7 @@ export function openERDiagramTab(
   return tabId;
 }
 
-/** 打开已保存的命名 ER 关系图（若同一图已打开则直接复用页签；即使原库离线也能直接查看/编辑快照） */
+/** 打开已保存的命名 ER 关系图（若同一图已打开则直接复用页签；即使原库离线或无绑定连接也能直接查看/编辑快照） */
 export function openSavedERDiagramTab(summary: SavedERDiagramSummary): string {
   const store = useWorkbenchStore.getState();
   const existing = store.tabs.find((t) => t.kind === 'er-diagram' && t.erDiagramId === summary.id);
@@ -359,8 +359,8 @@ export function openSavedERDiagramTab(summary: SavedERDiagramSummary): string {
     kind: 'er-diagram',
     title: `ER · ${summary.name}`,
     connId: summary.conn_id || '',
-    connName: summary.conn_name || '已保存 ER 图',
-    driver: summary.driver || 'postgres',
+    connName: summary.conn_name || (hasConn ? '已保存 ER 图' : '独立设计草案'),
+    driver: summary.driver || '',
     database: summary.database || '',
     schema: summary.schema || '',
     erDiagramId: summary.id,
@@ -373,6 +373,30 @@ export function openSavedERDiagramTab(summary: SavedERDiagramSummary): string {
     pageSize: 200,
   };
   store.addTab(tab);
+  return tabId;
+}
+
+/** 打开一个无数据库连接的空白设计态 ER 关系图页签（用于需求/架构设计阶段规划草稿表与业务弱关联） */
+export function openBlankDesignERDiagramTab(defaultDriver = 'postgres'): string {
+  const tabId = newId('er');
+  const tab: WorkbenchTab = {
+    id: tabId,
+    kind: 'er-diagram',
+    title: 'ER · 设计草案',
+    connId: '',
+    connName: '独立设计草案',
+    driver: defaultDriver,
+    database: '',
+    schema: '',
+    sql: '',
+    sessionId: '',
+    sessionStatus: 'disconnected',
+    tx: defaultTx(),
+    executionMode: 'stream',
+    page: 1,
+    pageSize: 200,
+  };
+  useWorkbenchStore.getState().addTab(tab);
   return tabId;
 }
 

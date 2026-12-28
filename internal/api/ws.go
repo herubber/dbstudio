@@ -107,6 +107,31 @@ func (h *wsBroadcastHub) broadcastJob(rec job.Record) {
 	}
 }
 
+// ERUpdatedWSEvent ER 图创建/修改/删除/回滚后的 WebSocket 实时刷新载荷
+type ERUpdatedWSEvent struct {
+	Action      string `json:"action"` // created | updated | deleted | rolled_back
+	DiagramID   string `json:"diagram_id"`
+	Name        string `json:"name,omitempty"`
+	ConnID      string `json:"conn_id,omitempty"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	UpdatedAtMs int64  `json:"updated_at_ms,omitempty"`
+}
+
+// broadcastERChanged 按多账号归属定向推送 ER 图刷新事件（保护私有草稿图不泄漏给其他成员）
+func (h *wsBroadcastHub) broadcastERChanged(ev ERUpdatedWSEvent) {
+	h.mu.RLock()
+	fns := make([]func(msgType, id string, payload any), 0, len(h.clients))
+	for _, cl := range h.clients {
+		if cl.isAdmin || ev.OwnerUserID == "" || cl.userID == ev.OwnerUserID || ev.ConnID != "" {
+			fns = append(fns, cl.send)
+		}
+	}
+	h.mu.RUnlock()
+	for _, fn := range fns {
+		fn("er.updated", "", ev)
+	}
+}
+
 // isAllowedWSOrigin 同源 Origin 校验（封堵跨站 WebSocket 劫持 CSWSH；兼容反代 X-Forwarded-Host 与本地开发代理）
 func isAllowedWSOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
