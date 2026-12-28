@@ -53,7 +53,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker, type PickerTableItem } from '@/shared/ui/TableMultiPicker';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { safeCopyText } from '@/shared/lib/clipboard';
-import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { openNewQueryTab, openTextOutputTab } from '@/features/connections/sessionActions';
 import { useJobStore } from '@/features/jobs/jobStore';

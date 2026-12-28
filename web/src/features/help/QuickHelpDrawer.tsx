@@ -4,7 +4,6 @@ import {
   BookOpen,
   CheckCircle2,
   Copy,
-  HelpCircle,
   Search,
   X,
 } from 'lucide-react';
@@ -12,37 +11,6 @@ import { useWorkbenchStore } from '@/entities/workbench/store';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { toast } from '@/shared/ui/Toast';
 import { HELP_CATEGORIES, HELP_TOPICS, type HelpCategory, type HelpTopic } from './helpTopics';
-
-interface QuickHelpButtonProps {
-  topicId: string;
-  label?: string;
-  title?: string;
-  className?: string;
-}
-
-/** 可嵌入任意复杂工作区/设置项旁的上下文快捷帮助直达按钮 */
-export function QuickHelpButton({
-  topicId,
-  label,
-  title = '查看快捷帮助与对比说明',
-  className = '',
-}: QuickHelpButtonProps) {
-  const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        openQuickHelp(topicId);
-      }}
-      title={title}
-      className={`inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 hover:underline cursor-pointer ${className}`}
-    >
-      <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-      {label && <span>{label}</span>}
-    </button>
-  );
-}
 
 /** 全局离线快捷帮助抽屉：关键词检索 + 分类导航 + 真值对比表 + 避坑提示 + 一键复制配置 */
 export function QuickHelpDrawer() {
@@ -325,3 +293,5 @@ export function QuickHelpDrawer() {
     </div>
   );
 }
+
+export default QuickHelpDrawer;

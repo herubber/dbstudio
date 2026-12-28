@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Capabilities, ConnectionDraft, TxSnapshot } from '@/shared/api/types';
+import type { HelpTopicId } from '@/features/help/helpTopics';
 
 export type ThemeMode = 'dark' | 'light';
 export type TabSessionStatus = 'disconnected' | 'connecting' | 'open' | 'failed';
@@ -275,7 +276,7 @@ interface WorkbenchState {
   jobDrawerOpen: boolean;
   aiDrawerOpen: boolean;
   helpDrawerOpen: boolean;
-  helpTopicId: string | null;
+  helpTopicId: HelpTopicId | null;
   aiProviderModalOpen: boolean;
   aiPrefill: {
     nonce: number;
@@ -306,7 +307,7 @@ interface WorkbenchState {
   setHistoryDrawerOpen: (open: boolean) => void;
   setJobDrawerOpen: (open: boolean) => void;
   setAIDrawerOpen: (open: boolean) => void;
-  openQuickHelp: (topicId?: string) => void;
+  openQuickHelp: (topicId?: HelpTopicId) => void;
   closeQuickHelp: () => void;
   setAIProviderModalOpen: (open: boolean) => void;
   openAIAssistantWith: (opts: {

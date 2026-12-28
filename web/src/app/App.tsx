@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -57,11 +57,13 @@ import { ServerMonitorWorkspace } from '@/features/dba/ServerMonitorWorkspace';
 import { RoutineStudioWorkspace } from '@/features/routine-studio/RoutineStudioWorkspace';
 import { AIAssistantDrawer } from '@/features/ai/AIAssistantDrawer';
 import { AIProviderModal } from '@/features/ai/AIProviderModal';
-import { QuickHelpDrawer } from '@/features/help/QuickHelpDrawer';
 import { AuthGate, useAuthStore } from '@/features/auth/AuthGate';
 import { SecurityMcpModal } from '@/features/settings/SecurityMcpModal';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
+
+/** 帮助抽屉与帮助文案按需懒加载，未打开前不占主包体积 */
+const QuickHelpDrawer = lazy(() => import('@/features/help/QuickHelpDrawer'));
 
 interface TabContextMenu {
   x: number;
@@ -98,6 +100,7 @@ function WorkbenchShell() {
   const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
   const setSecurityModalOpen = useWorkbenchStore((s) => s.setSecurityModalOpen);
   const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
+  const helpDrawerOpen = useWorkbenchStore((s) => s.helpDrawerOpen);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
   const authStatus = useAuthStore((s) => s.status);
   const markLocked = useAuthStore((s) => s.markLocked);
@@ -780,7 +783,11 @@ function WorkbenchShell() {
       <AIAssistantDrawer />
       <AIProviderModal />
       <SecurityMcpModal />
-      <QuickHelpDrawer />
+      {helpDrawerOpen && (
+        <Suspense fallback={null}>
+          <QuickHelpDrawer />
+        </Suspense>
+      )}
       <DataTransferModal />
       <CommandPalette />
       <FeedbackHost />

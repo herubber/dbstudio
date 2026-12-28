@@ -35,7 +35,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { TableMultiPicker } from '@/shared/ui/TableMultiPicker';
 import { TransformRulesEditor } from '@/shared/ui/TransformRulesEditor';
 import { toast } from '@/shared/ui/Toast';
-import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useJobStore } from '@/features/jobs/jobStore';
 import { ImportMappingPanel } from './ImportMappingPanel';

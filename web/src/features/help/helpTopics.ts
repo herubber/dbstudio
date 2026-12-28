@@ -7,27 +7,27 @@ export type HelpCategory =
   | 'network';
 
 export interface HelpComparisonTable {
-  title?: string;
-  headers: string[];
-  rows: string[][];
+  readonly title?: string;
+  readonly headers: readonly string[];
+  readonly rows: readonly (readonly string[])[];
 }
 
 export interface HelpCodeSnippet {
-  title: string;
-  code: string;
+  readonly title: string;
+  readonly code: string;
 }
 
-export interface HelpTopic {
-  id: string;
-  category: HelpCategory;
-  title: string;
-  badge: string;
-  summary: string;
-  keywords: string[];
-  keyTakeaways: string[];
-  tables?: HelpComparisonTable[];
-  pitfalls?: string[];
-  snippets?: HelpCodeSnippet[];
+interface HelpTopicBase {
+  readonly id: string;
+  readonly category: HelpCategory;
+  readonly title: string;
+  readonly badge: string;
+  readonly summary: string;
+  readonly keywords: readonly string[];
+  readonly keyTakeaways: readonly string[];
+  readonly tables?: readonly HelpComparisonTable[];
+  readonly pitfalls?: readonly string[];
+  readonly snippets?: readonly HelpCodeSnippet[];
 }
 
 export const HELP_CATEGORIES: Array<{ id: HelpCategory; label: string }> = [
@@ -39,7 +39,7 @@ export const HELP_CATEGORIES: Array<{ id: HelpCategory; label: string }> = [
   { id: 'network', label: '反代保活与快捷键' },
 ];
 
-export const HELP_TOPICS: HelpTopic[] = [
+const RAW_HELP_TOPICS = [
   {
     id: 'compare-temporal-tz',
     category: 'compare',
@@ -352,4 +352,13 @@ DBSTUDIO_SESSION_TTL_SECS=900 ./bin/dbstudio serve --addr 0.0.0.0:8520 --base-pa
       },
     ],
   },
-];
+] as const satisfies readonly HelpTopicBase[];
+
+/** 编译期强类型主题 ID，由帮助数据源单一推导，防止上下文按钮 topicId 拼写悬空 */
+export type HelpTopicId = (typeof RAW_HELP_TOPICS)[number]['id'];
+
+export interface HelpTopic extends HelpTopicBase {
+  readonly id: HelpTopicId;
+}
+
+export const HELP_TOPICS: readonly HelpTopic[] = RAW_HELP_TOPICS;

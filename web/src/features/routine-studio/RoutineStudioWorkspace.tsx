@@ -39,7 +39,7 @@ import {
   type ServerNotice,
 } from '@/shared/api/types';
 import { toast } from '@/shared/ui/Toast';
-import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
 import { ensureTabSession, openNewQueryTab } from '@/features/connections/sessionActions';
 import { useWSConnectionStore } from '@/features/query-workspace/wsQueryBridge';

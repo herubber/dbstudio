@@ -27,7 +27,7 @@ import {
 } from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
 import { toast } from '@/shared/ui/Toast';
-import { QuickHelpButton } from '@/features/help/QuickHelpDrawer';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import { formatCellText } from '@/features/result-grid/cellFormat';
 import { safeCopyText } from '@/shared/lib/clipboard';
 
