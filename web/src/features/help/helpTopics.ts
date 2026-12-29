@@ -1,4 +1,5 @@
 export type HelpCategory =
+  | 'er'
   | 'compare'
   | 'routine'
   | 'pipeline'
@@ -31,6 +32,7 @@ interface HelpTopicBase {
 }
 
 export const HELP_CATEGORIES: Array<{ id: HelpCategory; label: string }> = [
+  { id: 'er', label: 'ER 建模与跨库设计' },
   { id: 'compare', label: '双向比对与同步' },
   { id: 'routine', label: '存储过程与调试' },
   { id: 'pipeline', label: '数据搬运与备份' },
@@ -40,6 +42,109 @@ export const HELP_CATEGORIES: Array<{ id: HelpCategory; label: string }> = [
 ];
 
 const RAW_HELP_TOPICS = [
+  {
+    id: 'er-cross-db-modeling',
+    category: 'er',
+    title: '跨库 ER 拼图、三态表语义与 1 跳关联带入',
+    badge: '跨库设计',
+    summary:
+      '支持直接从左侧连接树拖拽同库、跨 Schema、跨数据库与跨连接表到 ER 画布，自由拼装专题图或微服务全景图；清晰区分主库实表、设计态草稿表与跨库只读外部引用表的边界。',
+    keywords: [
+      'ER',
+      'ER图',
+      '拖拽',
+      '跨库',
+      '跨连接',
+      '专题图',
+      '草稿表',
+      '外部引用',
+      '弱关联',
+      '规划外键',
+      '1跳关联',
+      '移出画布',
+      '鸦足',
+    ],
+    keyTakeaways: [
+      '从左侧树数据库 / 模式 / 「表」文件夹右键选择「新建空白 ER 图（拖表组装）」，即可开一张干净画布按需拖入核心表，彻底告别大库几百张表刷屏。',
+      '拖入带物理外键的表时，当前表立即落盘并双向缝合画布已有表外键，同时在顶部弹出非阻塞 1 跳关联表发现条（≤3 张支持一键带入，>3 张仅按需勾选防误爆）；拖入大模式/大库（>20 表）自动弹出挑表护栏。',
+      '画布中任意实表均可按 Delete 或点「移出画布（不删除数据库表）」移出专题图，绝不会删除数据库里的真实表。',
+      '跨库/跨连接拖入的表自动打上青色来源徽标（[库名] 或 [连接/库名]），支持双击原库查数、跨库生成 JOIN SQL 与按源刷新结构；跨库连线自动锁定为紫色虚线「业务弱关联 (logical)」。',
+    ],
+    tables: [
+      {
+        title: '画布三态表全生命周期行为真值表',
+        headers: ['维度', '主库实表', '设计态草稿表', '跨库 / 跨连接外部引用表'],
+        rows: [
+          ['卡片视觉标识', '标准实线卡片（多模式带 schema. 前缀）', '琥珀色虚线框 + 「草稿」徽标', '青色细框 + [库名] / [连接/库名] 来源徽标'],
+          ['画布内改列 / 双击查数', '可双击查数 / 克隆为草稿推演', '双击表头离线增删改列与索引', '可直达原库查数 / 克隆剥离来源转为本库草稿'],
+          ['支持规划物理外键 (planned_fk)', '✅ 支持同库物理外键', '✅ 支持（落库建表自动内联或追加）', '❌ 锁定为业务弱关联 (logical)，防跨库误建外键'],
+          ['从库刷新 (DB → 画布)', '✅ 增量刷新最新列、备注与外键', '库中已建则自动转正，未建则保留', '✅ 按外部来源分组回源刷新（无权/离线则保留快照）'],
+          ['落库同步 / 导出主库 DDL', '仅漂移时可选对齐（高危默认不勾）', '✅ 默认勾选生成权威 CREATE TABLE', '🚫 自动跳过（只读外部引用，绝不污染主库脚本）'],
+        ],
+      },
+    ],
+    pitfalls: [
+      '若想以某张外部库表为模板在当前主库新建一张结构相似的新表，点击该表卡片上的「克隆为草稿推演」即可自动剥离外部来源并归入主库设计态。',
+      '重复拖入画布中已有的表不会重复生成节点，画布会自动平滑居中并高亮定位该表。',
+    ],
+  },
+  {
+    id: 'er-sync-and-ai-mcp',
+    category: 'er',
+    title: 'ER 双向同步拆解（从库刷新 vs 勾选落库）与 AI / MCP 跨库协同',
+    badge: '同步与 AI',
+    summary:
+      '彻底区分「从库刷新（只读拉取更新画布）」与「落库同步 (DDL)（预览并勾选执行 DDL 改库）」，并掌握通过内置 AI 或外部 MCP Agent 主动拼跨库 ER 图的最佳实践。',
+    keywords: [
+      '从库刷新',
+      '落库同步',
+      '同步结构',
+      '漂移检查',
+      'DDL',
+      'MCP',
+      'AI',
+      'Skill',
+      'external_tables',
+      'explicit_selection',
+      'has_destructive',
+      '缺失表保护',
+    ],
+    keyTakeaways: [
+      '「从库刷新」是 DB → 画布的只读刷新（0 DDL），严格仅刷新画布上已有的表，绝不会把全库无关表拉回来冲爆专题图；若发现库中已删表，弹窗保护让用户选择转为草稿或移出。',
+      '「落库同步 (DDL)」是画布 → DB 的受控变更：按模式与表分组预览 47 方言权威 DDL，新建草稿表与安全规划外键默认勾选，涉及删列/改类型/整表重建的高危漂移（has_destructive）默认不勾选。',
+      '部分勾选时若只勾选子表而取消了未建草稿父表，后端会按勾选子集拓扑重算 DDL 并自动剥离悬空外键，杜绝建表报错；执行完成后自动转正草稿表。',
+      '内置 AI 助手与外部 MCP Agent 均支持通过 external_tables / add_external_tables 主动拼跨库 ER 图；重名表使用 <db>.<table> 或 local.<table> 消歧，遇歧义拒绝静默错连。',
+    ],
+    tables: [
+      {
+        title: '从库刷新 vs 落库同步 (DDL) 双向机制对比',
+        headers: ['对比项', '从库刷新 (DB → 画布)', '落库同步 (DDL) (画布 → DB)'],
+        rows: [
+          ['是否修改真实数据库', '❌ 绝不改库（纯只读自省）', '✅ 仅执行你勾选确认的 47 方言权威 DDL'],
+          ['对专题图无关表影响', '仅更新画布已有表，绝不拉入无关表', '仅比对画布主库表，自动跳过外部引用表'],
+          ['遇到库中已不存在的实表', '弹窗保护：转离线草稿保留 / 保留快照 / 移出', '不生成 DDL，提供转草稿或移出画布按钮'],
+          ['高危改表 / 删列防护', '不涉及数据库写入', '标红高危告警且默认不勾选，支持 SQL 页签审阅'],
+          ['对应 MCP 能力', 'update_er_diagram(refresh_from_db=true)', 'diff_er_with_db + apply_er_ddl(explicit_selection=true)'],
+        ],
+      },
+    ],
+    snippets: [
+      {
+        title: '一键安装或升级本机所有 AI Agent 的 DBStudio Skill',
+        code: `# 安装或按内容指纹无损升级 Claude / Codex / T3 Code / Cursor / OpenCode 的 SKILL.md
+./bin/dbstudio mcp install-skill
+
+# 查看全部最新 MCP 工具与参数 Schema（含跨库 external_tables 与精确落库参数）
+./bin/dbstudio mcp tools --allow-write --json`,
+      },
+      {
+        title: '向 AI Agent 发起跨库 ER 架构设计的推荐提问示例',
+        code: `请结合订单库 (order_db) 现有的 orders 表、用户中心连接的 user_db.users 表，
+帮我规划一张新增草稿表 order_coupons，并用横向泳道区分订单域与用户域、
+补上跨库业务弱关联，先 dry_run 检查零重叠后再保存并导出 Markdown 设计文档。`,
+      },
+    ],
+  },
   {
     id: 'compare-temporal-tz',
     category: 'compare',

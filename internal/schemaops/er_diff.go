@@ -80,7 +80,7 @@ func (s *Service) diffERRecordWithDB(
 	if connID == "" {
 		return ERDBDiffResult{}, core.NewError(core.CodeBadRequest, "该 ER 图未绑定数据库连接，无法执行与线上实库的漂移比对（可先通过 update_er_diagram 或 apply_er_ddl 传入 conn_id 绑定目标库）", nil)
 	}
-	if access.RestrictConnScope {
+	if access.RestrictConnScope && len(access.AllowedConnIDs) > 0 {
 		if _, ok := access.AllowedConnIDs[connID]; !ok {
 			return ERDBDiffResult{}, core.NewError(core.CodeForbidden, "连接不在当前允许访问的白名单中: "+connID, nil)
 		}

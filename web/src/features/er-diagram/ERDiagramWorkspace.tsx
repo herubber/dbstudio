@@ -139,6 +139,7 @@ import {
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
 import { Modal } from '@/shared/ui/Modal';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { useWorkbenchStore, type WorkbenchTab } from '@/entities/workbench/store';
@@ -4062,6 +4063,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               历史
             </button>
           )}
+
+          <QuickHelpButton
+            topicId="er-cross-db-modeling"
+            title="查看 ER 拖表拼图、跨库外部引用表与双向同步速查说明 (F1)"
+            className="px-1.5 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] !no-underline"
+          />
         </div>
       </div>
 

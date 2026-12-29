@@ -203,7 +203,11 @@ func InferRelationsFromNodes(nodes []ERNode, existingEdges []SavedEREdge, minCon
 
 				typeCompat := typeFamilyMatch(col.DataType, tgt.pkCol.DataType)
 				conf := "medium"
-				reason := fmt.Sprintf("列名 %s 匹配目标表 %s 主键 %s（%s）", col.Name, tgt.node.Table, tgt.pkCol.Name, suffixKind)
+				tgtLabel := tgt.node.Table
+				if badge := FormatNodeSourceBadge(tgt.node, ""); badge != "" {
+					tgtLabel = fmt.Sprintf("[%s] %s", badge, tgt.node.Table)
+				}
+				reason := fmt.Sprintf("列名 %s 匹配目标表 %s 主键 %s（%s）", col.Name, tgtLabel, tgt.pkCol.Name, suffixKind)
 
 				if suffixKind == "_id" && typeCompat {
 					conf = "high"

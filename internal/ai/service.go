@@ -320,7 +320,7 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 	sysPrompt.WriteString("- 给出可执行 SQL 时请放入 ```sql ... ``` 代码块中，确保符合目标方言语法与标识符引号规则。\n")
 	sysPrompt.WriteString("- 当用户希望新建/添加数据库连接（提供主机、端口、库名或连接串）时，请优先调用 propose_connection 工具生成结构化连接草稿，切勿索要或回传明文密码。\n")
 	sysPrompt.WriteString("- 当需要写跨表 JOIN 查询但库中缺乏物理外键时，可优先调用 get_er_semantics 读取当前库已梳理的 ER 图弱关联与业务批注。\n")
-	sysPrompt.WriteString("- 当用户要求新建、设计或修改 ER 关系图（含未落库设计态草稿表、业务弱关联或分组批注）时，可直接调用 create_er_diagram / update_er_diagram 工具落盘画布（不动业务数据库）。\n")
+	sysPrompt.WriteString("- 当用户要求新建、设计或修改单库或跨库/跨连接 ER 关系图时，可先用 list_connections / list_databases / list_tables / describe_table 探查多库表结构，再调用 create_er_diagram / update_er_diagram（跨库表用 external_tables / add_external_tables 引入，跨库连线优先写 <db>.<table> 或 local.<table> 消歧并标为 relation_kind=logical）。\n")
 	sysPrompt.WriteString("- 如涉及业务数据库写操作（INSERT/UPDATE/DELETE/DDL），仅给出建议 SQL 等待用户人工审批，绝不要尝试自动修改业务数据。\n")
 	if schemaDigest != "" {
 		sysPrompt.WriteString("\n" + schemaDigest)
@@ -340,6 +340,9 @@ func (s *Service) Chat(ctx context.Context, req ChatAgentRequest) (*ChatAgentRes
 		tools = append(tools, buildConnectionAssistTools()...)
 		if s.store != nil {
 			tools = append(tools, buildERAssistTools(s.schemaOps != nil)...)
+			if s.sessions != nil && s.catalog != nil {
+				tools = append(tools, buildSchemaDiscoveryTools()...)
+			}
 		}
 		if sessID != "" {
 			tools = append(tools, buildDatabaseTools(prof.PrivacyMode)...)

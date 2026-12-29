@@ -28,7 +28,7 @@ func (s *Server) listERTools() []Tool {
 		},
 		{
 			Name:        "get_er_diagram",
-			Description: "读取指定 ER 图的分级语义视图（默认 view=compact，仅展示关键列/连线/分组/批注与各节点生效包围盒 {x,y,width,height}，极省 Token）。可用于审阅既有画布、核对 updated_at_ms 乐观锁或排查孤立表。",
+			Description: "读取指定 ER 图的分级语义视图（默认 view=compact，含关键列、连线、分组、批注、跨库外部表来源字段 source_conn_id/source_database 及节点包围盒 {x,y,width,height}）。可用于审阅既有画布、核对 updated_at_ms 乐观锁或排查孤立表。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -41,7 +41,7 @@ func (s *Server) listERTools() []Tool {
 		},
 		{
 			Name:        "export_er_diagram",
-			Description: "将指定 ER 图导出为多格式产物（只读）：mermaid（标准 Mermaid erDiagram）、svg（纯矢量分层图，含折线/偏移/草稿表徽标/中文宽感知）、ddl（经 47 方言权威 DdlEmitter 输出建表与规划外键语句，自动跳过业务弱关联）、markdown（分组+Mermaid+弱关联矩阵+完整数据字典）。",
+			Description: "将指定 ER 图导出为多格式产物（只读）：mermaid（自动洗净跨库实体名为 db__table）、svg（纯矢量离线图，含跨库来源徽标/折线/草稿表）、ddl（47 方言权威建表与规划外键，自动跳过业务弱关联及跨库外部只读引用表）、markdown（分组+Mermaid+关系矩阵+枚举字典+带来源标注数据字典）。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -57,7 +57,7 @@ func (s *Server) listERTools() []Tool {
 		},
 		{
 			Name:        "infer_er_relations",
-			Description: "基于表名前缀/单复数词干、主键匹配、注释线索与类型族兼容，确定性推荐候选隐式业务关联（只读，不修改图或库）。可传 diagram_id 对画布推理，或传 conn_id/database/schema 直接自省库推理，供你结合业务代码甄别后落图。",
+			Description: "基于表名前缀/单复数词干、主键匹配、注释线索与类型族兼容，确定性推荐候选隐式业务关联（只读，不修改图或库；对已包含跨库外部引用表的 ER 图同样支持跨库弱关联推理，返回值可直接用于 upsert_relations）。可传 diagram_id 对画布推理，或传 conn_id/database/schema 直接自省库推理。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -72,7 +72,7 @@ func (s *Server) listERTools() []Tool {
 		},
 		{
 			Name:        "diff_er_with_db",
-			Description: "将已保存 ER 设计蓝图（草稿表、真实表快照与 planned_fk 规划外键）与绑定数据库当前实库逐表比对，返回未建草稿表、可转正草稿表、结构漂移表、待建规划外键清单及目标方言权威对齐 DDL（只读零副作用）。",
+			Description: "将已保存 ER 设计蓝图（草稿表、真实表快照与 planned_fk 规划外键）与绑定主库逐表比对，返回未建草稿表、可转正草稿表、结构漂移表（含 has_destructive / requires_rebuild 风险标记）、待建规划外键清单及 47 方言权威对齐 DDL，并自动跳过跨库外部只读引用表（列入 skipped_external_tables）。只读零副作用。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -99,19 +99,24 @@ func (s *Server) listERTools() []Tool {
 		tools = append(tools,
 			Tool{
 				Name:        "create_er_diagram",
-				Description: "【本地画布建模 · 不动业务库】创建（或基于 clone_from_id 克隆）ER 关系图并自动排版与质量体检。同时支持：① 绑定 conn_id 在线自省真实表及物理外键（支持跨 Schema 写法 schema.table）；② 纯设计阶段或混合阶段定义未落库草稿表 draft_tables（可无 conn_id）；③ 添加无物理外键的业务弱关联 (relation_kind=logical) 与规划外键 (planned_fk)；④ 混合控制位置：layout_mode=auto(分组+LR拓扑)|grid|manual、分组框 members 自动包框、相对定位 place:{near,side,gap}、显式 position:{x,y}/width/height 及连线 source_side/target_side/path_type/bend_offset；⑤ dry_run=true 先预演拿几何重叠/孤立表/拼错列体检报告，确认后再落库。",
+				Description: "【本地画布建模 · 不动业务库】创建（或基于 clone_from_id 克隆）ER 关系图并自动排版与质量体检。支持：① 主库自省真实表及物理外键（支持 schema.table）；② 通过 external_tables 跨库/跨连接引入只读外部引用表（可做主库新设计+上游外部表混合图，或省略顶层 conn_id 做多微服务平等跨库全景图）；③ 设计态未落库草稿表 draft_tables；④ 业务弱关联(logical)与规划外键(planned_fk，跨库边自动降级为 logical)；⑤ 重名防歧义自然键引用（db.table / conn_name.db.table / local.table）；⑥ 分组框/横向泳道/枚举字典卡/表头色标与 dry_run 体检。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"name":                 map[string]any{"type": "string", "description": "ER 图名称（必填）"},
-						"description":          map[string]any{"type": "string", "description": "可选：ER 图业务用途描述"},
-						"conn_id":              map[string]any{"type": "string", "description": "可选：绑定的数据库连接 ID（纯设计阶段可留空）"},
-						"database":             map[string]any{"type": "string", "description": "可选：数据库名"},
-						"schema":               map[string]any{"type": "string", "description": "可选：默认模式名"},
-						"driver":               map[string]any{"type": "string", "description": "可选：目标数据库方言 ID（无连接设计图建议填写如 postgres/mysql，供后续导出 DDL）"},
-						"clone_from_id":        map[string]any{"type": "string", "description": "可选：从已有 ER 图 ID 克隆副本后再叠加本次修改"},
-						"introspect_all":       map[string]any{"type": "boolean", "description": "可选：是否自省该模式全部物理表（默认：有 conn_id 且未指定表/草稿/克隆时为 true）"},
-						"introspect_tables":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按需自省指定真实表清单（支持 schema.table 跨模式写法）"},
+						"name":              map[string]any{"type": "string", "description": "ER 图名称（必填）"},
+						"description":       map[string]any{"type": "string", "description": "可选：ER 图业务用途描述"},
+						"conn_id":           map[string]any{"type": "string", "description": "可选：绑定的主数据库连接 ID（纯设计图或无主库跨连接全景图可留空）"},
+						"database":          map[string]any{"type": "string", "description": "可选：主数据库名"},
+						"schema":            map[string]any{"type": "string", "description": "可选：默认模式名"},
+						"driver":            map[string]any{"type": "string", "description": "可选：目标数据库方言 ID（无连接设计图建议填写如 postgres/mysql，供后续导出 DDL）"},
+						"clone_from_id":     map[string]any{"type": "string", "description": "可选：从已有 ER 图 ID 克隆副本后再叠加本次修改"},
+						"introspect_all":    map[string]any{"type": "boolean", "description": "可选：是否自省主库该模式全部物理表（默认：仅当有 conn_id 且未指定表/外部表/草稿/克隆时为 true）"},
+						"introspect_tables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按需自省主库指定真实表清单（支持 schema.table 跨模式写法）"},
+						"external_tables": map[string]any{
+							"type":        "array",
+							"description": "可选：跨库/跨连接只读外部引用表源列表（不参与主库 DDL 落库；与主库同源时自动归一化为主库表；introspect_all 默认 false 防误拉大库）",
+							"items":       ExternalTableSourceItemSchema(),
+						},
 						"include_physical_fks": map[string]any{"type": "boolean", "description": "可选：是否包含数据库真实物理外键（默认 true）"},
 						"draft_tables": map[string]any{
 							"type":        "array",
@@ -142,7 +147,7 @@ func (s *Server) listERTools() []Tool {
 			},
 			Tool{
 				Name:        "update_er_diagram",
-				Description: "【本地画布建模 · 不动业务库】对已有 ER 图执行面向自然键的幂等增量修补，默认 100% 保留已有节点的拖拽坐标（仅 relayout=true 时重排），保存前自动备份历史修订。支持：调整表坐标/相对位置/宽/折叠、增删改草稿表与列、在线 refresh_from_db（保留未落库草稿表并自动转正已建库草稿表）、增删改弱关联/规划外键/分组/批注、乐观锁 expected_updated_at_ms 及 dry_run 演练。",
+				Description: "【本地画布建模 · 不动业务库】对已有 ER 图执行面向自然键的幂等增量修补，默认 100% 保留已有节点的拖拽坐标（仅 relayout=true 时重排），保存前自动备份历史修订。支持：add_external_tables 增量引入跨库/跨连接外部引用表、refresh_from_db 增量回源刷新画布已有主库及多源外部表（绝不拉入无关表冲爆专题图，且保护保留缺失表快照）、增删改草稿表/连线/分组/批注（跨库重名自动提示候选消歧）、乐观锁 expected_updated_at_ms 及 dry_run 演练。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -155,19 +160,24 @@ func (s *Server) listERTools() []Tool {
 						"database":               map[string]any{"type": "string", "description": "可选：更新/后绑定目标数据库名"},
 						"schema":                 map[string]any{"type": "string", "description": "可选：更新/后绑定目标模式名"},
 						"driver":                 map[string]any{"type": "string", "description": "可选：更新目标方言 ID"},
-						"refresh_from_db":        map[string]any{"type": "boolean", "description": "可选：true 时在线同步实库结构（未落库草稿表原地保留，已建库草稿表自动转正）"},
-						"add_introspect_tables":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：增量自省并加入画布的真实表清单（支持 schema.table）"},
-						"upsert_draft_tables":    map[string]any{"type": "array", "items": DraftTableItemSchema(true), "description": "可选：新增或按表名更新草稿表（支持 columns 覆盖或 upsert_columns/remove_columns 增量改列）"},
-						"remove_tables":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按表名/ID 移除表节点（自动级联清理悬挂边与分组引用）"},
-						"move_or_style_nodes":    map[string]any{"type": "array", "items": NodeStyleItemSchema(), "description": "可选：仅调整表节点 position / place / width / collapsed / accent_color"},
-						"upsert_relations":       map[string]any{"type": "array", "items": RelationItemSchema(), "description": "可选：按 id 或自然键幂等增改弱关联/规划外键/批注线"},
-						"remove_relation_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要删除的连线 ID 列表"},
-						"upsert_annotations":     map[string]any{"type": "array", "items": AnnotationItemSchema(), "description": "可选：按 id 或标题幂等增改分组框/泳道/便签/徽章/枚举卡"},
-						"remove_annotation_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要删除的标注 ID 或分组标题列表"},
-						"relayout":               map[string]any{"type": "boolean", "description": "可选：true 时对未显式固定坐标的节点重新自动排版"},
-						"layout_mode":            map[string]any{"type": "string", "enum": []string{"auto", "grid", "manual"}, "description": "与 relayout=true 配合使用的排版模式"},
-						"options":                EROptionsSchema(),
-						"dry_run":                map[string]any{"type": "boolean", "description": "可选：true 时仅预览变更与碰撞体检，不落库"},
+						"refresh_from_db":        map[string]any{"type": "boolean", "description": "可选：true 时仅增量回源刷新画布已有表（支持主库及多源外部表，绝不拉入无关表，自动转正已建库草稿表并保护保留缺失表快照）"},
+						"add_introspect_tables":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：增量自省并加入画布的主库真实表清单（支持 schema.table）"},
+						"add_external_tables": map[string]any{
+							"type":        "array",
+							"description": "可选：增量引入跨库/跨连接只读外部引用表源列表（自动按源缝合同源物理外键）",
+							"items":       ExternalTableSourceItemSchema(),
+						},
+						"upsert_draft_tables":   map[string]any{"type": "array", "items": DraftTableItemSchema(true), "description": "可选：新增或按表名更新草稿表（支持 columns 覆盖或 upsert_columns/remove_columns 增量改列）"},
+						"remove_tables":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按表名/ID 移除表节点（自动级联清理悬挂边与分组引用）"},
+						"move_or_style_nodes":   map[string]any{"type": "array", "items": NodeStyleItemSchema(), "description": "可选：仅调整表节点 position / place / width / collapsed / accent_color"},
+						"upsert_relations":      map[string]any{"type": "array", "items": RelationItemSchema(), "description": "可选：按 id 或自然键幂等增改弱关联/规划外键/批注线"},
+						"remove_relation_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要删除的连线 ID 列表"},
+						"upsert_annotations":    map[string]any{"type": "array", "items": AnnotationItemSchema(), "description": "可选：按 id 或标题幂等增改分组框/泳道/便签/徽章/枚举卡"},
+						"remove_annotation_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要删除的标注 ID 或分组标题列表"},
+						"relayout":              map[string]any{"type": "boolean", "description": "可选：true 时对未显式固定坐标的节点重新自动排版"},
+						"layout_mode":           map[string]any{"type": "string", "enum": []string{"auto", "grid", "manual"}, "description": "与 relayout=true 配合使用的排版模式"},
+						"options":               EROptionsSchema(),
+						"dry_run":               map[string]any{"type": "boolean", "description": "可选：true 时仅预览变更与碰撞体检，不落库"},
 					},
 					"required": []string{"diagram_id"},
 				},
@@ -203,18 +213,21 @@ func (s *Server) listERTools() []Tool {
 	if s.allowWrite {
 		tools = append(tools, Tool{
 			Name:        "apply_er_ddl",
-			Description: "【写操作 · 需 --allow-write】将 ER 图中的未落库草稿表与规划外键按 47 方言权威 DDL 落库到真实数据库，并在成功后默认自动回刷转正草稿节点。默认 scope=safe_additive 仅创建缺失草稿表与规划外键、跳过已存在表的漂移改表防误删线上列；支持 dry_run 先预览与 conn_id/database/schema 后绑定。",
+			Description: "【写操作 · 需 --allow-write】将 ER 图主库中的未落库草稿表、规划外键或指定漂移表按 47 方言权威 DDL 安全落库执行，并在成功后默认自动回刷转正草稿表（跨库外部只读引用表自动跳过，绝不混入主库脚本）。支持默认 scope=safe_additive、explicit_selection 精确勾选表/外键子集（后端自动按依赖拓扑重算 DDL，剥离指向未勾选草稿父表的悬空外键）、dry_run 演练及后绑定连接。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"diagram_id":   map[string]any{"type": "string", "description": "ER 图 ID（必填）"},
-					"conn_id":      map[string]any{"type": "string", "description": "可选：为未绑连接的草案图后绑定目标连接 ID"},
-					"database":     map[string]any{"type": "string", "description": "可选：指定/后绑定目标数据库名"},
-					"schema":       map[string]any{"type": "string", "description": "可选：指定/后绑定目标模式名"},
-					"scope":        map[string]any{"type": "string", "enum": []string{"safe_additive", "all_sync"}, "description": "落库范围：safe_additive（默认，仅创建未建草稿表与待建规划外键，安全不删列）或 all_sync（含已有表结构对齐）"},
-					"tables":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：仅落库指定草稿表清单"},
-					"dry_run":      map[string]any{"type": "boolean", "description": "可选：true 时仅输出计划执行的 DDL 与跳过的漂移清单，不执行（默认 false）"},
-					"auto_refresh": map[string]any{"type": "boolean", "description": "可选：落库成功后是否自动 refresh_from_db 转正草稿表（默认 true）"},
+					"diagram_id":           map[string]any{"type": "string", "description": "ER 图 ID（必填）"},
+					"conn_id":              map[string]any{"type": "string", "description": "可选：为未绑连接的草案图后绑定目标连接 ID"},
+					"database":             map[string]any{"type": "string", "description": "可选：指定/后绑定目标数据库名"},
+					"schema":               map[string]any{"type": "string", "description": "可选：指定/后绑定目标模式名"},
+					"scope":                map[string]any{"type": "string", "enum": []string{"safe_additive", "all_sync"}, "description": "落库范围（未开启 explicit_selection 时生效）：safe_additive（默认，仅创建未建草稿表与待建规划外键，安全不删列）或 all_sync（含已有表结构对齐）"},
+					"tables":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按表名过滤（与 scope 配合使用）"},
+					"explicit_selection":   map[string]any{"type": "boolean", "description": "可选：设为 true 时严格按 selected_table_ids 与 selected_fk_edge_ids 精确执行并由后端重算拓扑依赖 DDL（自动剥离未勾选父表外键防失败）"},
+					"selected_table_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选（配合 explicit_selection=true）：显式勾选要落库的 table_id 列表（来自 diff_er_with_db）"},
+					"selected_fk_edge_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选（配合 explicit_selection=true）：显式勾选要创建的 planned_fk edge_id 列表（来自 diff_er_with_db）"},
+					"dry_run":              map[string]any{"type": "boolean", "description": "可选：true 时仅输出计划执行的 DDL 与跳过的漂移清单，不执行（默认 false）"},
+					"auto_refresh":         map[string]any{"type": "boolean", "description": "可选：落库成功后是否自动 refresh_from_db 转正草稿表（默认 true）"},
 				},
 				"required": []string{"diagram_id"},
 			},

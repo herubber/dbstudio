@@ -667,3 +667,168 @@ func TestERCrossDBExternalNodeAndExplicitSelectionApplyDDL(t *testing.T) {
 		t.Fatalf("expected ERNode.ForeignKeys to retain outgoing FK even on single-table introspect, got %+v err=%v", diagSingle, err)
 	}
 }
+
+func TestERCrossDBAIComposeDisambiguationAndSecurity(t *testing.T) {
+	svc, st, sessions, orderConnID := setupERTestEnv(t)
+	ctx := context.Background()
+	adminAccess := storage.ERDiagramAccessContext{UserID: "builtin-admin", Username: "admin", IsAdmin: true, IncludeAll: true}
+
+	// 准备第 2 个外部业务库（用户中心 SQLite，故意也含同名表 users + accounts）以及第 3 个管理员私有库
+	dir := t.TempDir()
+	userConn, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "user-center",
+		Driver:        core.DialectSQLite,
+		FilePath:      filepath.Join(dir, "user_center.db"),
+		Database:      "user_db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "shared",
+	})
+	if err != nil {
+		t.Fatalf("save userConn: %v", err)
+	}
+	privateConn, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "secret-finance",
+		Driver:        core.DialectSQLite,
+		FilePath:      filepath.Join(dir, "finance.db"),
+		Database:      "fin_db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "private",
+	})
+	if err != nil {
+		t.Fatalf("save privateConn: %v", err)
+	}
+
+	uOpen, err := sessions.Open(ctx, session.OpenOptions{ConnID: userConn.ConnID, Mode: session.ModeEphemeral})
+	if err != nil {
+		t.Fatalf("open user sqlite: %v", err)
+	}
+	err = sessions.WithConn(ctx, uOpen.SessionID, func(c driver.Conn, _ session.SessionSummary) error {
+		for _, ddl := range []string{
+			`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, mobile TEXT NOT NULL)`,
+			`CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id))`,
+		} {
+			if _, e := c.Exec(ctx, ddl); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	sessions.Close(ctx, uOpen.SessionID)
+	if err != nil {
+		t.Fatalf("init user sqlite: %v", err)
+	}
+
+	// 1. 前置强鉴权（含 dry_run=true）：普通成员越权访问管理员私有外部连接必须报 FORBIDDEN
+	aliceAccess := storage.ERDiagramAccessContext{UserID: "u-alice", Username: "alice", IsAdmin: false, IncludeAll: false}
+	_, err = svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name:   "越权探测干跑",
+		DryRun: true,
+		ExternalTables: []ERExternalTableSourceInput{
+			{ConnID: privateConn.ConnID, Database: "fin_db", Tables: []string{"ledger"}},
+		},
+	}, aliceAccess)
+	if err == nil || !strings.Contains(err.Error(), "无权访问") {
+		t.Fatalf("dry_run 必须前置拦截越权外部连接访问，got err=%v", err)
+	}
+
+	// 2. 混合跨库构图：主库 (users, orders) + 外部库 (user_db.users, user_db.profiles) + 同主库源归一化 + 重名歧义拦截 + 自然键消歧 + 跨库 planned_fk 强制降级
+	res, err := svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name:             "订单联动用户中心跨库方案",
+		ConnID:           orderConnID,
+		Database:         "order_db",
+		IntrospectTables: []string{"users", "orders"},
+		ExternalTables: []ERExternalTableSourceInput{
+			// 故意传入一条与主库相同的源，应自动归一化而不生成双节点
+			{ConnID: orderConnID, Database: "order_db", Tables: []string{"orders"}},
+			// 外部用户中心库（含与主库同名的 users 表）
+			{ConnID: userConn.ConnID, Database: "user_db", Tables: []string{"users", "profiles"}},
+		},
+		Relations: []ERRelationInput{
+			{
+				// 裸表名 "users" 存在主库与 user_db 重名歧义，必须拒绝瞎猜并写入 skipped 提示
+				Source:       "orders",
+				Target:       "users",
+				SourceColumn: "user_id",
+				TargetColumn: "id",
+				RelationKind: "logical",
+			},
+			{
+				// 使用明确自然键 user_db.users + 故意标 planned_fk，应精准命中并强制降级为 logical
+				Source:       "local.orders",
+				Target:       "user_db.users",
+				SourceColumn: "user_id",
+				TargetColumn: "id",
+				RelationKind: "planned_fk",
+				Cardinality:  "N:1",
+				Note:         "跨库关联用户中心",
+			},
+		},
+	}, adminAccess)
+	if err != nil {
+		t.Fatalf("ComposeERDiagram cross-db failed: %v", err)
+	}
+	if res.Stats.ExternalTables != 2 || res.Stats.TotalTables != 4 {
+		t.Fatalf("expected 4 total tables (2 primary + 2 external, no duplicate normalized orders), stats=%+v", res.Stats)
+	}
+	// 验证同源外部物理外键 profiles -> users 已自动提取
+	if res.Stats.PhysicalFKs != 1 {
+		t.Fatalf("expected 1 intra-external physical FK (profiles->users), stats=%+v", res.Stats)
+	}
+	// 验证裸表名 "users" 歧义被拦截且给出明确候选建议
+	foundAmbiguous := false
+	for _, s := range res.Diagnostics.Skipped {
+		if strings.Contains(s, "重名歧义") && strings.Contains(s, "user_db.users") {
+			foundAmbiguous = true
+		}
+	}
+	if !foundAmbiguous {
+		t.Fatalf("expected ambiguous bare table name to be rejected with candidates, skipped=%+v", res.Diagnostics.Skipped)
+	}
+	// 验证跨库 planned_fk 已强制降级为 logical（0 条 planned_fk，1 条 logical）
+	if res.Stats.PlannedFKs != 0 || res.Stats.LogicalRelations != 1 {
+		t.Fatalf("expected cross-db planned_fk to downgrade to logical, stats=%+v", res.Stats)
+	}
+
+	// 3. 无顶层 conn_id 独立跨连接全景图：不得自动吸附为主库，且外部表新增草稿表不会篡改同名外部表
+	pano, err := svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name: "微服务平等跨库全景",
+		ExternalTables: []ERExternalTableSourceInput{
+			{ConnID: userConn.ConnID, Database: "user_db", Tables: []string{"users"}},
+		},
+		DraftTables: []ERDraftTableInput{
+			{
+				Table:   "users",
+				Comment: "本地草稿表不应覆盖外部 user_db.users",
+				Columns: []ERDraftColumnInput{{Name: "id", DataType: "INTEGER", IsPrimaryKey: true}},
+			},
+		},
+	}, adminAccess)
+	if err != nil {
+		t.Fatalf("ComposeERDiagram independent panorama failed: %v", err)
+	}
+	if pano.Diagram.ConnID != "" {
+		t.Fatalf("无顶层 conn_id 跨库全景图不应自动吸附主连接，got conn_id=%q", pano.Diagram.ConnID)
+	}
+	if pano.Stats.TotalTables != 2 || pano.Stats.ExternalTables != 1 || pano.Stats.DraftTables != 1 {
+		t.Fatalf("主库同名草稿表不得覆盖外部只读引用表，stats=%+v", pano.Stats)
+	}
+
+	// 4. 跨库隐式关联推理：对已保存的跨库图运行 InferERRelations，应推理出带 [user_db] 来源徽标说明的候选弱关联
+	infRes, err := svc.InferERRelations(ctx, InferERRelationsRequest{
+		DiagramID: res.Diagram.ID,
+	}, adminAccess)
+	if err != nil {
+		t.Fatalf("InferERRelations on cross-db diagram failed: %v", err)
+	}
+	foundCrossBadgeReason := false
+	for _, c := range infRes.Candidates {
+		if strings.Contains(c.Reason, "[") && strings.Contains(c.TargetTable, "ext:") {
+			foundCrossBadgeReason = true
+		}
+	}
+	if !foundCrossBadgeReason {
+		t.Fatalf("expected cross-db inferred candidate reason to include source badge, cands=%+v", infRes.Candidates)
+	}
+}

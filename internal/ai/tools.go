@@ -106,18 +106,23 @@ func buildERAssistTools(canCompose bool) []ToolDef {
 		tools = append(tools,
 			Tool{
 				Name:        "create_er_diagram",
-				Description: "新建并自动排版保存 ER 关系图（仅写本地画布，绝不改动业务数据库）。支持自省当前库表、定义未落库设计态草稿表 draft_tables、标注无外键业务弱关联/规划外键 relations、业务分组框/横向泳道/枚举字典卡 annotations、表头色标与鸦足记法。",
+				Description: "新建并自动排版保存单库或跨库 ER 关系图（仅写本地画布，绝不改动业务数据库）。支持自省主库表、通过 external_tables 引入其他连接/其他数据库的只读外部引用表（省略顶层 conn_id 可建多微服务平等跨库全景图）、定义设计态草稿表 draft_tables、标注跨库/同库业务弱关联(logical)与规划外键(planned_fk)、分组泳道/枚举字典卡 annotations、表头色标与鸦足记法。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"name":              map[string]any{"type": "string", "description": "ER 图名称"},
 						"description":       map[string]any{"type": "string", "description": "用途说明"},
-						"introspect_all":    map[string]any{"type": "boolean", "description": "是否自省当前连接当前模式全部物理表"},
-						"introspect_tables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：指定自省的表清单"},
+						"conn_id":           map[string]any{"type": "string", "description": "可选：绑定的主连接 ID（纯设计图或无主库跨连接全景图可留空）"},
+						"database":          map[string]any{"type": "string", "description": "可选：主数据库名"},
+						"schema":            map[string]any{"type": "string", "description": "可选：主默认模式名"},
+						"driver":            map[string]any{"type": "string", "description": "可选：目标数据库方言 ID"},
+						"introspect_all":    map[string]any{"type": "boolean", "description": "是否自省主库当前模式全部物理表"},
+						"introspect_tables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：指定自省的主库表清单"},
+						"external_tables":   map[string]any{"type": "array", "items": schemaops.ERExternalTableSourceItemSchema(), "description": "可选：跨库/跨连接外部只读引用表源列表（同实例跨库可留空 conn_id；introspect_all 默认 false 防误拉大库）"},
 						"draft_tables":      map[string]any{"type": "array", "items": schemaops.ERDraftTableItemSchema(false), "description": "可选：设计阶段草稿表列表"},
-						"relations":         map[string]any{"type": "array", "items": schemaops.ERRelationItemSchema(), "description": "可选：业务弱关联(logical)或规划外键(planned_fk)"},
+						"relations":         map[string]any{"type": "array", "items": schemaops.ERRelationItemSchema(), "description": "可选：业务弱关联(logical)或规划外键(planned_fk)；跨库表建议用 <db>.<table> 或 local.<table> 消歧"},
 						"annotations":       map[string]any{"type": "array", "items": schemaops.ERAnnotationItemSchema(), "description": "可选：分组框/横向泳道/枚举卡/便签/图形"},
-						"node_styles":       map[string]any{"type": "array", "items": schemaops.ERNodeStyleItemSchema(), "description": "可选：自省表坐标/色标/宽/折叠态"},
+						"node_styles":       map[string]any{"type": "array", "items": schemaops.ERNodeStyleItemSchema(), "description": "可选：表坐标/色标/宽/折叠态"},
 						"layout_mode":       map[string]any{"type": "string", "enum": []string{"auto", "grid", "manual"}},
 						"options":           schemaops.EROptionsSchema(),
 						"dry_run":           map[string]any{"type": "boolean", "description": "可选：true 时仅预览排版与体检报告，不落库"},
@@ -127,12 +132,16 @@ func buildERAssistTools(canCompose bool) []ToolDef {
 			}.toToolDef(),
 			ToolDef{
 				Name:        "update_er_diagram",
-				Description: "增量修改已有 ER 关系图（默认保留已有坐标，不动业务数据库）。可增删改草稿表、逻辑关系、分组泳道、枚举卡、色标或调整节点位置。",
+				Description: "增量修改已有 ER 关系图（默认保留已有坐标，不动业务数据库）。可增删改草稿表、通过 add_external_tables 引入跨库外部只读引用表、增量 refresh_from_db、增改弱关联/分组泳道/枚举卡/色标或调整节点位置。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"diagram_id":            map[string]any{"type": "string", "description": "已有 ER 图 ID"},
+						"change_summary":        map[string]any{"type": "string", "description": "可选：修订摘要"},
 						"name":                  map[string]any{"type": "string"},
+						"refresh_from_db":       map[string]any{"type": "boolean", "description": "可选：true 时仅增量回源刷新画布已有表（含多源外部表）"},
+						"add_introspect_tables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"add_external_tables":   map[string]any{"type": "array", "items": schemaops.ERExternalTableSourceItemSchema()},
 						"upsert_draft_tables":   map[string]any{"type": "array", "items": schemaops.ERDraftTableItemSchema(true)},
 						"remove_tables":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"move_or_style_nodes":   map[string]any{"type": "array", "items": schemaops.ERNodeStyleItemSchema()},
@@ -142,6 +151,7 @@ func buildERAssistTools(canCompose bool) []ToolDef {
 						"remove_annotation_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"relayout":              map[string]any{"type": "boolean"},
 						"options":               schemaops.EROptionsSchema(),
+						"dry_run":               map[string]any{"type": "boolean"},
 					},
 					"required": []string{"diagram_id"},
 				},
@@ -149,6 +159,56 @@ func buildERAssistTools(canCompose bool) []ToolDef {
 		)
 	}
 	return tools
+}
+
+// buildSchemaDiscoveryTools 声明受多账号权限保护的跨连接/跨库只读 Schema 探查工具（零业务行数据、零凭据暴露，支撑跨库 ER 方案设计）
+func buildSchemaDiscoveryTools() []ToolDef {
+	return []ToolDef{
+		{
+			Name:        "list_connections",
+			Description: "列出当前账号有权访问的数据库连接摘要（严格脱敏，仅返回 conn_id/name/driver/database/group，不含密码或主机地址；用于跨连接 ER 拼图探查）",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "list_databases",
+			Description: "列出指定数据库连接（留空用当前连接）下的数据库名列表（只读 Schema 探查，零业务行数据）",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"conn_id": map[string]any{"type": "string", "description": "可选：连接 ID（来自 list_connections；留空用当前连接）"},
+				},
+			},
+		},
+		{
+			Name:        "list_tables",
+			Description: "列出指定连接/数据库/模式下的所有表和视图名及注释（只读安全操作；留空 conn_id/database 默认查当前会话）",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"conn_id":  map[string]any{"type": "string", "description": "可选：目标连接 ID（跨连接只读 Schema 探查）"},
+					"database": map[string]any{"type": "string", "description": "可选：目标数据库名（跨库只读 Schema 探查）"},
+					"schema":   map[string]any{"type": "string", "description": "可选模式名（留空用目标库默认模式）"},
+				},
+			},
+		},
+		{
+			Name:        "describe_table",
+			Description: "查看指定表的完整列定义、数据类型、是否可空、主键、索引和外键约束（只读安全操作；支持可选 conn_id/database 跨库查表结构）",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"table":    map[string]any{"type": "string", "description": "要查询的表名"},
+					"conn_id":  map[string]any{"type": "string", "description": "可选：目标连接 ID"},
+					"database": map[string]any{"type": "string", "description": "可选：目标数据库名"},
+					"schema":   map[string]any{"type": "string", "description": "可选模式名"},
+				},
+				"required": []string{"table"},
+			},
+		},
+	}
 }
 
 type Tool struct {
@@ -161,31 +221,9 @@ func (t Tool) toToolDef() ToolDef {
 	return ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters}
 }
 
-// buildDatabaseTools 声明暴露给 LLM 的受控只读 Function Calling 工具
+// buildDatabaseTools 声明仅限当前打开数据库会话的执行计划与受限只读查数工具（严禁跨连接查行数据）
 func buildDatabaseTools(privacyMode string) []ToolDef {
 	tools := []ToolDef{
-		{
-			Name:        "list_tables",
-			Description: "列出当前数据库/模式下的所有表和视图名及注释（只读安全操作）",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"schema": map[string]any{"type": "string", "description": "可选模式名（留空用当前默认模式）"},
-				},
-			},
-		},
-		{
-			Name:        "describe_table",
-			Description: "查看指定表的完整列定义、数据类型、是否可空、主键、索引和外键约束（只读安全操作）",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"table":  map[string]any{"type": "string", "description": "要查询的表名"},
-					"schema": map[string]any{"type": "string", "description": "可选模式名"},
-				},
-				"required": []string{"table"},
-			},
-		},
 		{
 			Name:        "explain_sql",
 			Description: "对只读 SQL 运行非破坏性 EXPLAIN 执行计划分析并返回算子树与静态反模式诊断",
@@ -203,7 +241,7 @@ func buildDatabaseTools(privacyMode string) []ToolDef {
 	if privacyMode != "schema_only" {
 		tools = append(tools, ToolDef{
 			Name:        "run_readonly_sql",
-			Description: "执行严格受限的只读查询（仅允许 SELECT/WITH/SHOW/PRAGMA，最多返回 15 行且自动隐私脱敏；禁止任何写语句）",
+			Description: "执行严格受限的只读查询（仅允许当前会话单条 SELECT/WITH/SHOW/PRAGMA，最多返回 15 行且自动隐私脱敏；禁止任何写语句）",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -425,14 +463,30 @@ func (s *Service) executeTool(
 			trace.Summary = "参数解析失败: " + err.Error()
 			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
 		}
-		if composeReq.ConnID == "" && req.ConnID != "" && (len(composeReq.IntrospectTables) > 0 || (composeReq.IntrospectAll != nil && *composeReq.IntrospectAll) || len(composeReq.DraftTables) == 0) {
-			composeReq.ConnID = req.ConnID
-		}
-		if composeReq.Database == "" {
-			composeReq.Database = req.Database
-		}
-		if composeReq.Schema == "" {
-			composeReq.Schema = req.Schema
+		// 若仅传了 external_tables 且未显式指定主库表/草稿表，保留无主连接独立跨库全景图，仅帮留空 conn_id 的同实例跨库项回填当前连接
+		onlyExternalPanorama := composeReq.ConnID == "" &&
+			len(composeReq.ExternalTables) > 0 &&
+			len(composeReq.IntrospectTables) == 0 &&
+			(composeReq.IntrospectAll == nil || !*composeReq.IntrospectAll) &&
+			len(composeReq.DraftTables) == 0
+		if onlyExternalPanorama {
+			for i := range composeReq.ExternalTables {
+				if strings.TrimSpace(composeReq.ExternalTables[i].ConnID) == "" && req.ConnID != "" {
+					composeReq.ExternalTables[i].ConnID = req.ConnID
+				}
+			}
+		} else {
+			if composeReq.ConnID == "" && req.ConnID != "" && (len(composeReq.IntrospectTables) > 0 || (composeReq.IntrospectAll != nil && *composeReq.IntrospectAll) || len(composeReq.DraftTables) == 0) {
+				composeReq.ConnID = req.ConnID
+			}
+			if composeReq.ConnID != "" && composeReq.ConnID == req.ConnID {
+				if composeReq.Database == "" {
+					composeReq.Database = req.Database
+				}
+				if composeReq.Schema == "" {
+					composeReq.Schema = req.Schema
+				}
+			}
 		}
 		if composeReq.Driver == "" {
 			composeReq.Driver = req.Dialect
@@ -492,12 +546,7 @@ func (s *Service) executeTool(
 		return toJSONString(res), trace, act
 	}
 
-	if sessID == "" {
-		trace.Blocked = true
-		trace.Summary = "未绑定数据库连接，无法调用数据库元数据工具"
-		return `{"error":"未选择数据库连接"}`, trace, nil
-	}
-
+	// 受多账号权限保护的跨连接/跨库只读 Schema 探查工具（零业务行数据，无需先绑定当前单一会话）
 	var args map[string]string
 	_ = json.Unmarshal([]byte(tc.Arguments), &args)
 	if args == nil {
@@ -505,20 +554,139 @@ func (s *Service) executeTool(
 	}
 
 	switch tc.Name {
-	case "list_tables":
-		sch := args["schema"]
-		if sch == "" {
-			sch = defaultSchema
+	case "list_connections":
+		if s.store == nil {
+			trace.Summary = "本地配置仓库未初始化"
+			return `{"error":"store unavailable"}`, trace, nil
 		}
-		tbls, err := s.catalog.ListTables(ctx, sessID, sch)
+		access := s.erAccessContext(ctx)
+		conns, err := s.store.ListConnectionsForUser(ctx, access.UserID, access.IncludeAll)
 		if err != nil {
-			trace.Summary = "读取表列表失败: " + err.Error()
+			trace.Summary = "读取连接列表失败: " + err.Error()
+			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
+		}
+		slim := make([]map[string]any, 0, len(conns))
+		for _, c := range conns {
+			slim = append(slim, map[string]any{
+				"conn_id":  c.ConnID,
+				"name":     c.Name,
+				"driver":   c.Driver,
+				"database": c.Database,
+				"group":    c.Group,
+			})
+		}
+		trace.Summary = fmt.Sprintf("返回 %d 个可见连接摘要（已脱敏）", len(slim))
+		return toJSONString(map[string]any{"count": len(slim), "connections": slim}), trace, nil
+
+	case "list_databases":
+		if s.sessions == nil || s.catalog == nil || s.store == nil {
+			trace.Summary = "元数据服务未初始化"
+			return `{"error":"catalog unavailable"}`, trace, nil
+		}
+		targetConnID := strings.TrimSpace(args["conn_id"])
+		if targetConnID == "" {
+			targetConnID = strings.TrimSpace(req.ConnID)
+		}
+		if targetConnID == "" {
+			trace.Summary = "缺少 conn_id 参数"
+			return `{"error":"当前未绑定连接，请先通过 list_connections 获取并传入 conn_id"}`, trace, nil
+		}
+		access := s.erAccessContext(ctx)
+		okAcc, accErr := s.store.CanUserAccessConnection(ctx, targetConnID, access.UserID, access.IncludeAll)
+		if accErr != nil {
+			trace.Summary = "校验连接权限失败: " + accErr.Error()
+			return toJSONString(map[string]any{"error": accErr.Error()}), trace, nil
+		}
+		if !okAcc {
+			trace.Blocked = true
+			trace.Summary = "无权访问目标私有数据库连接"
+			return `{"error":"无权访问目标私有数据库连接"}`, trace, nil
+		}
+		prof, gErr := s.store.GetConnection(ctx, targetConnID)
+		if gErr != nil {
+			trace.Summary = "读取连接失败: " + gErr.Error()
+			return toJSONString(map[string]any{"error": gErr.Error()}), trace, nil
+		}
+		if prof.Driver == core.DialectSQLite {
+			trace.Summary = "SQLite 单库（main）"
+			return toJSONString(map[string]any{"databases": []map[string]any{{"name": "main"}}}), trace, nil
+		}
+		openRes, oErr := s.sessions.Open(ctx, session.OpenOptions{
+			ConnID: targetConnID,
+			Mode:   session.ModeMaintenance,
+		})
+		if oErr != nil {
+			trace.Summary = "连接目标实例失败: " + oErr.Error()
+			return toJSONString(map[string]any{"error": oErr.Error()}), trace, nil
+		}
+		defer s.sessions.Close(context.Background(), openRes.SessionID)
+		dbs, err := s.catalog.ListDatabases(ctx, openRes.SessionID)
+		if err != nil {
+			trace.Summary = "读取数据库列表失败: " + err.Error()
+			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
+		}
+		trace.Summary = fmt.Sprintf("返回 %d 个数据库", len(dbs))
+		return toJSONString(map[string]any{"databases": dbs}), trace, nil
+
+	case "list_tables":
+		targetConnID := strings.TrimSpace(args["conn_id"])
+		targetDB := strings.TrimSpace(args["database"])
+		sch := strings.TrimSpace(args["schema"])
+		useCurrentSess := sessID != "" &&
+			(targetConnID == "" || strings.EqualFold(targetConnID, req.ConnID)) &&
+			(targetDB == "" || strings.EqualFold(targetDB, req.Database))
+
+		if useCurrentSess {
+			if sch == "" {
+				sch = defaultSchema
+			}
+			tbls, err := s.catalog.ListTables(ctx, sessID, sch)
+			if err != nil {
+				trace.Summary = "读取表列表失败: " + err.Error()
+				return toJSONString(map[string]any{"error": err.Error()}), trace, nil
+			}
+			if len(tbls) > 120 {
+				tbls = tbls[:120]
+			}
+			trace.Summary = fmt.Sprintf("返回 %d 个表/视图对象", len(tbls))
+			return toJSONString(map[string]any{"tables": tbls}), trace, nil
+		}
+
+		// 跨连接/跨库只读 Schema 探查（严守 CanUserAccessConnection 鉴权 + ModeEphemeral 短命会话）
+		if targetConnID == "" {
+			targetConnID = strings.TrimSpace(req.ConnID)
+		}
+		if targetConnID == "" || s.store == nil || s.sessions == nil || s.catalog == nil {
+			trace.Blocked = true
+			trace.Summary = "未绑定数据库连接，无法读取表列表"
+			return `{"error":"请传入 conn_id 或先选择数据库连接"}`, trace, nil
+		}
+		access := s.erAccessContext(ctx)
+		okAcc, accErr := s.store.CanUserAccessConnection(ctx, targetConnID, access.UserID, access.IncludeAll)
+		if accErr != nil || !okAcc {
+			trace.Blocked = true
+			trace.Summary = "无权访问目标私有数据库连接"
+			return `{"error":"无权访问目标私有数据库连接"}`, trace, nil
+		}
+		openRes, oErr := s.sessions.Open(ctx, session.OpenOptions{
+			ConnID:   targetConnID,
+			Database: targetDB,
+			Mode:     session.ModeEphemeral,
+		})
+		if oErr != nil {
+			trace.Summary = "连接目标库失败: " + oErr.Error()
+			return toJSONString(map[string]any{"error": oErr.Error()}), trace, nil
+		}
+		defer s.sessions.Close(context.Background(), openRes.SessionID)
+		tbls, err := s.catalog.ListTables(ctx, openRes.SessionID, sch)
+		if err != nil {
+			trace.Summary = "跨库读取表列表失败: " + err.Error()
 			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
 		}
 		if len(tbls) > 120 {
 			tbls = tbls[:120]
 		}
-		trace.Summary = fmt.Sprintf("返回 %d 个表/视图对象", len(tbls))
+		trace.Summary = fmt.Sprintf("跨库返回 %d 个表/视图对象", len(tbls))
 		return toJSONString(map[string]any{"tables": tbls}), trace, nil
 
 	case "describe_table":
@@ -527,17 +695,67 @@ func (s *Service) executeTool(
 			trace.Summary = "缺少 table 参数"
 			return `{"error":"table 参数不能为空"}`, trace, nil
 		}
-		sch := args["schema"]
-		if sch == "" {
-			sch = defaultSchema
+		targetConnID := strings.TrimSpace(args["conn_id"])
+		targetDB := strings.TrimSpace(args["database"])
+		sch := strings.TrimSpace(args["schema"])
+		useCurrentSess := sessID != "" &&
+			(targetConnID == "" || strings.EqualFold(targetConnID, req.ConnID)) &&
+			(targetDB == "" || strings.EqualFold(targetDB, req.Database))
+
+		if useCurrentSess {
+			if sch == "" {
+				sch = defaultSchema
+			}
+			ts, err := s.catalog.IntrospectTable(ctx, sessID, sch, tbl)
+			if err != nil {
+				trace.Summary = fmt.Sprintf("读取表 %s 结构失败: %v", tbl, err)
+				return toJSONString(map[string]any{"error": err.Error()}), trace, nil
+			}
+			trace.Summary = fmt.Sprintf("表 %s：%d 列 / %d 索引 / %d 外键", ts.Name, len(ts.Columns), len(ts.Indexes), len(ts.ForeignKeys))
+			return toJSONString(ts), trace, nil
 		}
-		ts, err := s.catalog.IntrospectTable(ctx, sessID, sch, tbl)
+
+		if targetConnID == "" {
+			targetConnID = strings.TrimSpace(req.ConnID)
+		}
+		if targetConnID == "" || s.store == nil || s.sessions == nil || s.catalog == nil {
+			trace.Blocked = true
+			trace.Summary = "未绑定数据库连接，无法读取表结构"
+			return `{"error":"请传入 conn_id 或先选择数据库连接"}`, trace, nil
+		}
+		access := s.erAccessContext(ctx)
+		okAcc, accErr := s.store.CanUserAccessConnection(ctx, targetConnID, access.UserID, access.IncludeAll)
+		if accErr != nil || !okAcc {
+			trace.Blocked = true
+			trace.Summary = "无权访问目标私有数据库连接"
+			return `{"error":"无权访问目标私有数据库连接"}`, trace, nil
+		}
+		openRes, oErr := s.sessions.Open(ctx, session.OpenOptions{
+			ConnID:   targetConnID,
+			Database: targetDB,
+			Mode:     session.ModeEphemeral,
+		})
+		if oErr != nil {
+			trace.Summary = "连接目标库失败: " + oErr.Error()
+			return toJSONString(map[string]any{"error": oErr.Error()}), trace, nil
+		}
+		defer s.sessions.Close(context.Background(), openRes.SessionID)
+		ts, err := s.catalog.IntrospectTable(ctx, openRes.SessionID, sch, tbl)
 		if err != nil {
-			trace.Summary = fmt.Sprintf("读取表 %s 结构失败: %v", tbl, err)
+			trace.Summary = fmt.Sprintf("跨库读取表 %s 结构失败: %v", tbl, err)
 			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
 		}
-		trace.Summary = fmt.Sprintf("表 %s：%d 列 / %d 索引 / %d 外键", ts.Name, len(ts.Columns), len(ts.Indexes), len(ts.ForeignKeys))
+		trace.Summary = fmt.Sprintf("跨库表 %s：%d 列 / %d 索引 / %d 外键", ts.Name, len(ts.Columns), len(ts.Indexes), len(ts.ForeignKeys))
 		return toJSONString(ts), trace, nil
+	}
+
+	if sessID == "" {
+		trace.Blocked = true
+		trace.Summary = "未绑定数据库连接，无法调用当前会话查询/执行计划工具"
+		return `{"error":"未选择数据库连接"}`, trace, nil
+	}
+
+	switch tc.Name {
 
 	case "explain_sql":
 		sqlText := strings.TrimSpace(args["sql"])

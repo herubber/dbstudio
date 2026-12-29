@@ -22,3 +22,7 @@ func AnnotationItemSchema() map[string]any {
 func EROptionsSchema() map[string]any {
 	return schemaops.EROptionsSchema()
 }
+
+func ExternalTableSourceItemSchema() map[string]any {
+	return schemaops.ERExternalTableSourceItemSchema()
+}

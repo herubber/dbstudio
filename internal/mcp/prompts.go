@@ -40,6 +40,15 @@ func (s *Server) listPrompts() []Prompt {
 			},
 		},
 		{
+			Name:        "er-cross-db-architecture",
+			Description: "跨微服务 / 跨数据库 / 数仓分层 ER 架构方案设计（通过 external_tables 引入多库只读引用表 + 主库草稿表 + 业务弱关联 + 横向泳道）",
+			Arguments: []PromptArgument{
+				{Name: "goal", Description: "跨库架构或微服务联调设计目标（如：订单库联动用户中心与支付库设计方案）", Required: false},
+				{Name: "primary_conn_id", Description: "可选：需要新建表落库的主连接 ID（纯全景梳理可留空）", Required: false},
+				{Name: "primary_database", Description: "可选：主数据库名", Required: false},
+			},
+		},
+		{
 			Name:        "er-audit-and-polish",
 			Description: "对已有 ER 图执行几何碰撞体检、隐式关联推理、与实库漂移巡检、局部精修并导出多格式交付物",
 			Arguments: []PromptArgument{
@@ -91,9 +100,9 @@ func (s *Server) getPrompt(ctx context.Context, name string, rawArgs map[string]
 		} else {
 			sb.WriteString("2. 当前为只读数据库模式：无法修改连接或执行建库/建表，可直接跳到步骤 3 进行纯设计态 ER 蓝图建模并导出 DDL 交由用户执行。\n")
 		}
-		sb.WriteString("3. 构图与演练：先用 `create_er_diagram(dry_run=true)` 融合在线自省表 (`introspect_tables`) 与未落库草稿表 (`draft_tables`)、弱关联 (`relation_kind=\"logical\"`)、规划外键 (`planned_fk`)、分组框 (`groupZone`) 与枚举卡 (`enumCard`)，检查返回的 `diagnostics`（碰撞/越界/孤立表/拼错列）无误后再 `dry_run=false` 落盘。\n")
+		sb.WriteString("3. 构图与演练：先用 `create_er_diagram(dry_run=true)` 融合在线自省表 (`introspect_tables`)、跨库上游只读引用表 (`external_tables`) 与未落库草稿表 (`draft_tables`)、弱关联 (`relation_kind=\"logical\"`)、规划外键 (`planned_fk`)、分组框 (`groupZone`) 与枚举卡 (`enumCard`)，检查返回的 `diagnostics`（碰撞/越界/孤立表/重名歧义/拼错列）无误后再 `dry_run=false` 落盘。\n")
 		if s.allowWrite {
-			sb.WriteString("4. 安全落库与自动转正：对包含草稿表或规划外键的 ER 图，先调用 `apply_er_ddl(diagram_id, dry_run=true)` 核对安全增量 DDL（默认 `scope=\"safe_additive\"` 绝不误删线上列），确认后 `dry_run=false` 一键落库并自动 `refresh_from_db` 转正草稿表。\n")
+			sb.WriteString("4. 安全落库与自动转正：对包含草稿表或规划外键的 ER 图，先调用 `diff_er_with_db` / `apply_er_ddl(diagram_id, dry_run=true)` 核对安全增量 DDL（默认 `scope=\"safe_additive\"`，自动跳过跨库外部引用表；亦可传 `explicit_selection=true` + `selected_table_ids` + `selected_fk_edge_ids` 精确子集落库），确认后 `dry_run=false` 一键落库并自动 `refresh_from_db` 转正草稿表。\n")
 			sb.WriteString("5. 补充 SQL 或验证：如需批量执行自定义 DDL/种子数据，调用 `execute_sql`（支持按方言拆多语句并逐条反馈），完成后用 `run_readonly_sql` 验证。\n")
 		}
 		sb.WriteString("6. 交付产物：按需调用 `export_er_diagram` 导出 `mermaid` / `svg` / `ddl` / `markdown`（含数据字典与枚举字典），并向用户汇总关键表数、关系数与 Web 端实时可查看的 ER 图名称。\n")
@@ -124,7 +133,7 @@ func (s *Server) getPrompt(ctx context.Context, name string, rawArgs map[string]
 		sb.WriteString("1. 调用 `list_tables` 摸清实库表清单；对重点表可按需调用 `describe_table`。\n")
 		sb.WriteString("2. 调用 `infer_er_relations` 获取确定性候选隐式关联（如 `user_id -> users.id`），并与项目代码中的实体关联、服务调用、软外键交叉印证。\n")
 		sb.WriteString("3. 调用 `create_er_diagram`：\n")
-		sb.WriteString("   - 实库已存在的表走 `introspect_tables`（保留全部权威列与物理外键）；\n")
+		sb.WriteString("   - 实库已存在的表走 `introspect_tables`（保留全部权威列与物理外键）；微服务跨库上游表走 `external_tables` 只读引入并用 `<db>.<table>` 自然键引用；\n")
 		sb.WriteString("   - 业务代码维护但数据库无外键的关系，添加为 `relation_kind: \"logical\"` 并注明 `cardinality` 与 `note`；\n")
 		sb.WriteString("   - 按领域用 `groupZone`（可选 `zone_style: \"lane\"` 横向分层泳道）将核心表归组，给核心表设置表头色标 `accent_color`；\n")
 		sb.WriteString("   - 将关键状态码/类型字典提取为 `enumCard` 并用 `attach_to: \"表名.列名\"` 锚定到对应字段。\n")
@@ -172,6 +181,39 @@ func (s *Server) getPrompt(ctx context.Context, name string, rawArgs map[string]
 			}},
 		}, nil
 
+	case "er-cross-db-architecture":
+		goal := strArg("goal")
+		primaryConnID := strArg("primary_conn_id")
+		primaryDB := strArg("primary_database")
+		var sb strings.Builder
+		sb.WriteString("请使用 DBStudio MCP 工具构建一张高可读性的跨数据库 / 跨微服务 ER 架构设计图。\n\n")
+		sb.WriteString(permNotice + "\n\n")
+		if goal != "" {
+			sb.WriteString("【跨库设计目标】" + goal + "\n")
+		}
+		if primaryConnID != "" || primaryDB != "" {
+			sb.WriteString(fmt.Sprintf("【主落库作用域】primary_conn_id=%q primary_database=%q\n", primaryConnID, primaryDB))
+		}
+		sb.WriteString("\n【跨库 ER 构图最佳实践 SOP】\n")
+		sb.WriteString("1. 摸清多库资产：依次调用 `list_connections` → `list_databases` → `list_tables` 确认各业务库表清单（严禁凭记忆猜表名）。\n")
+		sb.WriteString("2. 确定图纸模式：\n")
+		sb.WriteString("   - **混合落库设计图**：存在明确待新建表的主库时，顶层传 `conn_id`/`database`，本库实表用 `introspect_tables`、本库新表用 `draft_tables`，其他库依赖表通过 `external_tables` 只读引入（后续 `apply_er_ddl` 只操作主库，自动跳过外部引用表）。\n")
+		sb.WriteString("   - **平等全景架构图**：纯梳理多微服务/数仓多库关系无需落库时，省略顶层 `conn_id`，全部来源表通过多组 `external_tables` 引入（每组显式传 `conn_id` 与 `database`）。\n")
+		sb.WriteString("3. 自然键防歧义规范：\n")
+		sb.WriteString("   - 在 `relations`、`annotations.members`、`node_styles`、`attach_to` 中，跨库表优先使用 `<db>.<table>`（不同连接连库名也相同时用 `<conn_name>.<db>.<table>`），主库表重名时用 `<primary_db>.<table>` 或 `local.<table>`。\n")
+		sb.WriteString("   - 跨库关系一律设为 `relation_kind: \"logical\"`（业务弱关联，紫色虚线），并按微服务或数仓分层建 `groupZone`（推荐 `zone_style: \"lane\"` 横向泳道）。\n")
+		sb.WriteString("4. 查漏与演练：先 `create_er_diagram(dry_run=true)` 过碰撞与重名歧义检查，落盘后可调用 `infer_er_relations(diagram_id)` 补全遗漏跨库弱关联，最后用 `export_er_diagram(format=\"markdown\")` 输出架构设计评审文档。\n")
+		if connSnippet != "" {
+			sb.WriteString("\n" + connSnippet)
+		}
+		return GetPromptResult{
+			Description: "跨微服务 / 跨数据库 ER 架构方案设计 SOP",
+			Messages: []PromptMessage{{
+				Role:    "user",
+				Content: ContentBlock{Type: "text", Text: sb.String()},
+			}},
+		}, nil
+
 	case "er-audit-and-polish":
 		diagramID := strArg("diagram_id")
 		var sb strings.Builder
@@ -192,7 +234,7 @@ func (s *Server) getPrompt(ctx context.Context, name string, rawArgs map[string]
 		}
 		sb.WriteString("\n【体检与精修清单】\n")
 		sb.WriteString("1. 调用 `get_er_diagram(diagram_id, view=\"compact\", include_diagnostics=true)`，记录 `updated_at_ms` 乐观锁与几何碰撞/越界/孤立表问题。\n")
-		sb.WriteString("2. 若已绑定连接，调用 `diff_er_with_db(diagram_id)` 核查草稿表与实库的结构漂移及待落库规划外键。\n")
+		sb.WriteString("2. 若已绑定连接，调用 `diff_er_with_db(diagram_id)` 核查主库草稿表与实库的结构漂移（关注 `has_destructive` 高危项）及待落库规划外键（跨库外部引用表会自动跳过并列于 `skipped_external_tables`）。\n")
 		sb.WriteString("3. 调用 `infer_er_relations(diagram_id=...)` 排查遗漏的隐式业务关联。\n")
 		sb.WriteString("4. 使用 `update_er_diagram`（传入 `expected_updated_at_ms` 与清晰的 `change_summary`）增量修正坐标、分组、色标、枚举卡或补全关系（不会破坏已有人工排版，修改前系统自动留档可随时 `rollback_er_diagram`）。\n")
 		sb.WriteString("5. 确认 `diagnostics` 零碰撞后，按需调用 `export_er_diagram` 输出最终交付物。\n")

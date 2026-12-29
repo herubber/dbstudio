@@ -462,11 +462,18 @@ func TestMCPFullWorkflowErrorsPromptsAndSkillInstall(t *testing.T) {
 		t.Fatalf("错误脱敏失效: %s", sanitized)
 	}
 
-	// 5. 验证 DescribeCapabilities 无锁自省能力目录
+	// 5. 验证 DescribeCapabilities 无锁自省能力目录（含 5 个内置 Prompts 与最新跨库/精确勾选 Schema）
 	roCap := DescribeCapabilities(Options{AllowWrite: false})
 	rwCap := DescribeCapabilities(Options{AllowWrite: true})
-	if roCap.AllowWrite || !roCap.AllowERWrite || !rwCap.AllowWrite || len(rwCap.Tools) <= len(roCap.Tools) || len(roCap.Prompts) != 4 {
+	if roCap.AllowWrite || !roCap.AllowERWrite || !rwCap.AllowWrite || len(rwCap.Tools) <= len(roCap.Tools) || len(roCap.Prompts) != 5 {
 		t.Fatalf("DescribeCapabilities 结果异常: ro=%d/%d rw=%d", len(roCap.Tools), len(roCap.Prompts), len(rwCap.Tools))
+	}
+	capJSON, _ := json.Marshal(rwCap)
+	capStr := string(capJSON)
+	for _, must := range []string{`"external_tables"`, `"add_external_tables"`, `"explicit_selection"`, `"selected_table_ids"`, `"selected_fk_edge_ids"`, `"er-cross-db-architecture"`} {
+		if !strings.Contains(capStr, must) {
+			t.Fatalf("MCP 能力目录缺少新契约字段 %s", must)
+		}
 	}
 
 	// 6. 验证 InstallSkill：仅写入已存在宿主、Codex 精准识别 ~/.codex/skills vs ~/.agents/skills、T3 Code/Gemini 命中 ~/.gemini/config/skills、幂等与手改保护

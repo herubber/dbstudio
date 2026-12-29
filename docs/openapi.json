@@ -2168,6 +2168,15 @@
           "dry_run": {
             "type": "boolean"
           },
+          "external_tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERExternalTableSourceInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "include_physical_fks": {
             "type": "boolean"
           },
@@ -4380,6 +4389,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "external_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
           "groups": {
             "format": "int64",
             "type": "integer"
@@ -4653,6 +4666,36 @@
           "filename",
           "content"
         ],
+        "type": "object"
+      },
+      "ERExternalTableSourceInput": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "include_physical_fks": {
+            "type": "boolean"
+          },
+          "introspect_all": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ERGroupOverflowIssue": {
@@ -7750,6 +7793,15 @@
       "PatchERRequest": {
         "additionalProperties": false,
         "properties": {
+          "add_external_tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERExternalTableSourceInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "add_introspect_tables": {
             "items": {
               "type": "string"

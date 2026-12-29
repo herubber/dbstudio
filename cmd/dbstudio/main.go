@@ -568,13 +568,13 @@ func printMCPUsage() {
   dbstudio mcp [运行参数]                  启动标准 stdio MCP Server（默认只读库 + 可写本地 ER 画布）
   dbstudio mcp tools [--allow-write] [--json]   无锁列出全部可用 MCP 工具、Prompts 与参数 Schema
   dbstudio mcp skill [--out <path>]        打印或导出内嵌权威 SKILL.md（供任意 AI Agent 理解全流程）
-  dbstudio mcp install-skill [选项]        一键安装 SKILL.md 到本机已存在的 AI 客户端目录
+  dbstudio mcp install-skill [选项]        一键安装或升级 SKILL.md 到本机已存在的 AI 客户端目录
 
 运行参数（stdio 模式）:
   --data-dir <dir>           本地加密配置库数据目录（默认 %s）
   --allow-er-write=true      允许创建/修改/删除/回滚本地 ER 画布（默认开启，绝不动业务库）
   --allow-write              显式解锁业务库写工具：save_connection / create_database_or_schema / execute_sql / apply_er_ddl
-  --connections <id1,id2>    可选：仅暴露指定的连接 ID 白名单
+  --connections <id1,id2>    可选：仅暴露指定的连接 ID 白名单（跨库 ER 引用自省同样受此白名单约束）
 
 install-skill 常用选项:
   --list                     仅探测本机各 Agent Skill 目录与安装状态

@@ -23,6 +23,7 @@ import type {
   ERTableDiffItem,
 } from '@/shared/api/types';
 import { Modal } from '@/shared/ui/Modal';
+import { QuickHelpButton } from '@/features/help/QuickHelpButton';
 import type { RelatedTableCandidate } from './erCrossDbUtils';
 
 // ============================================================================
@@ -575,13 +576,20 @@ export function ERApplyDDLModal({
                   {report.dialect}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={onRefreshDiff}
-                className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
-              >
-                重新比对
-              </button>
+              <div className="flex items-center gap-3">
+                <QuickHelpButton
+                  topicId="er-sync-and-ai-mcp"
+                  label="同步规则说明"
+                  title="查看「从库刷新」与「落库同步 (DDL)」安全边界对比"
+                />
+                <button
+                  type="button"
+                  onClick={onRefreshDiff}
+                  className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                >
+                  重新比对
+                </button>
+              </div>
             </div>
 
             {/* 跳过外部只读引用表提示 */}

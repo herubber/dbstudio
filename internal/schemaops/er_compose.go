@@ -103,57 +103,70 @@ type ERAnnotationInput struct {
 	Height      int                `json:"height,omitempty"`
 }
 
+// ERExternalTableSourceInput 跨库/跨连接只读外部引用表自省源（不参与主库 DDL 落库）
+type ERExternalTableSourceInput struct {
+	ConnID             string   `json:"conn_id,omitempty"`              // 可选：留空默认复用图主连接 conn_id（便于同实例跨库）
+	Database           string   `json:"database,omitempty"`             // 目标数据库名（同连接跨库必填；跨连接留空则取该连接默认库）
+	Schema             string   `json:"schema,omitempty"`               // 可选：目标默认模式名（tables 内亦支持 schema.table）
+	Tables             []string `json:"tables,omitempty"`               // 推荐：按需引入的表名清单
+	IntrospectAll      *bool    `json:"introspect_all,omitempty"`       // 默认 false；显式 true 且 tables 为空时最多拉取 50 张表防拉爆
+	IncludePhysicalFKs *bool    `json:"include_physical_fks,omitempty"` // 默认 true：提取该外部源内部表间物理外键
+}
+
 // ComposeERRequest 语义化创建（或克隆并增强）ER 关系图请求
 type ComposeERRequest struct {
-	Name               string              `json:"name"`
-	Description        string              `json:"description,omitempty"`
-	ConnID             string              `json:"conn_id,omitempty"`
-	Database           string              `json:"database,omitempty"`
-	Schema             string              `json:"schema,omitempty"`
-	Driver             string              `json:"driver,omitempty"`
-	CloneFromID        string              `json:"clone_from_id,omitempty"` // 可选：从已有 ER 图克隆再叠加本次编辑
-	IntrospectAll      *bool               `json:"introspect_all,omitempty"`
-	IntrospectTables   []string            `json:"introspect_tables,omitempty"`
-	IncludePhysicalFKs *bool               `json:"include_physical_fks,omitempty"`
-	DraftTables        []ERDraftTableInput `json:"draft_tables,omitempty"`
-	Relations          []ERRelationInput   `json:"relations,omitempty"`
-	Annotations        []ERAnnotationInput `json:"annotations,omitempty"`
-	NodeStyles         []ERNodeStyleInput  `json:"node_styles,omitempty"`
-	LayoutMode         string              `json:"layout_mode,omitempty"` // auto(默认) | grid | manual
-	Options            *SavedEROptions     `json:"options,omitempty"`
-	DryRun             bool                `json:"dry_run,omitempty"`
+	Name               string                       `json:"name"`
+	Description        string                       `json:"description,omitempty"`
+	ConnID             string                       `json:"conn_id,omitempty"`
+	Database           string                       `json:"database,omitempty"`
+	Schema             string                       `json:"schema,omitempty"`
+	Driver             string                       `json:"driver,omitempty"`
+	CloneFromID        string                       `json:"clone_from_id,omitempty"` // 可选：从已有 ER 图克隆再叠加本次编辑
+	IntrospectAll      *bool                        `json:"introspect_all,omitempty"`
+	IntrospectTables   []string                     `json:"introspect_tables,omitempty"`
+	ExternalTables     []ERExternalTableSourceInput `json:"external_tables,omitempty"` // 可选：跨库/跨连接只读外部引用表源列表
+	IncludePhysicalFKs *bool                        `json:"include_physical_fks,omitempty"`
+	DraftTables        []ERDraftTableInput          `json:"draft_tables,omitempty"`
+	Relations          []ERRelationInput            `json:"relations,omitempty"`
+	Annotations        []ERAnnotationInput          `json:"annotations,omitempty"`
+	NodeStyles         []ERNodeStyleInput           `json:"node_styles,omitempty"`
+	LayoutMode         string                       `json:"layout_mode,omitempty"` // auto(默认) | grid | manual
+	Options            *SavedEROptions              `json:"options,omitempty"`
+	DryRun             bool                         `json:"dry_run,omitempty"`
 }
 
 // PatchERRequest 面向业务自然键的幂等增量修改 ER 关系图请求
 type PatchERRequest struct {
-	DiagramID           string              `json:"diagram_id"`
-	ExpectedUpdatedAtMs int64               `json:"expected_updated_at_ms,omitempty"`
-	ChangeSummary       string              `json:"change_summary,omitempty"`
-	Name                *string             `json:"name,omitempty"`
-	Description         *string             `json:"description,omitempty"`
-	ConnID              *string             `json:"conn_id,omitempty"`  // 可选：为无连接设计草稿图后绑定数据库连接（或切换连接）
-	Database            *string             `json:"database,omitempty"` // 可选：后绑定或更新归属数据库名
-	Schema              *string             `json:"schema,omitempty"`   // 可选：后绑定或更新归属默认模式名
-	Driver              *string             `json:"driver,omitempty"`
-	RefreshFromDB       bool                `json:"refresh_from_db,omitempty"`
-	AddIntrospectTables []string            `json:"add_introspect_tables,omitempty"`
-	UpsertDraftTables   []ERDraftTableInput `json:"upsert_draft_tables,omitempty"`
-	RemoveTables        []string            `json:"remove_tables,omitempty"`
-	MoveOrStyleNodes    []ERNodeStyleInput  `json:"move_or_style_nodes,omitempty"`
-	UpsertRelations     []ERRelationInput   `json:"upsert_relations,omitempty"`
-	RemoveRelationIDs   []string            `json:"remove_relation_ids,omitempty"`
-	UpsertAnnotations   []ERAnnotationInput `json:"upsert_annotations,omitempty"`
-	RemoveAnnotationIDs []string            `json:"remove_annotation_ids,omitempty"`
-	Relayout            bool                `json:"relayout,omitempty"`
-	LayoutMode          string              `json:"layout_mode,omitempty"` // auto | grid | manual
-	Options             *SavedEROptions     `json:"options,omitempty"`
-	DryRun              bool                `json:"dry_run,omitempty"`
+	DiagramID           string                       `json:"diagram_id"`
+	ExpectedUpdatedAtMs int64                        `json:"expected_updated_at_ms,omitempty"`
+	ChangeSummary       string                       `json:"change_summary,omitempty"`
+	Name                *string                      `json:"name,omitempty"`
+	Description         *string                      `json:"description,omitempty"`
+	ConnID              *string                      `json:"conn_id,omitempty"`  // 可选：为无连接设计草稿图后绑定数据库连接（或切换连接）
+	Database            *string                      `json:"database,omitempty"` // 可选：后绑定或更新归属数据库名
+	Schema              *string                      `json:"schema,omitempty"`   // 可选：后绑定或更新归属默认模式名
+	Driver              *string                      `json:"driver,omitempty"`
+	RefreshFromDB       bool                         `json:"refresh_from_db,omitempty"`
+	AddIntrospectTables []string                     `json:"add_introspect_tables,omitempty"`
+	AddExternalTables   []ERExternalTableSourceInput `json:"add_external_tables,omitempty"` // 可选：增量引入跨库/跨连接只读外部引用表
+	UpsertDraftTables   []ERDraftTableInput          `json:"upsert_draft_tables,omitempty"`
+	RemoveTables        []string                     `json:"remove_tables,omitempty"`
+	MoveOrStyleNodes    []ERNodeStyleInput           `json:"move_or_style_nodes,omitempty"`
+	UpsertRelations     []ERRelationInput            `json:"upsert_relations,omitempty"`
+	RemoveRelationIDs   []string                     `json:"remove_relation_ids,omitempty"`
+	UpsertAnnotations   []ERAnnotationInput          `json:"upsert_annotations,omitempty"`
+	RemoveAnnotationIDs []string                     `json:"remove_annotation_ids,omitempty"`
+	Relayout            bool                         `json:"relayout,omitempty"`
+	LayoutMode          string                       `json:"layout_mode,omitempty"` // auto | grid | manual
+	Options             *SavedEROptions              `json:"options,omitempty"`
+	DryRun              bool                         `json:"dry_run,omitempty"`
 }
 
 // ERDiagramStats ER 图统计计数摘要
 type ERDiagramStats struct {
 	TotalTables      int `json:"total_tables"`
 	RealTables       int `json:"real_tables"`
+	ExternalTables   int `json:"external_tables,omitempty"`
 	DraftTables      int `json:"draft_tables"`
 	PhysicalFKs      int `json:"physical_fks"`
 	PlannedFKs       int `json:"planned_fks"`
@@ -351,7 +364,7 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 
-	// 3. 数据库在线自省（保留并强化跨 Schema 批量自省）
+	// 3. 数据库在线自省（保留并强化跨 Schema 批量自省；有 external_tables 时不误拉全主库表）
 	includeFKs := true
 	if req.IncludePhysicalFKs != nil {
 		includeFKs = *req.IncludePhysicalFKs
@@ -359,7 +372,7 @@ func (s *Service) ComposeERDiagram(
 	shouldIntrospect := false
 	if req.IntrospectAll != nil {
 		shouldIntrospect = *req.IntrospectAll
-	} else if connID != "" && len(req.IntrospectTables) == 0 && len(req.DraftTables) == 0 && strings.TrimSpace(req.CloneFromID) == "" {
+	} else if connID != "" && len(req.IntrospectTables) == 0 && len(req.ExternalTables) == 0 && len(req.DraftTables) == 0 && strings.TrimSpace(req.CloneFromID) == "" {
 		shouldIntrospect = true
 	}
 	if connID != "" && (shouldIntrospect || len(req.IntrospectTables) > 0) {
@@ -381,6 +394,17 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 
+	// 3.5 跨库/跨连接外部只读引用表自省（每组独立前置权限/白名单校验，支持同主库源自动归一化）
+	if len(req.ExternalTables) > 0 {
+		extChanges, extWarns, extTrunc, extErr := s.introspectAndMergeExternalSources(ctx, &payload, connID, dbName, defaultSch, req.ExternalTables, access)
+		if extErr != nil {
+			return ERComposeResult{}, extErr
+		}
+		truncated += extTrunc
+		changes = append(changes, extChanges...)
+		warnings = append(warnings, extWarns...)
+	}
+
 	// 4. 合并设计态草稿表（无需已建库，甚至可脱离数据库连接独立建模）
 	for _, dt := range req.DraftTables {
 		nodeID, created, dtWarns, dtErr := upsertDraftTableIntoPayload(&payload, dt, defaultSch, pinnedNodes, relPlaceNode)
@@ -398,8 +422,10 @@ func (s *Service) ComposeERDiagram(
 
 	// 5. 应用针对自省/已有表的样式与位置覆盖
 	for _, st := range req.NodeStyles {
-		if applyNodeStyle(&payload, st, defaultSch, pinnedNodes, relPlaceNode) {
+		if okStyle, amb := applyNodeStyle(&payload, st, dbName, defaultSch, pinnedNodes, relPlaceNode); okStyle {
 			changes = append(changes, "调整表节点样式/位置 "+st.Table)
+		} else if len(amb) > 0 {
+			warnings = append(warnings, formatAmbiguousTableHint("node_styles", st.Table, amb))
 		} else {
 			warnings = append(warnings, fmt.Sprintf("node_styles 引用了不存在的表 %q，已忽略", st.Table))
 		}
@@ -408,7 +434,7 @@ func (s *Service) ComposeERDiagram(
 	// 6. 合并分组框、便签与标注图形（含 attach_to 快捷批注连线）
 	var extraAttachEdges []ERRelationInput
 	for _, ann := range req.Annotations {
-		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, defaultSch, pinnedAnnos, relPlaceAnno)
+		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, dbName, defaultSch, pinnedAnnos, relPlaceAnno)
 		warnings = append(warnings, aWarns...)
 		if attachEdge != nil {
 			extraAttachEdges = append(extraAttachEdges, *attachEdge)
@@ -418,11 +444,11 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 
-	// 7. 合并自定义逻辑关系 / 规划外键 / 批注连线（自动校验列名、精确大小写对齐、去重物理外键）
+	// 7. 合并自定义逻辑关系 / 规划外键 / 批注连线（自动校验列名、跨库重名防歧义、去重物理外键）
 	allRelations := append(req.Relations, extraAttachEdges...)
 	edgeSides := make(map[string][2]string)
 	for _, rel := range allRelations {
-		eid, action, rWarns, rSkip := upsertRelationIntoPayload(&payload, rel, defaultSch)
+		eid, action, rWarns, rSkip := upsertRelationIntoPayload(&payload, rel, dbName, defaultSch)
 		warnings = append(warnings, rWarns...)
 		if rSkip != "" {
 			skipped = append(skipped, rSkip)
@@ -446,7 +472,7 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 	ComputeAutoLayout(&payload, layoutMode, pinnedNodes)
-	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, defaultSch)
+	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, dbName, defaultSch)
 	AutoFitGroupZones(&payload, pinnedAnnos)
 	optimizeAllEdgeHandles(&payload, edgeSides)
 
@@ -651,18 +677,33 @@ func (s *Service) PatchERDiagram(
 			warnings = append(warnings, iWarns...)
 			added := mergeRealNodesIntoPayload(&payload, tbls, true)
 			fkAdded := mergeFKEdgesIntoPayload(&payload, fkEdges)
+			fkAdded += stitchSameScopeFKEdgesInPayload(&payload, existing.ConnID, existing.Database)
 			if added > 0 || fkAdded > 0 {
 				changes = append(changes, fmt.Sprintf("增量自省 %d 张真实表、%d 条物理外键", added, fkAdded))
 			}
 		}
 	}
 
+	// 3.5 增量引入跨库/跨连接外部只读引用表
+	if len(req.AddExternalTables) > 0 {
+		extChanges, extWarns, extTrunc, extErr := s.introspectAndMergeExternalSources(ctx, &payload, existing.ConnID, existing.Database, defaultSch, req.AddExternalTables, access)
+		if extErr != nil {
+			return ERComposeResult{}, extErr
+		}
+		truncated += extTrunc
+		changes = append(changes, extChanges...)
+		warnings = append(warnings, extWarns...)
+	}
+
 	// 4. 增量删除表（自动级联清理悬挂连线与分组 members）
 	if len(req.RemoveTables) > 0 {
 		removedSet := make(map[string]bool)
 		for _, raw := range req.RemoveTables {
-			if nid := resolveTableNodeID(payload, raw, defaultSch); nid != "" {
+			nid, amb := resolveTableNodeIDWithScope(payload, existing.Database, defaultSch, raw)
+			if nid != "" {
 				removedSet[nid] = true
+			} else if len(amb) > 0 {
+				warnings = append(warnings, formatAmbiguousTableHint("remove_tables", raw, amb))
 			} else {
 				warnings = append(warnings, fmt.Sprintf("待删除表 %q 不存在，已忽略", raw))
 			}
@@ -714,8 +755,10 @@ func (s *Service) PatchERDiagram(
 
 	// 6. 调整节点坐标 / 相对位置 / 宽 / 折叠态
 	for _, st := range req.MoveOrStyleNodes {
-		if applyNodeStyle(&payload, st, defaultSch, pinnedNodes, relPlaceNode) {
+		if okStyle, amb := applyNodeStyle(&payload, st, existing.Database, defaultSch, pinnedNodes, relPlaceNode); okStyle {
 			changes = append(changes, "移动/调整表节点 "+st.Table)
+		} else if len(amb) > 0 {
+			warnings = append(warnings, formatAmbiguousTableHint("move_or_style_nodes", st.Table, amb))
 		} else {
 			warnings = append(warnings, fmt.Sprintf("move_or_style_nodes 找不到表 %q，已忽略", st.Table))
 		}
@@ -753,7 +796,7 @@ func (s *Service) PatchERDiagram(
 	// 8. 增改分组/便签/图形标注
 	var extraAttachEdges []ERRelationInput
 	for _, ann := range req.UpsertAnnotations {
-		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, defaultSch, pinnedAnnos, relPlaceAnno)
+		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, existing.Database, defaultSch, pinnedAnnos, relPlaceAnno)
 		warnings = append(warnings, aWarns...)
 		if attachEdge != nil {
 			extraAttachEdges = append(extraAttachEdges, *attachEdge)
@@ -789,7 +832,7 @@ func (s *Service) PatchERDiagram(
 	// 10. 增改自定义连线 / 批注连线
 	edgeSides := make(map[string][2]string)
 	for _, rel := range append(req.UpsertRelations, extraAttachEdges...) {
-		eid, action, rWarns, rSkip := upsertRelationIntoPayload(&payload, rel, defaultSch)
+		eid, action, rWarns, rSkip := upsertRelationIntoPayload(&payload, rel, existing.Database, defaultSch)
 		warnings = append(warnings, rWarns...)
 		if rSkip != "" {
 			skipped = append(skipped, rSkip)
@@ -814,7 +857,7 @@ func (s *Service) PatchERDiagram(
 	} else {
 		placeNewlyAddedNodes(&payload, pinnedNodes)
 	}
-	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, defaultSch)
+	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, existing.Database, defaultSch)
 	AutoFitGroupZones(&payload, pinnedAnnos)
 	optimizeAllEdgeHandles(&payload, edgeSides)
 
@@ -872,6 +915,9 @@ func ComputeERStats(payload SavedERPayload) ERDiagramStats {
 			st.DraftTables++
 		} else {
 			st.RealTables++
+			if IsExternalRefNode(n.Entity) {
+				st.ExternalTables++
+			}
 		}
 	}
 	for _, e := range payload.Edges {
@@ -1391,9 +1437,12 @@ func upsertDraftTableIntoPayload(
 	}
 	nid := makeNodeID(sch, tbl)
 
-	// 查找是否已存在（兼容大小写和裸表名）
+	// 查找是否已存在（仅匹配主库作用域节点，严禁误覆盖跨库外部只读引用表）
 	existIdx := -1
 	for i, n := range payload.Nodes {
+		if IsExternalRefNode(n.Entity) {
+			continue
+		}
 		if strings.EqualFold(n.ID, nid) || (sch == defaultSchema && strings.EqualFold(n.Entity.Table, tbl) && strings.EqualFold(n.Entity.Schema, sch)) {
 			existIdx = i
 			nid = n.ID
@@ -1551,13 +1600,13 @@ func upsertDraftTableIntoPayload(
 func applyNodeStyle(
 	payload *SavedERPayload,
 	st ERNodeStyleInput,
-	defaultSchema string,
+	primaryDatabase, defaultSchema string,
 	pinnedNodes map[string]bool,
 	relPlaceNode map[string]RelativePlacement,
-) bool {
-	nid := resolveTableNodeID(*payload, st.Table, defaultSchema)
+) (bool, []string) {
+	nid, amb := resolveTableNodeIDWithScope(*payload, primaryDatabase, defaultSchema, st.Table)
 	if nid == "" {
-		return false
+		return false, amb
 	}
 	for i := range payload.Nodes {
 		if payload.Nodes[i].ID != nid {
@@ -1579,15 +1628,15 @@ func applyNodeStyle(
 			relPlaceNode[nid] = *st.Place
 			pinnedNodes[nid] = true
 		}
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 func upsertAnnotationIntoPayload(
 	payload *SavedERPayload,
 	in ERAnnotationInput,
-	defaultSchema string,
+	primaryDatabase, defaultSchema string,
 	pinnedAnnos map[string]bool,
 	relPlaceAnno map[string]RelativePlacement,
 ) (string, bool, *ERRelationInput, []string) {
@@ -1610,14 +1659,18 @@ func upsertAnnotationIntoPayload(
 	}
 
 	var warns []string
-	// 解析分组框 members 到真实节点 ID
+	// 解析分组框 members 到真实节点 ID（支持跨库自然键与重名歧义告警）
 	var resolvedMembers []string
 	if len(in.Members) > 0 {
 		seen := make(map[string]bool)
 		for _, m := range in.Members {
-			tid := resolveAnyElementID(*payload, m, defaultSchema)
+			tid, amb := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, m)
 			if tid == "" {
-				warns = append(warns, fmt.Sprintf("分组 %q 的成员 %q 不存在，已忽略", in.Title, m))
+				if len(amb) > 0 {
+					warns = append(warns, formatAmbiguousTableHint(fmt.Sprintf("分组 %q 成员", in.Title), m, amb))
+				} else {
+					warns = append(warns, fmt.Sprintf("分组 %q 的成员 %q 不存在，已忽略", in.Title, m))
+				}
 				continue
 			}
 			if !seen[tid] {
@@ -1719,7 +1772,7 @@ func upsertAnnotationIntoPayload(
 
 	var attachEdge *ERRelationInput
 	if attach := strings.TrimSpace(in.AttachTo); attach != "" {
-		targetID, targetCol := resolveAttachTarget(*payload, attach, defaultSchema)
+		targetID, targetCol, amb := resolveAttachTargetWithScope(*payload, primaryDatabase, defaultSchema, attach)
 		if targetID != "" {
 			if targetCol != "" {
 				ann.Data.TargetColumn = targetCol
@@ -1742,6 +1795,8 @@ func upsertAnnotationIntoPayload(
 				TargetSide:   "auto",
 				PathType:     "bezier",
 			}
+		} else if len(amb) > 0 {
+			warns = append(warns, formatAmbiguousTableHint(fmt.Sprintf("标注 %s attach_to", aid), attach, amb))
 		} else {
 			warns = append(warns, fmt.Sprintf("标注 %s 的 attach_to 目标 %q 不存在", aid, attach))
 		}
@@ -1778,14 +1833,20 @@ func upsertAnnotationIntoPayload(
 func upsertRelationIntoPayload(
 	payload *SavedERPayload,
 	rel ERRelationInput,
-	defaultSchema string,
+	primaryDatabase, defaultSchema string,
 ) (edgeID string, changeMsg string, warnings []string, skipReason string) {
-	srcID := resolveAnyElementID(*payload, rel.Source, defaultSchema)
-	tgtID := resolveAnyElementID(*payload, rel.Target, defaultSchema)
+	srcID, srcAmb := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, rel.Source)
+	tgtID, tgtAmb := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, rel.Target)
 	if srcID == "" {
+		if len(srcAmb) > 0 {
+			return "", "", nil, formatAmbiguousTableHint("连线源对象", rel.Source, srcAmb)
+		}
 		return "", "", nil, fmt.Sprintf("跳过连线：源对象 %q 不存在", rel.Source)
 	}
 	if tgtID == "" {
+		if len(tgtAmb) > 0 {
+			return "", "", nil, formatAmbiguousTableHint("连线目标对象", rel.Target, tgtAmb)
+		}
 		return "", "", nil, fmt.Sprintf("跳过连线：目标对象 %q 不存在", rel.Target)
 	}
 
@@ -1884,10 +1945,10 @@ func upsertRelationIntoPayload(
 	if origin == "custom" {
 		if relKind != "planned_fk" {
 			relKind = "logical"
-		} else if !CanHavePhysicalFKBetween(srcNode.Entity, tgtNode.Entity, "", "", "") &&
-			(IsExternalRefNode(srcNode.Entity) || IsExternalRefNode(tgtNode.Entity)) {
+		} else if IsExternalRefNode(srcNode.Entity) || IsExternalRefNode(tgtNode.Entity) {
+			// 任一端为跨库/跨连接外部只读引用表时，强制降级为业务弱关联（logical），避免混入主库外键落库
 			relKind = "logical"
-			warnings = append(warnings, fmt.Sprintf("连线 %s -> %s 跨越不同连接或数据库，已自动降级为业务弱关联（logical）", srcID, tgtID))
+			warnings = append(warnings, fmt.Sprintf("连线 %s -> %s 涉及外部只读引用表，已自动降级为业务弱关联（logical）", srcID, tgtID))
 		}
 	} else {
 		relKind = ""
@@ -2002,13 +2063,14 @@ func applyRelativePlacements(
 	payload *SavedERPayload,
 	relPlaceNode map[string]RelativePlacement,
 	relPlaceAnno map[string]RelativePlacement,
-	defaultSchema string,
+	primaryDatabase, defaultSchema string,
 ) {
 	if len(relPlaceNode) == 0 && len(relPlaceAnno) == 0 {
 		return
 	}
 	resolver := func(raw string) string {
-		return resolveAnyElementID(*payload, raw, defaultSchema)
+		id, _ := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, raw)
+		return id
 	}
 	// 先解析表节点相对位置，再解析标注节点相对位置（便签经常挂在表旁）
 	rectByID := BuildElementRectMap(*payload)
@@ -2050,61 +2112,482 @@ func optimizeAllEdgeHandles(payload *SavedERPayload, edgeSides map[string][2]str
 	}
 }
 
-func resolveTableNodeID(payload SavedERPayload, raw, defaultSchema string) string {
-	key := strings.TrimSpace(raw)
-	if key == "" {
-		return ""
-	}
-	for _, n := range payload.Nodes {
-		if strings.EqualFold(n.ID, key) {
-			return n.ID
+// introspectAndMergeExternalSources 逐组校验权限/白名单后自省跨库/跨连接外部表并合并进画布（同主库源自动归一化为主库表，单源最多 50 表防拉爆）
+func (s *Service) introspectAndMergeExternalSources(
+	ctx context.Context,
+	payload *SavedERPayload,
+	primaryConnID, primaryDatabase, primarySchema string,
+	sources []ERExternalTableSourceInput,
+	access storage.ERDiagramAccessContext,
+) ([]string, []string, int, error) {
+	const maxExternalIntrospectAll = 50
+	var changes, warnings []string
+	totalTrunc := 0
+
+	for idx, src := range sources {
+		effConnID := strings.TrimSpace(src.ConnID)
+		if effConnID == "" {
+			effConnID = strings.TrimSpace(primaryConnID)
 		}
-	}
-	if defaultSchema != "" && !strings.Contains(key, ".") {
-		withSch := defaultSchema + "." + key
-		for _, n := range payload.Nodes {
-			if strings.EqualFold(n.ID, withSch) {
-				return n.ID
+		if effConnID == "" {
+			return nil, nil, 0, core.NewError(core.CodeBadRequest,
+				fmt.Sprintf("external_tables[%d] 缺少 conn_id（当 ER 图未绑定顶层主连接时，每组跨库表源必须显式传入 conn_id）", idx), nil)
+		}
+
+		// 前置强鉴权（即使 dry_run=true 也绝不允许绕过白名单或探测他人私有连接）
+		if access.RestrictConnScope && len(access.AllowedConnIDs) > 0 {
+			if _, ok := access.AllowedConnIDs[effConnID]; !ok {
+				return nil, nil, 0, core.NewError(core.CodeForbidden, "外部连接 "+effConnID+" 不在当前允许访问的白名单中", nil)
 			}
 		}
-	}
-	// 支持跨库外来表自然键：<source_database>.<table> 或 <source_database>.<schema>.<table>
-	for _, n := range payload.Nodes {
-		db := strings.TrimSpace(n.Entity.SourceDatabase)
-		if db == "" {
+		okAcc, accErr := s.store.CanUserAccessConnection(ctx, effConnID, access.UserID, access.IncludeAll)
+		if accErr != nil {
+			return nil, nil, 0, accErr
+		}
+		if !okAcc {
+			return nil, nil, 0, core.NewError(core.CodeForbidden, "无权访问目标私有数据库连接: "+effConnID, nil)
+		}
+		prof, gErr := s.store.GetConnection(ctx, effConnID)
+		if gErr != nil {
+			return nil, nil, 0, gErr
+		}
+
+		effDB := strings.TrimSpace(src.Database)
+		if effDB == "" {
+			effDB = strings.TrimSpace(prof.Database)
+		}
+		effSchema := strings.TrimSpace(src.Schema)
+
+		introspectAll := src.IntrospectAll != nil && *src.IntrospectAll
+		if len(src.Tables) == 0 && !introspectAll {
+			warnings = append(warnings, fmt.Sprintf("external_tables[%d] (%s/%s) 未指定 tables 且未开启 introspect_all=true，已跳过（为防大库拉爆默认不自动全库自省）",
+				idx, prof.Name, effDB))
 			continue
 		}
-		if strings.EqualFold(db+"."+n.Entity.Table, key) {
-			return n.ID
+
+		includeFKs := true
+		if src.IncludePhysicalFKs != nil {
+			includeFKs = *src.IncludePhysicalFKs
 		}
-		if n.Entity.Schema != "" && strings.EqualFold(db+"."+n.Entity.Schema+"."+n.Entity.Table, key) {
-			return n.ID
+
+		sameAsPrimary := strings.TrimSpace(primaryConnID) != "" &&
+			strings.EqualFold(effConnID, strings.TrimSpace(primaryConnID)) &&
+			strings.EqualFold(effDB, strings.TrimSpace(primaryDatabase))
+
+		// 打开目标短命会话按需自省
+		openRes, oErr := s.sessions.Open(ctx, session.OpenOptions{
+			ConnID:   effConnID,
+			Database: effDB,
+			Mode:     session.ModeEphemeral,
+		})
+		if oErr != nil {
+			return nil, nil, 0, core.NewError(core.CodeConnFailed,
+				fmt.Sprintf("连接外部库 %s/%s 自省表结构失败: %v", prof.Name, effDB, oErr), oErr)
 		}
-	}
-	// 最后回退按裸表名匹配（唯一命中时返回）
-	var matched string
-	for _, n := range payload.Nodes {
-		if strings.EqualFold(n.Entity.Table, key) {
-			if matched != "" {
-				return matched
+
+		var allSchemas []catalog.TableSchema
+		if introspectAll && len(src.Tables) == 0 {
+			tsList, trunc, lErr := s.introspectBatchWithMeta(ctx, openRes.SessionID, effSchema, nil, maxExternalIntrospectAll)
+			_ = s.sessions.Close(context.Background(), openRes.SessionID)
+			if lErr != nil {
+				return nil, nil, 0, lErr
 			}
-			matched = n.ID
+			allSchemas = tsList
+			totalTrunc += trunc
+			if trunc > 0 {
+				warnings = append(warnings, fmt.Sprintf("外部库 %s/%s 表数量较多，已按安全上限（%d 表）截断 %d 张，建议显式指定 tables",
+					prof.Name, effDB, maxExternalIntrospectAll, trunc))
+			}
+		} else {
+			for _, raw := range src.Tables {
+				t := strings.TrimSpace(raw)
+				if t == "" {
+					continue
+				}
+				sch := effSchema
+				tbl := t
+				if dot := strings.IndexByte(t, '.'); dot > 0 {
+					sch = strings.TrimSpace(t[:dot])
+					tbl = strings.TrimSpace(t[dot+1:])
+				}
+				ts, tErr := s.catalog.IntrospectTable(ctx, openRes.SessionID, sch, tbl)
+				if (tErr != nil || ts == nil) && sch != "" {
+					ts, tErr = s.catalog.IntrospectTable(ctx, openRes.SessionID, "", tbl)
+				}
+				if tErr != nil || ts == nil {
+					warnings = append(warnings, fmt.Sprintf("外部库 %s/%s 中未找到表 %s，已跳过", prof.Name, effDB, makeNodeID(sch, tbl)))
+					continue
+				}
+				allSchemas = append(allSchemas, *ts)
+			}
+			_ = s.sessions.Close(context.Background(), openRes.SessionID)
 		}
+
+		if len(allSchemas) == 0 {
+			continue
+		}
+
+		diag := BuildERDiagram(effDB, effSchema, allSchemas)
+		if sameAsPrimary {
+			// 与主库完全同源：自动归一化为主库普通实表，杜绝双节点分裂与误跳 DiffERWithDB
+			added := mergeRealNodesIntoPayload(payload, diag.Nodes, true)
+			fkAdded := 0
+			if includeFKs {
+				fkAdded = mergeFKEdgesIntoPayload(payload, diag.Edges)
+				fkAdded += stitchSameScopeFKEdgesInPayload(payload, primaryConnID, primaryDatabase)
+			}
+			warnings = append(warnings, fmt.Sprintf("外部表源 %s/%s 与主库作用域一致，已自动归一化为主库真实表（%d 表）", prof.Name, effDB, added))
+			if added > 0 || fkAdded > 0 {
+				changes = append(changes, fmt.Sprintf("归一化纳入 %d 张主库表、%d 条物理外键", added, fkAdded))
+			}
+			continue
+		}
+
+		// 跨库/跨连接外部只读引用表：注入 Source* 元数据与 ext: 命名空间 ID
+		idMap := make(map[string]string, len(diag.Nodes))
+		extNodes := make([]ERNode, 0, len(diag.Nodes))
+		for _, n := range diag.Nodes {
+			extID := MakeExternalNodeID(effConnID, effDB, n.Schema, n.Table)
+			idMap[n.ID] = extID
+			n.ID = extID
+			n.IsDraft = false
+			n.SourceConnID = effConnID
+			n.SourceConnName = prof.Name
+			n.SourceDriver = string(prof.Driver)
+			n.SourceDatabase = effDB
+			extNodes = append(extNodes, n)
+		}
+		added := mergeRealNodesIntoPayload(payload, extNodes, true)
+		fkAdded := 0
+		if includeFKs {
+			remappedEdges := make([]EREdge, 0, len(diag.Edges))
+			for _, fk := range diag.Edges {
+				sID, ok1 := idMap[fk.SourceNodeID]
+				tID, ok2 := idMap[fk.TargetNodeID]
+				if !ok1 || !ok2 {
+					continue
+				}
+				fk.SourceNodeID = sID
+				fk.TargetNodeID = tID
+				remappedEdges = append(remappedEdges, fk)
+			}
+			fkAdded = mergeFKEdgesIntoPayload(payload, remappedEdges)
+			fkAdded += stitchSameScopeFKEdgesInPayload(payload, primaryConnID, primaryDatabase)
+		}
+		label := prof.Name
+		if effDB != "" {
+			label += "/" + effDB
+		}
+		changes = append(changes, fmt.Sprintf("跨库引入 [%s] %d 张外部只读引用表（%d 条同源物理外键）", label, added, fkAdded))
 	}
-	return matched
+	return changes, warnings, totalTrunc, nil
 }
 
-func resolveAnyElementID(payload SavedERPayload, raw, defaultSchema string) string {
-	if tid := resolveTableNodeID(payload, raw, defaultSchema); tid != "" {
-		return tid
+// stitchSameScopeFKEdgesInPayload 基于画布内各实表的 ERNode.ForeignKeys 内存 O(V) 补全同源组内缺失的物理外键蓝线（支持分批增量加表）
+func stitchSameScopeFKEdgesInPayload(payload *SavedERPayload, primaryConnID, primaryDatabase string) int {
+	type scopeKey struct {
+		connID string
+		db     string
+	}
+	byScope := make(map[scopeKey]map[string]string)
+	for _, n := range payload.Nodes {
+		if n.Entity.IsDraft {
+			continue
+		}
+		cid, db, _ := EffectiveNodeScope(n.Entity, primaryConnID, primaryDatabase, "")
+		sk := scopeKey{connID: strings.ToLower(cid), db: strings.ToLower(db)}
+		m := byScope[sk]
+		if m == nil {
+			m = make(map[string]string)
+			byScope[sk] = m
+		}
+		tblLow := strings.ToLower(n.Entity.Table)
+		if sch := strings.ToLower(strings.TrimSpace(n.Entity.Schema)); sch != "" {
+			m[sch+"."+tblLow] = n.ID
+		}
+		if _, exists := m[tblLow]; !exists {
+			m[tblLow] = n.ID
+		}
+	}
+
+	var candidates []EREdge
+	seq := 0
+	for _, n := range payload.Nodes {
+		if n.Entity.IsDraft || len(n.Entity.ForeignKeys) == 0 {
+			continue
+		}
+		cid, db, _ := EffectiveNodeScope(n.Entity, primaryConnID, primaryDatabase, "")
+		sk := scopeKey{connID: strings.ToLower(cid), db: strings.ToLower(db)}
+		scopeMap := byScope[sk]
+		if len(scopeMap) == 0 {
+			continue
+		}
+		for _, fk := range n.Entity.ForeignKeys {
+			refTbl := strings.ToLower(strings.TrimSpace(fk.RefTable))
+			if refTbl == "" {
+				continue
+			}
+			refSch := strings.ToLower(strings.TrimSpace(fk.RefSchema))
+			if refSch == "" {
+				refSch = strings.ToLower(strings.TrimSpace(n.Entity.Schema))
+			}
+			tgtID := ""
+			if refSch != "" {
+				tgtID = scopeMap[refSch+"."+refTbl]
+			}
+			if tgtID == "" {
+				tgtID = scopeMap[refTbl]
+			}
+			if tgtID == "" {
+				continue
+			}
+			seq++
+			candidates = append(candidates, EREdge{
+				ID:           fmt.Sprintf("fk-stitch-%d-%s-%s", seq, n.ID, tgtID),
+				Name:         fk.Name,
+				SourceNodeID: n.ID,
+				SourceColumn: strings.Join(fk.Columns, ","),
+				TargetNodeID: tgtID,
+				TargetColumn: strings.Join(fk.RefColumns, ","),
+				OnDelete:     fk.OnDelete,
+				OnUpdate:     fk.OnUpdate,
+			})
+		}
+	}
+	if len(candidates) == 0 {
+		return 0
+	}
+	return mergeFKEdgesIntoPayload(payload, candidates)
+}
+
+func formatNodeDisambiguationLabel(n SavedERNode, primaryDatabase string) string {
+	if IsExternalRefNode(n.Entity) {
+		db := strings.TrimSpace(n.Entity.SourceDatabase)
+		sch := strings.TrimSpace(n.Entity.Schema)
+		key := n.Entity.Table
+		if sch != "" {
+			key = sch + "." + key
+		}
+		if db != "" {
+			key = db + "." + key
+		}
+		badge := FormatNodeSourceBadge(n.Entity, "")
+		if badge != "" {
+			return fmt.Sprintf("%s (外部库 %s，底层ID: %s)", key, badge, n.ID)
+		}
+		return fmt.Sprintf("%s (外部表，底层ID: %s)", key, n.ID)
+	}
+	if strings.TrimSpace(primaryDatabase) != "" {
+		return fmt.Sprintf("%s.%s (主库，或写 local.%s)", primaryDatabase, n.ID, n.ID)
+	}
+	return fmt.Sprintf("local.%s (主库)", n.ID)
+}
+
+func formatAmbiguousTableHint(contextLabel, raw string, candidates []string) string {
+	return fmt.Sprintf("%s %q 存在跨库重名歧义，已拒绝自动匹配以防错连；请改用带库名前缀的自然键：[%s]",
+		contextLabel, raw, strings.Join(candidates, ", "))
+}
+
+// resolveTableNodeIDWithScope 确定性 4 级自然键解析器（杜绝跨库同名表静默错连）：
+// P1: ext: 底层精确 ID；
+// P2: 连接+库限定 (<connName|connID>.<db>.[<schema>.]<table> 或 <connName|connID>/<db>.[<schema>.]<table>)；
+// P3: 库级/主库作用域限定 (<db>.[<schema>.]<table>、local.[<schema>.]<table>、主库 <schema>.<table>)；
+// P4: 唯一裸表名（跨库同名冲突时一律返回空 + 候选列表，绝不瞎猜）。
+func resolveTableNodeIDWithScope(payload SavedERPayload, primaryDatabase, defaultSchema, raw string) (string, []string) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", nil
+	}
+	low := strings.ToLower(key)
+
+	// P1: 显式底层 ext: ID 精确匹配
+	if strings.HasPrefix(low, "ext:") {
+		for _, n := range payload.Nodes {
+			if strings.EqualFold(n.ID, key) {
+				return n.ID, nil
+			}
+		}
+		return "", nil
+	}
+
+	collectUniqueOrAmbiguous := func(hits []SavedERNode) (string, []string) {
+		if len(hits) == 0 {
+			return "", nil
+		}
+		if len(hits) == 1 {
+			return hits[0].ID, nil
+		}
+		cands := make([]string, 0, len(hits))
+		for _, h := range hits {
+			cands = append(cands, formatNodeDisambiguationLabel(h, primaryDatabase))
+		}
+		return "", cands
+	}
+
+	// P2: 含 "/" 或 ≥3 段的连接限定自然键（如 prod/shop.users、prod.shop.users、prod.shop.public.users）
+	if slash := strings.IndexByte(key, '/'); slash > 0 && slash < len(key)-1 {
+		connPart := strings.TrimSpace(key[:slash])
+		rest := strings.TrimSpace(key[slash+1:])
+		var hits []SavedERNode
+		for _, n := range payload.Nodes {
+			if !IsExternalRefNode(n.Entity) {
+				continue
+			}
+			if !strings.EqualFold(n.Entity.SourceConnName, connPart) && !strings.EqualFold(n.Entity.SourceConnID, connPart) {
+				continue
+			}
+			db := strings.TrimSpace(n.Entity.SourceDatabase)
+			sch := strings.TrimSpace(n.Entity.Schema)
+			tbl := n.Entity.Table
+			if (db != "" && strings.EqualFold(db+"."+tbl, rest)) ||
+				(db != "" && sch != "" && strings.EqualFold(db+"."+sch+"."+tbl, rest)) ||
+				(db == "" && (strings.EqualFold(tbl, rest) || (sch != "" && strings.EqualFold(sch+"."+tbl, rest)))) {
+				hits = append(hits, n)
+			}
+		}
+		if len(hits) > 0 {
+			return collectUniqueOrAmbiguous(hits)
+		}
+	}
+
+	if strings.Contains(key, ".") {
+		parts := strings.Split(key, ".")
+		// P2b: <connName|connID>.<db>.<table> 或 <connName|connID>.<db>.<schema>.<table>
+		if len(parts) >= 3 {
+			connPart := strings.TrimSpace(parts[0])
+			rest := strings.Join(parts[1:], ".")
+			var hits []SavedERNode
+			for _, n := range payload.Nodes {
+				if !IsExternalRefNode(n.Entity) {
+					continue
+				}
+				if !strings.EqualFold(n.Entity.SourceConnName, connPart) && !strings.EqualFold(n.Entity.SourceConnID, connPart) {
+					continue
+				}
+				db := strings.TrimSpace(n.Entity.SourceDatabase)
+				sch := strings.TrimSpace(n.Entity.Schema)
+				tbl := n.Entity.Table
+				if (db != "" && strings.EqualFold(db+"."+tbl, rest)) ||
+					(db != "" && sch != "" && strings.EqualFold(db+"."+sch+"."+tbl, rest)) {
+					hits = append(hits, n)
+				}
+			}
+			if len(hits) > 0 {
+				return collectUniqueOrAmbiguous(hits)
+			}
+		}
+
+		// P3a: 虚拟前缀 local.<table> 或 local.<schema>.<table> 显式指代主库表（解决无库名草稿图重名死锁）
+		if strings.EqualFold(strings.TrimSpace(parts[0]), "local") && len(parts) >= 2 {
+			rest := strings.Join(parts[1:], ".")
+			var hits []SavedERNode
+			for _, n := range payload.Nodes {
+				if IsExternalRefNode(n.Entity) {
+					continue
+				}
+				if strings.EqualFold(n.ID, rest) ||
+					strings.EqualFold(n.Entity.Table, rest) ||
+					(n.Entity.Schema != "" && strings.EqualFold(n.Entity.Schema+"."+n.Entity.Table, rest)) {
+					hits = append(hits, n)
+				}
+			}
+			if len(hits) > 0 {
+				return collectUniqueOrAmbiguous(hits)
+			}
+		}
+
+		// P3b: 库级/模式级限定匹配（对称支持主库 <primaryDatabase>.<table>、外部库 <source_database>.<table> 与主库跨模式 <schema>.<table>）
+		var hits []SavedERNode
+		pDB := strings.TrimSpace(primaryDatabase)
+		for _, n := range payload.Nodes {
+			if IsExternalRefNode(n.Entity) {
+				db := strings.TrimSpace(n.Entity.SourceDatabase)
+				sch := strings.TrimSpace(n.Entity.Schema)
+				if db != "" && strings.EqualFold(db+"."+n.Entity.Table, key) {
+					hits = append(hits, n)
+					continue
+				}
+				if db != "" && sch != "" && strings.EqualFold(db+"."+sch+"."+n.Entity.Table, key) {
+					hits = append(hits, n)
+					continue
+				}
+				continue
+			}
+			// 主库表支持 <schema>.<table>、n.ID、以及 <primaryDatabase>.[<schema>.]<table>
+			if strings.EqualFold(n.ID, key) || (n.Entity.Schema != "" && strings.EqualFold(n.Entity.Schema+"."+n.Entity.Table, key)) {
+				hits = append(hits, n)
+				continue
+			}
+			if pDB != "" {
+				if strings.EqualFold(pDB+"."+n.Entity.Table, key) ||
+					(n.Entity.Schema != "" && strings.EqualFold(pDB+"."+n.Entity.Schema+"."+n.Entity.Table, key)) {
+					hits = append(hits, n)
+					continue
+				}
+			}
+		}
+		if len(hits) > 0 {
+			return collectUniqueOrAmbiguous(hits)
+		}
+		return "", nil
+	}
+
+	// P4: 裸表名匹配 —— 扫描全图全部同名表，杜绝主库静默劫持或外部库多命中错连
+	var allBareHits []SavedERNode
+	for _, n := range payload.Nodes {
+		if strings.EqualFold(n.Entity.Table, key) {
+			allBareHits = append(allBareHits, n)
+		}
+	}
+	if len(allBareHits) == 1 {
+		return allBareHits[0].ID, nil
+	}
+	if len(allBareHits) > 1 {
+		// 仅当全部重名表均为主库表（同库多 Schema，不涉及任何跨库外部引用表）且唯一命中 defaultSchema 时放行兼容
+		allPrimary := true
+		for _, h := range allBareHits {
+			if IsExternalRefNode(h.Entity) {
+				allPrimary = false
+				break
+			}
+		}
+		if allPrimary && defaultSchema != "" {
+			var defHits []SavedERNode
+			for _, h := range allBareHits {
+				if strings.EqualFold(h.Entity.Schema, defaultSchema) {
+					defHits = append(defHits, h)
+				}
+			}
+			if len(defHits) == 1 {
+				return defHits[0].ID, nil
+			}
+		}
+		return collectUniqueOrAmbiguous(allBareHits)
+	}
+	return "", nil
+}
+
+func resolveTableNodeID(payload SavedERPayload, raw, defaultSchema string) string {
+	id, _ := resolveTableNodeIDWithScope(payload, "", defaultSchema, raw)
+	return id
+}
+
+func resolveAnyElementIDWithScope(payload SavedERPayload, primaryDatabase, defaultSchema, raw string) (string, []string) {
+	if tid, amb := resolveTableNodeIDWithScope(payload, primaryDatabase, defaultSchema, raw); tid != "" || len(amb) > 0 {
+		return tid, amb
 	}
 	key := strings.TrimSpace(raw)
 	for _, a := range payload.Annotations {
 		if strings.EqualFold(a.ID, key) || (a.Data.Title != "" && strings.EqualFold(a.Data.Title, key)) {
-			return a.ID
+			return a.ID, nil
 		}
 	}
-	return ""
+	return "", nil
+}
+
+func resolveAnyElementID(payload SavedERPayload, raw, defaultSchema string) string {
+	id, _ := resolveAnyElementIDWithScope(payload, "", defaultSchema, raw)
+	return id
 }
 
 func findTableNode(payload SavedERPayload, nodeID string) (SavedERNode, bool) {
@@ -2210,26 +2693,34 @@ func normalizeZoneStyle(raw string) string {
 	return "box"
 }
 
-// resolveAttachTarget 支持表级（如 orders / public.orders）与字段级（如 orders.status / public.orders.status）附着解析
-func resolveAttachTarget(payload SavedERPayload, attach, defaultSchema string) (targetID string, targetCol string) {
+// resolveAttachTargetWithScope 支持表级（含跨库自然键如 user_db.orders）与字段级（如 user_db.orders.status）附着解析，遇跨库重名返回歧义列表
+func resolveAttachTargetWithScope(payload SavedERPayload, primaryDatabase, defaultSchema, attach string) (targetID string, targetCol string, ambiguous []string) {
 	trimmed := strings.TrimSpace(attach)
 	if trimmed == "" {
-		return "", ""
+		return "", "", nil
 	}
-	if id := resolveAnyElementID(payload, trimmed, defaultSchema); id != "" {
-		return id, ""
+	if id, amb := resolveAnyElementIDWithScope(payload, primaryDatabase, defaultSchema, trimmed); id != "" || len(amb) > 0 {
+		return id, "", amb
 	}
 	if idx := strings.LastIndex(trimmed, "."); idx > 0 && idx < len(trimmed)-1 {
 		tblPart := strings.TrimSpace(trimmed[:idx])
 		colPart := strings.TrimSpace(trimmed[idx+1:])
-		if id := resolveTableNodeID(payload, tblPart, defaultSchema); id != "" {
+		if id, amb := resolveTableNodeIDWithScope(payload, primaryDatabase, defaultSchema, tblPart); id != "" || len(amb) > 0 {
+			if id == "" {
+				return "", "", amb
+			}
 			if node, ok := findTableNode(payload, id); ok {
 				if exact, exists := matchColumnExact(node.Entity.Columns, colPart); exists {
-					return id, exact
+					return id, exact, nil
 				}
 			}
-			return id, colPart
+			return id, colPart, nil
 		}
 	}
-	return "", ""
+	return "", "", nil
+}
+
+func resolveAttachTarget(payload SavedERPayload, attach, defaultSchema string) (targetID string, targetCol string) {
+	id, col, _ := resolveAttachTargetWithScope(payload, "", defaultSchema, attach)
+	return id, col
 }

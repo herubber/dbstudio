@@ -16,9 +16,23 @@ func ERRelativePlaceSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"near": map[string]any{"type": "string", "description": "参照表名或标注 ID"},
+			"near": map[string]any{"type": "string", "description": "参照表名、跨库自然键（如 user_db.users / local.users）或标注 ID"},
 			"side": map[string]any{"type": "string", "enum": []string{"right", "left", "bottom", "top"}},
 			"gap":  map[string]any{"type": "number", "description": "间距像素（默认 80）"},
+		},
+	}
+}
+
+func ERExternalTableSourceItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"conn_id":              map[string]any{"type": "string", "description": "可选：外部数据库连接 ID；留空默认复用图主连接（适合 MySQL/TiDB/PG 同实例跨库）；无主连接时必填"},
+			"database":             map[string]any{"type": "string", "description": "目标数据库名（同连接跨库必填；跨连接留空则取目标连接默认库）"},
+			"schema":               map[string]any{"type": "string", "description": "可选：目标默认模式名（tables 内亦支持 schema.table）"},
+			"tables":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "推荐：按需引入的外部物理表清单"},
+			"introspect_all":       map[string]any{"type": "boolean", "description": "默认 false；显式 true 且 tables 为空时按安全上限最多拉取 50 表"},
+			"include_physical_fks": map[string]any{"type": "boolean", "description": "可选：是否自动提取该外部库组内表间物理外键（默认 true）"},
 		},
 	}
 }
@@ -72,7 +86,7 @@ func ERNodeStyleItemSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"table":        map[string]any{"type": "string"},
+			"table":        map[string]any{"type": "string", "description": "表名或跨库自然键（如 user_db.users / prod/user_db.users / local.users）"},
 			"position":     ERPositionSchema(),
 			"place":        ERRelativePlaceSchema(),
 			"width":        map[string]any{"type": "integer"},
@@ -88,8 +102,8 @@ func ERRelationItemSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"id":            map[string]any{"type": "string"},
-			"source":        map[string]any{"type": "string"},
-			"target":        map[string]any{"type": "string"},
+			"source":        map[string]any{"type": "string", "description": "源表名、跨库自然键（如 order_db.orders / user_db.users / local.users）或标注 ID"},
+			"target":        map[string]any{"type": "string", "description": "目标表名、跨库自然键或标注 ID"},
 			"source_column": map[string]any{"type": "string"},
 			"target_column": map[string]any{"type": "string"},
 			"column_pairs": map[string]any{
@@ -136,8 +150,8 @@ func ERAnnotationItemSchema() map[string]any {
 			"border_style": map[string]any{"type": "string", "enum": []string{"solid", "dashed"}},
 			"font_size":    map[string]any{"type": "string", "enum": []string{"sm", "md", "lg", "xl"}},
 			"align":        map[string]any{"type": "string", "enum": []string{"left", "center", "right"}},
-			"members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"attach_to":    map[string]any{"type": "string", "description": "附着目标表名（如 orders）或字段级写法（如 orders.status）"},
+			"members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "分组框成员表名、跨库自然键（如 user_db.users）或标注 ID"},
+			"attach_to":    map[string]any{"type": "string", "description": "附着目标表名/跨库自然键（如 orders / user_db.users）或字段级写法（如 orders.status / user_db.users.status）"},
 			"enum_items": map[string]any{
 				"type": "array",
 				"items": map[string]any{

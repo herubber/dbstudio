@@ -105,7 +105,7 @@ export function QuickHelpDrawer() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索关键词：时区、墙钟、-480、time_shift、断点、Nginx 重连、回滚..."
+            placeholder="搜索关键词：跨库 ER、从库刷新、落库同步、MCP、时区、墙钟、断点、Nginx 重连..."
             className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
           />
         </div>

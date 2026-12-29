@@ -2993,6 +2993,7 @@ export interface components {
             draft_tables?: components["schemas"]["ERDraftTableInput"][] | null;
             driver?: string;
             dry_run?: boolean;
+            external_tables?: components["schemas"]["ERExternalTableSourceInput"][] | null;
             include_physical_fks?: boolean;
             introspect_all?: boolean;
             introspect_tables?: string[] | null;
@@ -3629,6 +3630,8 @@ export interface components {
             /** Format: int64 */
             enum_cards?: number;
             /** Format: int64 */
+            external_tables?: number;
+            /** Format: int64 */
             groups: number;
             /** Format: int64 */
             logical_relations: number;
@@ -3697,6 +3700,14 @@ export interface components {
             name: string;
             statements?: string[] | null;
             warnings?: string[] | null;
+        };
+        ERExternalTableSourceInput: {
+            conn_id?: string;
+            database?: string;
+            include_physical_fks?: boolean;
+            introspect_all?: boolean;
+            schema?: string;
+            tables?: string[] | null;
         };
         ERGroupOverflowIssue: {
             group_id: string;
@@ -4531,6 +4542,7 @@ export interface components {
             upload_id?: string;
         };
         PatchERRequest: {
+            add_external_tables?: components["schemas"]["ERExternalTableSourceInput"][] | null;
             add_introspect_tables?: string[] | null;
             change_summary?: string;
             conn_id?: string;
