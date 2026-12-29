@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
+  Boxes,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -10,8 +11,6 @@ import {
   Database,
   Eye,
   FilePlus2,
-  Folder,
-  FolderOpen,
   GitBranch,
   KeyRound,
   Layers,
@@ -23,11 +22,16 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
+  ScanEye,
   Search,
+  SquareFunction,
+  Table,
   Table2,
   TableProperties,
   Trash2,
   Unplug,
+  Waypoints,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
@@ -75,6 +79,26 @@ interface DbObjectsCache {
   schemas: SchemaInfo[];
   tablesBySchema: Record<string, TableSummary[]>;
   routinesBySchema: Record<string, RoutineInfo[]>;
+}
+
+/**
+ * 判断目录查询错误是否属于服务端瞬态会话已失效/关闭或底层空闲连接断开，
+ * 命中时可通过静默重开会话并重试一次无感自愈（避免 WS 闪断后刷新目录把 Schema/表清零）。
+ */
+function isRecoverableSessionError(error: unknown): boolean {
+  if (!error) return false;
+  const text = extractApiError(error, '').toLowerCase();
+  return (
+    text.includes('会话不存在') ||
+    text.includes('会话已关闭') ||
+    text.includes('session not found') ||
+    text.includes('session closed') ||
+    text.includes('bad connection') ||
+    text.includes('unexpected eof') ||
+    text.includes('broken pipe') ||
+    text.includes('connection reset') ||
+    text.includes('closed network connection')
+  );
 }
 
 /**
@@ -136,6 +160,14 @@ export function NavigationTree() {
   const [dbsByConn, setDbsByConn] = useState<Record<string, DatabaseInfo[]>>({});
   const [dbObjects, setDbObjects] = useState<Record<string, DbObjectsCache>>({});
   const [tableSchemas, setTableSchemas] = useState<Record<string, TableSchema>>({});
+
+  // 持有最新展开态与缓存引用，避免异步刷新或 effect 回调读取到陈旧闭包
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const dbObjectsRef = useRef(dbObjects);
+  dbObjectsRef.current = dbObjects;
+  const tableSchemasRef = useRef(tableSchemas);
+  tableSchemasRef.current = tableSchemas;
 
   useEffect(() => {
     if (!treeMenu) return;
@@ -339,11 +371,180 @@ export function NavigationTree() {
   const toggleKey = (key: string, force?: boolean) =>
     setExpanded((prev) => ({ ...prev, [key]: force !== undefined ? force : !prev[key] }));
 
+  /** 获取或重建连接级维护会话（仅用于列库与建删库，不占业务库） */
+  const ensureMaintSession = async (
+    conn: ConnectionProfile,
+    forceReopen = false,
+  ): Promise<string | null> => {
+    const connId = conn.conn_id!;
+    if (!forceReopen) {
+      const existing = useWorkbenchStore.getState().connMaintSessions[connId];
+      if (existing) return existing;
+    }
+    const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
+      body: {
+        conn_id: connId,
+        mode: 'maintenance',
+        owner_client_id: streamWS.getClientID() ?? undefined,
+      },
+    });
+    if (error || !data) {
+      toast.error(`连接「${conn.name}」失败`, extractApiError(error));
+      return null;
+    }
+    setConnMaintSession(connId, data.session_id);
+    return data.session_id;
+  };
+
+  /** 在有效维护会话上执行请求；若因 WS 闪断导致服务端瞬态会话已回收，则自动重连并重试一次 */
+  const withValidMaintSession = async <T,>(
+    conn: ConnectionProfile,
+    runner: (sid: string) => Promise<{ data?: T; error?: unknown }>,
+  ): Promise<{ data?: T; error?: unknown; sid?: string } | null> => {
+    const sid = await ensureMaintSession(conn, false);
+    if (!sid) return null;
+    const first = await runner(sid);
+    if (!first.error) {
+      return { ...first, sid };
+    }
+    if (!isRecoverableSessionError(first.error)) {
+      return { ...first, sid };
+    }
+    const reopened = await ensureMaintSession(conn, true);
+    if (!reopened) return null;
+    const second = await runner(reopened);
+    return { ...second, sid: reopened };
+  };
+
+  /** 获取或重建数据库级临时浏览会话（ephemeral） */
+  const ensureDbSession = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    forceReopen = false,
+  ): Promise<string | null> => {
+    const connId = conn.conn_id!;
+    const dbKey = `${connId}::${dbName}`;
+    if (!forceReopen) {
+      const existing = useWorkbenchStore.getState().openedDatabases[dbKey]?.sessionId;
+      if (existing) return existing;
+    }
+    const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
+      body: {
+        conn_id: connId,
+        mode: 'ephemeral',
+        database: conn.driver === 'sqlite' ? undefined : dbName,
+        owner_client_id: streamWS.getClientID() ?? undefined,
+      },
+    });
+    if (error || !data) {
+      toast.error(`打开库「${dbName}」失败`, extractApiError(error));
+      return null;
+    }
+    setOpenedDatabase({
+      key: dbKey,
+      connId,
+      database: dbName,
+      sessionId: data.session_id,
+      driver: conn.driver,
+    });
+    return data.session_id;
+  };
+
+  /** 在有效单库浏览会话上执行请求；遇到会话已关闭/过期或底层连接断开时自动重开会话并重试一次 */
+  const withValidDbSession = async <T,>(
+    conn: ConnectionProfile,
+    dbName: string,
+    runner: (sid: string) => Promise<{ data?: T; error?: unknown }>,
+  ): Promise<{ data?: T; error?: unknown; sid?: string } | null> => {
+    const sid = await ensureDbSession(conn, dbName, false);
+    if (!sid) return null;
+    const first = await runner(sid);
+    if (!first.error) {
+      return { ...first, sid };
+    }
+    if (!isRecoverableSessionError(first.error)) {
+      return { ...first, sid };
+    }
+    const reopened = await ensureDbSession(conn, dbName, true);
+    if (!reopened) return null;
+    const second = await runner(reopened);
+    return { ...second, sid: reopened };
+  };
+
+  /** 清理已刷新模式下的表结构缓存；若某些表当前仍处于展开状态，顺手静默拉取最新列结构 */
+  const refreshOrInvalidateTableSchemas = async (
+    sid: string,
+    dbKey: string,
+    schemaName: string,
+    latestTables: TableSummary[],
+  ) => {
+    const prefix = `${dbKey}::${schemaName}::`;
+    const latestNameSet = new Set(latestTables.map((t) => t.name));
+    const curSchemas = tableSchemasRef.current;
+    const curExpanded = expandedRef.current;
+
+    const affectedKeys = Object.keys(curSchemas).filter((k) => k.startsWith(prefix));
+    if (affectedKeys.length === 0) return;
+
+    const expandedTablesToReload: Array<{ tKey: string; tableName: string }> = [];
+    const keysToDelete: string[] = [];
+    const nodesToCollapse: string[] = [];
+
+    for (const tKey of affectedKeys) {
+      const tableName = tKey.slice(prefix.length);
+      const nodeKey = `tbl:${tKey}`;
+      if (!latestNameSet.has(tableName)) {
+        keysToDelete.push(tKey);
+        if (curExpanded[nodeKey]) nodesToCollapse.push(nodeKey);
+      } else if (curExpanded[nodeKey]) {
+        expandedTablesToReload.push({ tKey, tableName });
+      } else {
+        keysToDelete.push(tKey);
+      }
+    }
+
+    if (keysToDelete.length > 0) {
+      setTableSchemas((prev) => {
+        const next = { ...prev };
+        for (const k of keysToDelete) delete next[k];
+        return next;
+      });
+    }
+    if (nodesToCollapse.length > 0) {
+      setExpanded((prev) => {
+        const next = { ...prev };
+        for (const nk of nodesToCollapse) next[nk] = false;
+        return next;
+      });
+    }
+
+    if (expandedTablesToReload.length > 0) {
+      const reloaded = await Promise.all(
+        expandedTablesToReload.map(async ({ tKey, tableName }) => {
+          const res = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+            params: {
+              path: { session_id: sid, table: tableName },
+              query: { schema: schemaName || undefined },
+            },
+          });
+          return { tKey, data: res.data };
+        }),
+      );
+      setTableSchemas((prev) => {
+        const next = { ...prev };
+        for (const item of reloaded) {
+          if (item.data) next[item.tKey] = item.data;
+        }
+        return next;
+      });
+    }
+  };
+
   /** 第 1 级：打开连接（非 SQLite 走 maintenance 维护会话列库，零业务库占用） */
   const handleToggleConnection = async (conn: ConnectionProfile) => {
     const connId = conn.conn_id!;
     const nodeKey = `conn:${connId}`;
-    if (expanded[nodeKey]) {
+    if (expandedRef.current[nodeKey]) {
       toggleKey(nodeKey, false);
       return;
     }
@@ -354,28 +555,19 @@ export function NavigationTree() {
       return;
     }
 
-    if (connMaintSessions[connId] && dbsByConn[connId]) {
+    if (useWorkbenchStore.getState().connMaintSessions[connId] && dbsByConn[connId]) {
       toggleKey(nodeKey, true);
       return;
     }
 
     setLoading(nodeKey, true);
     try {
-      const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
-        body: {
-          conn_id: connId,
-          mode: 'maintenance',
-          owner_client_id: streamWS.getClientID() ?? undefined,
-        },
-      });
-      if (error || !data) {
-        toast.error(`连接「${conn.name}」失败`, extractApiError(error));
-        return;
-      }
-      setConnMaintSession(connId, data.session_id);
-      const dbsRes = await apiClient.GET('/api/v1/sessions/{session_id}/databases', {
-        params: { path: { session_id: data.session_id } },
-      });
+      const dbsRes = await withValidMaintSession(conn, (sid) =>
+        apiClient.GET('/api/v1/sessions/{session_id}/databases', {
+          params: { path: { session_id: sid } },
+        }),
+      );
+      if (!dbsRes) return;
       if (dbsRes.error || !dbsRes.data) {
         toast.error('获取数据库列表失败', extractApiError(dbsRes.error));
         return;
@@ -387,74 +579,228 @@ export function NavigationTree() {
     }
   };
 
-  /** 第 2 级：独立打开单个数据库并懒加载其模式/表/程序体 */
+  /**
+   * 局部刷新指定模式（或无模式库）的表/视图/函数/触发器目录：
+   * 1) 仅更新目标 schema 的缓存，绝不清空同库其他已展开 schema；
+   * 2) 遇到 WS 闪断导致的会话失效时自动重建会话重试；
+   * 3) 任一接口报错时保留原有缓存并弹窗提示，绝不覆写为 0 张表。
+   */
+  const refreshSchemaObjects = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    schemaName: string,
+  ) => {
+    const connId = conn.conn_id!;
+    const dbKey = `${connId}::${dbName}`;
+    const loadKey = schemaName ? `sch:${dbKey}:${schemaName}` : `db:${dbKey}`;
+
+    setLoading(loadKey, true);
+    try {
+      const res = await withValidDbSession(conn, dbName, async (sid) => {
+        const [tblRes, rtRes] = await Promise.all([
+          apiClient.GET('/api/v1/sessions/{session_id}/tables', {
+            params: { path: { session_id: sid }, query: { schema: schemaName || undefined } },
+          }),
+          apiClient.GET('/api/v1/sessions/{session_id}/routines', {
+            params: { path: { session_id: sid }, query: { schema: schemaName || undefined } },
+          }),
+        ]);
+        if (tblRes.error) return { error: tblRes.error };
+        if (rtRes.error) return { error: rtRes.error };
+        return {
+          data: {
+            tables: tblRes.data?.tables ?? [],
+            routines: rtRes.data?.routines ?? [],
+          },
+        };
+      });
+      if (!res) return;
+      if (res.error || !res.data) {
+        toast.error(
+          `刷新${schemaName ? `模式「${schemaName}」` : `数据库「${dbName}」`}目录失败`,
+          extractApiError(res.error),
+        );
+        return;
+      }
+
+      const { tables, routines } = res.data;
+      setDbObjects((prev) => {
+        const cur = prev[dbKey] ?? { schemas: [], tablesBySchema: {}, routinesBySchema: {} };
+        return {
+          ...prev,
+          [dbKey]: {
+            ...cur,
+            tablesBySchema: { ...cur.tablesBySchema, [schemaName]: tables },
+            routinesBySchema: { ...cur.routinesBySchema, [schemaName]: routines },
+          },
+        };
+      });
+      if (res.sid) {
+        await refreshOrInvalidateTableSchemas(res.sid, dbKey, schemaName, tables);
+      }
+    } finally {
+      setLoading(loadKey, false);
+    }
+  };
+
+  /**
+   * 第 2 级：独立打开或整库刷新单个数据库：
+   * - 首次打开：拉取模式列表与默认首模式对象；
+   * - 强制刷新：重新拉取最新模式列表，并并发刷新全部当前已展开的模式，避免清空其他模式缓存；
+   * - 发生会话失效时自动重建会话重试；请求失败时保留现有缓存，防止 Schema 消失或表归零。
+   */
   const openDatabaseNode = async (conn: ConnectionProfile, dbName: string, forceRefresh = false) => {
     const connId = conn.conn_id!;
     const dbKey = `${connId}::${dbName}`;
     const nodeKey = `db:${dbKey}`;
-    if (!forceRefresh && expanded[nodeKey] && dbObjects[dbKey]) {
+    if (!forceRefresh && expandedRef.current[nodeKey] && dbObjectsRef.current[dbKey]) {
       toggleKey(nodeKey, false);
       return;
     }
 
     setLoading(nodeKey, true);
     try {
-      let sid = openedDatabases[dbKey]?.sessionId;
-      if (!sid) {
-        const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
-          body: {
-            conn_id: connId,
-            mode: 'ephemeral',
-            database: conn.driver === 'sqlite' ? undefined : dbName,
-            owner_client_id: streamWS.getClientID() ?? undefined,
-          },
-        });
-        if (error || !data) {
-          toast.error(`打开库「${dbName}」失败`, extractApiError(error));
+      const supportsSchema = dialectSupportsSchema.get(conn.driver) ?? false;
+      let activeSid: string | undefined;
+      let schemas: SchemaInfo[] = [];
+
+      if (supportsSchema) {
+        const schRes = await withValidDbSession(conn, dbName, (sid) =>
+          apiClient.GET('/api/v1/sessions/{session_id}/schemas', {
+            params: { path: { session_id: sid } },
+          }),
+        );
+        if (!schRes) return;
+        if (schRes.error || !schRes.data) {
+          toast.error(`获取库「${dbName}」模式列表失败`, extractApiError(schRes.error));
           return;
         }
-        sid = data.session_id;
-        setOpenedDatabase({
-          key: dbKey,
-          connId,
-          database: dbName,
-          sessionId: sid,
-          driver: conn.driver,
-        });
-      }
-
-      const supportsSchema = dialectSupportsSchema.get(conn.driver) ?? false;
-      let schemas: SchemaInfo[] = [];
-      if (supportsSchema) {
-        const schRes = await apiClient.GET('/api/v1/sessions/{session_id}/schemas', {
-          params: { path: { session_id: sid } },
-        });
-        schemas = schRes.data?.schemas ?? [];
+        activeSid = schRes.sid;
+        schemas = schRes.data.schemas ?? [];
+      } else {
+        const sid = await ensureDbSession(conn, dbName, false);
+        if (!sid) return;
+        activeSid = sid;
       }
 
       const defaultSchema = schemas[0]?.name ?? '';
       if (defaultSchema) {
         setDefaultSchemaForDb(dbKey, defaultSchema);
       }
-      const [tblRes, rtRes] = await Promise.all([
-        apiClient.GET('/api/v1/sessions/{session_id}/tables', {
-          params: { path: { session_id: sid }, query: { schema: defaultSchema || undefined } },
-        }),
-        apiClient.GET('/api/v1/sessions/{session_id}/routines', {
-          params: { path: { session_id: sid }, query: { schema: defaultSchema || undefined } },
-        }),
-      ]);
+
+      // 整库刷新时保留并并发刷新所有当前已展开的模式，避免切回首模式并抹空其他模式
+      let targetSchemas: string[];
+      if (schemas.length > 0) {
+        if (forceRefresh) {
+          const curExpanded = expandedRef.current;
+          const expandedNames = schemas
+            .map((s) => s.name)
+            .filter((name) => Boolean(curExpanded[`sch:${dbKey}:${name}`]));
+          targetSchemas = expandedNames.length > 0 ? expandedNames : [defaultSchema];
+        } else {
+          targetSchemas = [defaultSchema];
+        }
+      } else {
+        targetSchemas = [''];
+      }
+
+      const fetchOneSchema = async (schName: string) => {
+        const res = await withValidDbSession(conn, dbName, async (sid) => {
+          const [tblRes, rtRes] = await Promise.all([
+            apiClient.GET('/api/v1/sessions/{session_id}/tables', {
+              params: { path: { session_id: sid }, query: { schema: schName || undefined } },
+            }),
+            apiClient.GET('/api/v1/sessions/{session_id}/routines', {
+              params: { path: { session_id: sid }, query: { schema: schName || undefined } },
+            }),
+          ]);
+          if (tblRes.error) return { error: tblRes.error };
+          if (rtRes.error) return { error: rtRes.error };
+          return {
+            data: {
+              tables: tblRes.data?.tables ?? [],
+              routines: rtRes.data?.routines ?? [],
+            },
+          };
+        });
+        return { schName, res };
+      };
+
+      const fetchedList = await Promise.all(targetSchemas.map(fetchOneSchema));
+      const succeeded = fetchedList.filter((item) => item.res && !item.res.error && item.res.data);
+      const failed = fetchedList.filter((item) => !item.res || item.res.error || !item.res.data);
+
+      if (succeeded.length === 0 && failed.length > 0) {
+        const firstErr = failed[0]?.res?.error;
+        if (firstErr) {
+          toast.error(`读取库「${dbName}」对象目录失败`, extractApiError(firstErr));
+        }
+        return;
+      }
+
+      if (failed.length > 0) {
+        const failedNames = failed.map((f) => f.schName || dbName).join('、');
+        toast.warning(`部分模式刷新失败（${failedNames}），已保留旧缓存`);
+      }
+
+      const prevCache = dbObjectsRef.current[dbKey];
+      const nextTablesBySchema: Record<string, TableSummary[]> = {};
+      const nextRoutinesBySchema: Record<string, RoutineInfo[]> = {};
+
+      for (const item of succeeded) {
+        nextTablesBySchema[item.schName] = item.res!.data!.tables;
+        nextRoutinesBySchema[item.schName] = item.res!.data!.routines;
+        if (item.res?.sid) activeSid = item.res.sid;
+      }
+      // 部分失败时保留该模式旧缓存，避免静默清空
+      for (const item of failed) {
+        if (prevCache?.tablesBySchema[item.schName]) {
+          nextTablesBySchema[item.schName] = prevCache.tablesBySchema[item.schName]!;
+        }
+        if (prevCache?.routinesBySchema[item.schName]) {
+          nextRoutinesBySchema[item.schName] = prevCache.routinesBySchema[item.schName]!;
+        }
+      }
 
       setDbObjects((prev) => ({
         ...prev,
         [dbKey]: {
           schemas,
-          tablesBySchema: { [defaultSchema]: tblRes.data?.tables ?? [] },
-          routinesBySchema: { [defaultSchema]: rtRes.data?.routines ?? [] },
+          tablesBySchema: nextTablesBySchema,
+          routinesBySchema: nextRoutinesBySchema,
         },
       }));
+
+      // 同步更新或清理对应表结构缓存
+      if (activeSid) {
+        const refreshedSet = new Set(succeeded.map((s) => s.schName));
+        await Promise.all(
+          succeeded.map((item) =>
+            refreshOrInvalidateTableSchemas(activeSid!, dbKey, item.schName, item.res!.data!.tables),
+          ),
+        );
+        // 清理已折叠但曾经缓存过的旧表结构，避免下次展开时看到陈旧列
+        const dbPrefix = `${dbKey}::`;
+        setTableSchemas((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const k of Object.keys(next)) {
+            if (!k.startsWith(dbPrefix)) continue;
+            const rest = k.slice(dbPrefix.length);
+            const sep = rest.indexOf('::');
+            const sch = sep >= 0 ? rest.slice(0, sep) : '';
+            if (!refreshedSet.has(sch)) {
+              delete next[k];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
       toggleKey(nodeKey, true);
-      if (defaultSchema) {
+      // 仅首次打开库时自动展开默认首模式；强制刷新时尊重用户当前的展开/折叠状态
+      if (!forceRefresh && defaultSchema) {
         toggleKey(`sch:${dbKey}:${defaultSchema}`, true);
       }
     } finally {
@@ -462,38 +808,57 @@ export function NavigationTree() {
     }
   };
 
-  /** 展开指定模式（PG/Kingbase/MSSQL 多模式懒加载） */
-  const handleToggleSchema = async (dbKey: string, schemaName: string) => {
+  /** 展开指定模式（PG/Kingbase/MSSQL 多模式懒加载，带会话自愈与错误保护） */
+  const handleToggleSchema = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    dbKey: string,
+    schemaName: string,
+  ) => {
     const nodeKey = `sch:${dbKey}:${schemaName}`;
-    if (expanded[nodeKey]) {
+    if (expandedRef.current[nodeKey]) {
       toggleKey(nodeKey, false);
       return;
     }
-    const opened = openedDatabases[dbKey];
-    if (!opened) return;
-    if (dbObjects[dbKey]?.tablesBySchema[schemaName]) {
+    if (dbObjectsRef.current[dbKey]?.tablesBySchema[schemaName]) {
       toggleKey(nodeKey, true);
       return;
     }
 
     setLoading(nodeKey, true);
     try {
-      const [tblRes, rtRes] = await Promise.all([
-        apiClient.GET('/api/v1/sessions/{session_id}/tables', {
-          params: { path: { session_id: opened.sessionId }, query: { schema: schemaName } },
-        }),
-        apiClient.GET('/api/v1/sessions/{session_id}/routines', {
-          params: { path: { session_id: opened.sessionId }, query: { schema: schemaName } },
-        }),
-      ]);
+      const res = await withValidDbSession(conn, dbName, async (sid) => {
+        const [tblRes, rtRes] = await Promise.all([
+          apiClient.GET('/api/v1/sessions/{session_id}/tables', {
+            params: { path: { session_id: sid }, query: { schema: schemaName } },
+          }),
+          apiClient.GET('/api/v1/sessions/{session_id}/routines', {
+            params: { path: { session_id: sid }, query: { schema: schemaName } },
+          }),
+        ]);
+        if (tblRes.error) return { error: tblRes.error };
+        if (rtRes.error) return { error: rtRes.error };
+        return {
+          data: {
+            tables: tblRes.data?.tables ?? [],
+            routines: rtRes.data?.routines ?? [],
+          },
+        };
+      });
+      if (!res) return;
+      if (res.error || !res.data) {
+        toast.error(`加载模式「${schemaName}」对象失败`, extractApiError(res.error));
+        return;
+      }
+
       setDbObjects((prev) => {
         const cur = prev[dbKey] ?? { schemas: [], tablesBySchema: {}, routinesBySchema: {} };
         return {
           ...prev,
           [dbKey]: {
             ...cur,
-            tablesBySchema: { ...cur.tablesBySchema, [schemaName]: tblRes.data?.tables ?? [] },
-            routinesBySchema: { ...cur.routinesBySchema, [schemaName]: rtRes.data?.routines ?? [] },
+            tablesBySchema: { ...cur.tablesBySchema, [schemaName]: res.data!.tables },
+            routinesBySchema: { ...cur.routinesBySchema, [schemaName]: res.data!.routines },
           },
         };
       });
@@ -503,133 +868,172 @@ export function NavigationTree() {
     }
   };
 
-  /** 表节点真展开：直查权威 TableSchema 展示列/主键/索引/外键/触发器 */
-  const handleToggleTable = async (dbKey: string, schemaName: string, tableName: string) => {
+  /** 表节点真展开：直查权威 TableSchema 展示列/主键/索引/外键/触发器（带会话自愈） */
+  const handleToggleTable = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    dbKey: string,
+    schemaName: string,
+    tableName: string,
+  ) => {
     const tKey = `${dbKey}::${schemaName}::${tableName}`;
     const nodeKey = `tbl:${tKey}`;
-    if (expanded[nodeKey]) {
+    if (expandedRef.current[nodeKey]) {
       toggleKey(nodeKey, false);
       return;
     }
-    const opened = openedDatabases[dbKey];
-    if (!opened) return;
-    if (tableSchemas[tKey]) {
+    if (tableSchemasRef.current[tKey]) {
       toggleKey(nodeKey, true);
       return;
     }
 
     setLoading(nodeKey, true);
     try {
-      const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
-        params: {
-          path: { session_id: opened.sessionId, table: tableName },
-          query: { schema: schemaName || undefined },
-        },
-      });
-      if (error || !data) {
-        toast.error(`读取表「${tableName}」结构失败`, extractApiError(error));
+      const res = await withValidDbSession(conn, dbName, (sid) =>
+        apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+          params: {
+            path: { session_id: sid, table: tableName },
+            query: { schema: schemaName || undefined },
+          },
+        }),
+      );
+      if (!res) return;
+      if (res.error || !res.data) {
+        toast.error(`读取表「${tableName}」结构失败`, extractApiError(res.error));
         return;
       }
-      setTableSchemas((prev) => ({ ...prev, [tKey]: data }));
+      setTableSchemas((prev) => ({ ...prev, [tKey]: res.data! }));
       toggleKey(nodeKey, true);
     } finally {
       setLoading(nodeKey, false);
     }
   };
 
-  /** 查看任意表/视图/函数/过程/触发器的数据库精确原文源码 */
+  /** 查看任意表/视图/函数/过程/触发器的数据库精确原文源码（带会话自愈） */
   const handleViewSource = async (
-    dbKey: string,
+    conn: ConnectionProfile,
+    dbName: string,
     kind: 'table' | 'view' | 'mview' | 'function' | 'procedure' | 'trigger',
     schemaName: string,
     name: string,
   ) => {
-    const opened = openedDatabases[dbKey];
-    if (!opened) return;
-    const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/source', {
-      params: {
-        path: { session_id: opened.sessionId },
-        query: { kind, name, schema: schemaName || undefined },
-      },
-    });
-    if (error || !data) {
-      toast.error(`读取源码失败 (${name})`, extractApiError(error));
+    const res = await withValidDbSession(conn, dbName, (sid) =>
+      apiClient.GET('/api/v1/sessions/{session_id}/source', {
+        params: {
+          path: { session_id: sid },
+          query: { kind, name, schema: schemaName || undefined },
+        },
+      }),
+    );
+    if (!res) return;
+    if (res.error || !res.data) {
+      toast.error(`读取源码失败 (${name})`, extractApiError(res.error));
       return;
     }
-    openSourceViewer(`${kind.toUpperCase()} · ${schemaName ? `${schemaName}.` : ''}${name}`, opened.driver, data.sql);
+    openSourceViewer(`${kind.toUpperCase()} · ${schemaName ? `${schemaName}.` : ''}${name}`, conn.driver, res.data.sql);
   };
 
-  /** 生成表高频 SQL 模板并发送到新查询页签 */
+  /** 生成表高频 SQL 模板并发送到新查询页签（带会话自愈） */
   const handleQuickTableSQL = async (
     conn: ConnectionProfile,
     dbName: string,
-    dbKey: string,
     schemaName: string,
     tableName: string,
     templateKind: 'select' | 'insert' | 'update' | 'delete' | 'create',
   ) => {
-    const opened = openedDatabases[dbKey];
-    if (!opened) return;
-    const { data, error } = await apiClient.POST('/api/v1/schema/table/quick-sql', {
-      body: {
-        session_id: opened.sessionId,
-        schema: schemaName || undefined,
-        table: tableName,
-        template_kind: templateKind,
-      },
-    });
-    if (error || !data) {
-      toast.error('生成 SQL 模板失败', extractApiError(error));
+    const res = await withValidDbSession(conn, dbName, (sid) =>
+      apiClient.POST('/api/v1/schema/table/quick-sql', {
+        body: {
+          session_id: sid,
+          schema: schemaName || undefined,
+          table: tableName,
+          template_kind: templateKind,
+        },
+      }),
+    );
+    if (!res) return;
+    if (res.error || !res.data) {
+      toast.error('生成 SQL 模板失败', extractApiError(res.error));
       return;
     }
-    openNewQueryTab(conn, dbName, schemaName, data.sql);
+    openNewQueryTab(conn, dbName, schemaName, res.data.sql);
   };
 
-  /** 一键导出数据字典（Markdown 或离线自包含 HTML） */
+  /** 一键导出数据字典（Markdown 或离线自包含 HTML，带会话自愈） */
   const handleExportDictionary = async (
-    dbKey: string,
+    conn: ConnectionProfile,
+    dbName: string,
     schemaName: string,
     format: 'markdown' | 'html',
   ) => {
-    const opened = openedDatabases[dbKey];
-    if (!opened) {
-      toast.warning('请先点击展开打开该数据库');
-      return;
-    }
     toast.info(`正在生成 ${format === 'html' ? '离线 HTML' : 'Markdown'} 数据字典...`);
-    const { data, error } = await apiClient.POST('/api/v1/schema/dictionary', {
-      body: {
-        session_id: opened.sessionId,
-        schema: schemaName || undefined,
-        format,
-      },
-    });
-    if (error || !data) {
-      toast.error('导出数据字典失败', extractApiError(error));
+    const res = await withValidDbSession(conn, dbName, (sid) =>
+      apiClient.POST('/api/v1/schema/dictionary', {
+        body: {
+          session_id: sid,
+          schema: schemaName || undefined,
+          format,
+        },
+      }),
+    );
+    if (!res) return;
+    if (res.error || !res.data) {
+      toast.error('导出数据字典失败', extractApiError(res.error));
       return;
     }
     const mime = format === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
-    downloadTextFile(data.filename, data.content, mime);
-    toast.success(`已导出数据字典：${data.filename}（共 ${data.table_count} 张表）`);
+    downloadTextFile(res.data.filename, res.data.content, mime);
+    toast.success(`已导出数据字典：${res.data.filename}（共 ${res.data.table_count} 张表）`);
   };
 
-  /** 刷新指定连接的数据库列表 */
-  const refreshConnectionDatabases = async (connId: string) => {
-    const maintSid = connMaintSessions[connId];
-    if (!maintSid) return;
-    const dbsRes = await apiClient.GET('/api/v1/sessions/{session_id}/databases', {
-      params: { path: { session_id: maintSid } },
-    });
-    if (dbsRes.data) {
+  /** 刷新指定连接的数据库列表（维护会话失效时自动重建） */
+  const refreshConnectionDatabases = async (conn: ConnectionProfile) => {
+    const connId = conn.conn_id!;
+    const dbsRes = await withValidMaintSession(conn, (sid) =>
+      apiClient.GET('/api/v1/sessions/{session_id}/databases', {
+        params: { path: { session_id: sid } },
+      }),
+    );
+    if (dbsRes?.data) {
       setDbsByConn((prev) => ({ ...prev, [connId]: dbsRes.data!.databases }));
     }
   };
 
-  // 设计表建表/改表后自动静默刷新当前已打开的数据库对象树
+  /** 打开安全 DDL 运维弹窗前确保具备最新有效会话（防止 WS 闪断后直接弹窗报会话过期） */
+  const openDbObjectOp = async (
+    conn: ConnectionProfile,
+    dbName: string,
+    target: Omit<ObjectOpTarget, 'sessionId' | 'driver' | 'reopenSession'>,
+  ) => {
+    const sid = await ensureDbSession(conn, dbName, false);
+    if (!sid) return;
+    setOpTarget({
+      ...target,
+      sessionId: sid,
+      driver: conn.driver,
+      reopenSession: () => ensureDbSession(conn, dbName, true),
+    });
+  };
+
+  const openMaintObjectOp = async (
+    conn: ConnectionProfile,
+    target: Omit<ObjectOpTarget, 'sessionId' | 'driver' | 'reopenSession'>,
+  ) => {
+    const sid = await ensureMaintSession(conn, false);
+    if (!sid) return;
+    setOpTarget({
+      ...target,
+      sessionId: sid,
+      driver: conn.driver,
+      reopenSession: () => ensureMaintSession(conn, true),
+    });
+  };
+
+  // 设计表建表/改表后自动静默刷新当前已打开的数据库对象树（保留全部已展开模式）
   useEffect(() => {
     if (catalogRefreshNonce === 0) return;
     const conns = connsQuery.data ?? [];
-    for (const opened of Object.values(openedDatabases)) {
+    for (const opened of Object.values(useWorkbenchStore.getState().openedDatabases)) {
       const conn = conns.find((c) => c.conn_id === opened.connId);
       if (conn) {
         void openDatabaseNode(conn, opened.database, true);
@@ -869,8 +1273,8 @@ export function NavigationTree() {
                   label: '新建空白 ER 图（拖表组装）',
                   onClick: () => openERDiagramTab(conn, dbName, schemaName, { startBlank: true }),
                 },
-                { label: '导出数据字典 (离线 HTML)', divider: true, onClick: () => void handleExportDictionary(dbKey, schemaName, 'html') },
-                { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(dbKey, schemaName, 'markdown') },
+                { label: '导出数据字典 (离线 HTML)', divider: true, onClick: () => void handleExportDictionary(conn, dbName, schemaName, 'html') },
+                { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(conn, dbName, schemaName, 'markdown') },
                 {
                   label: '.dbbak 逻辑备份...',
                   divider: true,
@@ -880,7 +1284,7 @@ export function NavigationTree() {
                   label: '跨库在线传输...',
                   onClick: () => openTransferModal({ initialTab: 'transfer', connId: conn.conn_id!, database: dbName, schema: schemaName }),
                 },
-                { label: '刷新表目录', divider: true, onClick: () => void openDatabaseNode(conn, dbName, true) },
+                { label: '刷新表目录', divider: true, onClick: () => void refreshSchemaObjects(conn, dbName, schemaName) },
               ]);
             }}
             className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(tablesCatKey)}`}
@@ -890,11 +1294,7 @@ export function NavigationTree() {
             ) : (
               <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            {tablesOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
-            ) : (
-              <Folder className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
-            )}
+            <Table className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
             <span className="text-xs font-medium text-[var(--text-primary)]">表</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({baseTables.length})</span>
             <button
@@ -948,13 +1348,11 @@ export function NavigationTree() {
                         }}
                         onClick={() => {
                           selectTreeNode(tNodeKey, 'table', conn.conn_id!, dbName, schemaName);
-                          void handleToggleTable(dbKey, schemaName, tbl.name);
+                          void handleToggleTable(conn, dbName, dbKey, schemaName, tbl.name);
                         }}
                         onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, tbl.name)}
                         onContextMenu={(e) => {
                           selectTreeNode(tNodeKey, 'table', conn.conn_id!, dbName, schemaName);
-                          const opened = openedDatabases[dbKey];
-                          if (!opened) return;
                           showTreeMenu(e, [
                             { label: '打开表数据', onClick: () => openTableDataTab(conn, dbName, schemaName, tbl.name) },
                             { label: '可视化设计表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter') },
@@ -996,11 +1394,11 @@ export function NavigationTree() {
                                   },
                                 ]
                               : []),
-                            { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'select') },
-                            { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'insert') },
-                            { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'update') },
-                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, tbl.name, 'create') },
-                            { label: '查看原文源码', onClick: () => void handleViewSource(dbKey, 'table', schemaName, tbl.name) },
+                            { label: '生成 SELECT SQL', divider: true, onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, tbl.name, 'select') },
+                            { label: '生成 INSERT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, tbl.name, 'insert') },
+                            { label: '生成 UPDATE SQL', onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, tbl.name, 'update') },
+                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, tbl.name, 'create') },
+                            { label: '查看原文源码', onClick: () => void handleViewSource(conn, dbName, 'table', schemaName, tbl.name) },
                             {
                               label: '后台流式导出 (Excel/CSV/JSON/SQL)...',
                               divider: true,
@@ -1052,61 +1450,53 @@ export function NavigationTree() {
                               label: '重命名表...',
                               divider: true,
                               onClick: () =>
-                                setOpTarget({
-                                  sessionId: opened.sessionId,
-                                  driver: conn.driver,
+                                void openDbObjectOp(conn, dbName, {
                                   action: 'rename_table',
                                   kind: 'table',
                                   schema: schemaName,
                                   name: tbl.name,
                                   title: `重命名表 ${tbl.name}`,
-                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                  onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                                 }),
                             },
                             {
                               label: '复制表结构...',
                               onClick: () =>
-                                setOpTarget({
-                                  sessionId: opened.sessionId,
-                                  driver: conn.driver,
+                                void openDbObjectOp(conn, dbName, {
                                   action: 'duplicate_table_structure',
                                   kind: 'table',
                                   schema: schemaName,
                                   name: tbl.name,
                                   title: `复制表结构 ${tbl.name}`,
-                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                  onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                                 }),
                             },
                             {
                               label: '清空表数据 (TRUNCATE)',
                               danger: true,
                               onClick: () =>
-                                setOpTarget({
-                                  sessionId: opened.sessionId,
-                                  driver: conn.driver,
+                                void openDbObjectOp(conn, dbName, {
                                   action: 'truncate_table',
                                   kind: 'table',
                                   schema: schemaName,
                                   name: tbl.name,
                                   title: `清空表 ${tbl.name}`,
                                   danger: true,
-                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                  onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                                 }),
                             },
                             {
                               label: '删除表 (DROP TABLE)',
                               danger: true,
                               onClick: () =>
-                                setOpTarget({
-                                  sessionId: opened.sessionId,
-                                  driver: conn.driver,
+                                void openDbObjectOp(conn, dbName, {
                                   action: 'drop_object',
                                   kind: 'table',
                                   schema: schemaName,
                                   name: tbl.name,
                                   title: `删除表 ${tbl.name}`,
                                   danger: true,
-                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                  onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                                 }),
                             },
                           ]);
@@ -1266,30 +1656,26 @@ export function NavigationTree() {
                                         }}
                                         onContextMenu={(e) => {
                                           selectTreeNode(childKey, 'table', conn.conn_id!, dbName, schemaName);
-                                          const opened = openedDatabases[dbKey];
-                                          if (!opened) return;
                                           showTreeMenu(e, [
                                             { label: '打开子分区数据', onClick: () => openTableDataTab(conn, dbName, schemaName, childTbl.name) },
                                             { label: '设计子分区表', onClick: () => openTableDesignerTab(conn, dbName, schemaName, childTbl.name, 'alter') },
                                             { label: '管理父表全部分区', onClick: () => openTableDesignerTab(conn, dbName, schemaName, tbl.name, 'alter', { initialTab: 'partition' }) },
                                             { label: '复制表名（带方言引号）', divider: true, onClick: () => void handleCopyQuotedObjectName(conn.driver, schemaName, childTbl.name, false) },
-                                            { label: '生成 SELECT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, childTbl.name, 'select') },
-                                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, dbKey, schemaName, childTbl.name, 'create') },
+                                            { label: '生成 SELECT SQL', onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, childTbl.name, 'select') },
+                                            { label: '生成 CREATE TABLE DDL', onClick: () => void handleQuickTableSQL(conn, dbName, schemaName, childTbl.name, 'create') },
                                             {
                                               label: '删除子分区 (DROP TABLE)',
                                               divider: true,
                                               danger: true,
                                               onClick: () =>
-                                                setOpTarget({
-                                                  sessionId: opened.sessionId,
-                                                  driver: conn.driver,
+                                                void openDbObjectOp(conn, dbName, {
                                                   action: 'drop_object',
                                                   kind: 'table',
                                                   schema: schemaName,
                                                   name: childTbl.name,
                                                   title: `删除子分区 ${childTbl.name}`,
                                                   danger: true,
-                                                  onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                                  onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                                                 }),
                                             },
                                           ]);
@@ -1395,6 +1781,12 @@ export function NavigationTree() {
               selectTreeNode(viewsCatKey, 'folder', conn.conn_id!, dbName, schemaName);
               toggleCategory(viewsCatKey, viewsOpen);
             }}
+            onContextMenu={(e) => {
+              selectTreeNode(viewsCatKey, 'folder', conn.conn_id!, dbName, schemaName);
+              showTreeMenu(e, [
+                { label: '刷新视图目录', onClick: () => void refreshSchemaObjects(conn, dbName, schemaName) },
+              ]);
+            }}
             className={`flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(viewsCatKey)}`}
           >
             {viewsOpen ? (
@@ -1402,11 +1794,7 @@ export function NavigationTree() {
             ) : (
               <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            {viewsOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            ) : (
-              <Folder className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            )}
+            <ScanEye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className="text-xs font-medium text-[var(--text-primary)]">视图</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({views.length})</span>
           </div>
@@ -1442,11 +1830,9 @@ export function NavigationTree() {
                       onDoubleClick={() => openTableDataTab(conn, dbName, schemaName, v.name)}
                       onContextMenu={(e) => {
                         selectTreeNode(vNodeKey, 'view', conn.conn_id!, dbName, schemaName);
-                        const opened = openedDatabases[dbKey];
-                        if (!opened) return;
                         showTreeMenu(e, [
                           { label: '打开视图数据', onClick: () => openTableDataTab(conn, dbName, schemaName, v.name) },
-                          { label: '查看视图源码', onClick: () => void handleViewSource(dbKey, objKind, schemaName, v.name) },
+                          { label: '查看视图源码', onClick: () => void handleViewSource(conn, dbName, objKind, schemaName, v.name) },
                           {
                             label: '复制视图名（带方言引号）',
                             divider: true,
@@ -1458,16 +1844,14 @@ export function NavigationTree() {
                             danger: true,
                             divider: true,
                             onClick: () =>
-                              setOpTarget({
-                                sessionId: opened.sessionId,
-                                driver: conn.driver,
+                              void openDbObjectOp(conn, dbName, {
                                 action: 'drop_object',
                                 kind: objKind,
                                 schema: schemaName,
                                 name: v.name,
                                 title: `删除视图 ${v.name}`,
                                 danger: true,
-                                onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                                onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                               }),
                           },
                         ]);
@@ -1491,7 +1875,7 @@ export function NavigationTree() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void handleViewSource(dbKey, objKind, schemaName, v.name);
+                          void handleViewSource(conn, dbName, objKind, schemaName, v.name);
                         }}
                         className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                         title="查看视图源码"
@@ -1533,6 +1917,11 @@ export function NavigationTree() {
                       kind: 'procedure',
                     }),
                 },
+                {
+                  label: '刷新函数 / 过程目录',
+                  divider: true,
+                  onClick: () => void refreshSchemaObjects(conn, dbName, schemaName),
+                },
               ]);
             }}
             className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(funcsCatKey)}`}
@@ -1543,11 +1932,7 @@ export function NavigationTree() {
             ) : (
               <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            {funcsOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            ) : (
-              <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            )}
+            <SquareFunction className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             <span className="text-xs font-medium text-[var(--text-primary)] flex-1">函数 / 过程</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({funcs.length})</span>
             <button
@@ -1559,7 +1944,7 @@ export function NavigationTree() {
                   kind: 'function',
                 });
               }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-amber-400 cursor-pointer"
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-elevated)] text-orange-400 cursor-pointer"
               title="新建函数/存储过程"
             >
               <Plus className="w-3 h-3" />
@@ -1603,8 +1988,6 @@ export function NavigationTree() {
                     }
                     onContextMenu={(e) => {
                       selectTreeNode(rtNodeKey, 'routine', conn.conn_id!, dbName, schemaName);
-                      const opened = openedDatabases[dbKey];
-                      if (!opened) return;
                       showTreeMenu(e, [
                         {
                           label: '编辑 / 调试 (Routine Studio)',
@@ -1628,22 +2011,20 @@ export function NavigationTree() {
                               initialPanel: 'debug',
                             }),
                         },
-                        { label: '查看只读源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                        { label: '查看只读源码', onClick: () => void handleViewSource(conn, dbName, rt.kind, schemaName, rt.name) },
                         {
                           label: `删除 ${rt.kind.toUpperCase()}`,
                           danger: true,
                           divider: true,
                           onClick: () =>
-                            setOpTarget({
-                              sessionId: opened.sessionId,
-                              driver: conn.driver,
+                            void openDbObjectOp(conn, dbName, {
                               action: 'drop_object',
                               kind: rt.kind,
                               schema: schemaName,
                               name: rt.name,
                               title: `删除 ${rt.kind} ${rt.name}`,
                               danger: true,
-                              onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                              onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                             }),
                         },
                       ]);
@@ -1651,7 +2032,7 @@ export function NavigationTree() {
                     className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(rtNodeKey)}`}
                     title={rt.signature ? `${rt.signature} — 可拖拽至 SQL 编辑器 / 双击打开程序体编辑与调试工作台` : '可拖拽至 SQL 编辑器 / 双击打开程序体编辑与调试工作台'}
                   >
-                    <Code2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <Code2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                     <span className="truncate flex-1 text-xs">{rt.name}</span>
                     {rt.status === 'INVALID' && (
                       <span className="px-1 rounded text-[9px] bg-red-500/20 text-red-400 font-semibold">
@@ -1686,6 +2067,11 @@ export function NavigationTree() {
                       kind: 'trigger',
                     }),
                 },
+                {
+                  label: '刷新触发器目录',
+                  divider: true,
+                  onClick: () => void refreshSchemaObjects(conn, dbName, schemaName),
+                },
               ]);
             }}
             className={`flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none text-[var(--text-secondary)] ${selectedRowClass(triggersCatKey)}`}
@@ -1696,11 +2082,7 @@ export function NavigationTree() {
             ) : (
               <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            {triggersOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-            ) : (
-              <Folder className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-            )}
+            <Workflow className="w-3.5 h-3.5 text-purple-400 shrink-0" />
             <span className="text-xs font-medium text-[var(--text-primary)]">触发器</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({triggers.length})</span>
           </div>
@@ -1742,8 +2124,6 @@ export function NavigationTree() {
                     }
                     onContextMenu={(e) => {
                       selectTreeNode(trNodeKey, 'trigger', conn.conn_id!, dbName, schemaName);
-                      const opened = openedDatabases[dbKey];
-                      if (!opened) return;
                       showTreeMenu(e, [
                         {
                           label: '编辑触发器 (Routine Studio)',
@@ -1755,22 +2135,20 @@ export function NavigationTree() {
                               oid: rt.oid,
                             }),
                         },
-                        { label: '查看触发器源码', onClick: () => void handleViewSource(dbKey, rt.kind, schemaName, rt.name) },
+                        { label: '查看触发器源码', onClick: () => void handleViewSource(conn, dbName, rt.kind, schemaName, rt.name) },
                         {
                           label: '删除触发器 (DROP TRIGGER)',
                           danger: true,
                           divider: true,
                           onClick: () =>
-                            setOpTarget({
-                              sessionId: opened.sessionId,
-                              driver: conn.driver,
+                            void openDbObjectOp(conn, dbName, {
                               action: 'drop_object',
                               kind: rt.kind,
                               schema: schemaName,
                               name: rt.name,
                               title: `删除触发器 ${rt.name}`,
                               danger: true,
-                              onSuccess: () => void openDatabaseNode(conn, dbName, true),
+                              onSuccess: () => void refreshSchemaObjects(conn, dbName, schemaName),
                             }),
                         },
                       ]);
@@ -1810,11 +2188,7 @@ export function NavigationTree() {
             ) : (
               <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            {erOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            ) : (
-              <Folder className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            )}
+            <Waypoints className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="text-xs font-medium text-[var(--text-primary)]">ER 图</span>
             <span className="text-[10px] text-[var(--text-muted)] font-mono-code">({savedERs.length})</span>
             <button
@@ -2011,7 +2385,6 @@ export function NavigationTree() {
                         },
                       ];
                       if (conn.driver === 'sqlite') {
-                        const sqliteKey = `${connId}::main`;
                         items.push(
                           { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, 'main', '', '', 'create') },
                           { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, 'main', '') },
@@ -2019,8 +2392,8 @@ export function NavigationTree() {
                             label: '新建空白 ER 图（拖表组装）',
                             onClick: () => openERDiagramTab(conn, 'main', '', { startBlank: true }),
                           },
-                          { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(sqliteKey, '', 'markdown') },
-                          { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(sqliteKey, '', 'html') },
+                          { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(conn, 'main', '', 'markdown') },
+                          { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(conn, 'main', '', 'html') },
                           {
                             label: '.dbbak 逻辑备份...',
                             divider: true,
@@ -2050,13 +2423,11 @@ export function NavigationTree() {
                         items.push({
                           label: '新建数据库...',
                           onClick: () =>
-                            setOpTarget({
-                              sessionId: connMaintSessions[connId]!,
-                              driver: conn.driver,
+                            void openMaintObjectOp(conn, {
                               action: 'create_database',
                               name: '',
                               title: `在「${conn.name}」新建数据库`,
-                              onSuccess: () => void refreshConnectionDatabases(connId),
+                              onSuccess: () => void refreshConnectionDatabases(conn),
                             }),
                         });
                       }
@@ -2193,7 +2564,7 @@ export function NavigationTree() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleExportDictionary(`${connId}::main`, '', 'html')}
+                          onClick={() => void handleExportDictionary(conn, 'main', '', 'html')}
                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
                           title="导出离线 HTML 数据字典"
                         >
@@ -2249,8 +2620,8 @@ export function NavigationTree() {
                                     label: '新建空白 ER 图（拖表组装）',
                                     onClick: () => openERDiagramTab(conn, db.name, defSchema, { startBlank: true }),
                                   },
-                                  { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, defSchema, 'markdown') },
-                                  { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, defSchema, 'html') },
+                                  { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(conn, db.name, defSchema, 'markdown') },
+                                  { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(conn, db.name, defSchema, 'html') },
                                   {
                                     label: '.dbbak 逻辑备份...',
                                     divider: true,
@@ -2282,9 +2653,7 @@ export function NavigationTree() {
                                     label: '新建模式 (SCHEMA)...',
                                     divider: true,
                                     onClick: () =>
-                                      setOpTarget({
-                                        sessionId: opened.sessionId,
-                                        driver: conn.driver,
+                                      void openDbObjectOp(conn, db.name, {
                                         action: 'create_schema',
                                         name: '',
                                         title: `在 ${db.name} 新建模式`,
@@ -2304,16 +2673,14 @@ export function NavigationTree() {
                                     danger: true,
                                     divider: true,
                                     onClick: () =>
-                                      setOpTarget({
-                                        sessionId: connMaintSessions[connId]!,
-                                        driver: conn.driver,
+                                      void openMaintObjectOp(conn, {
                                         action: 'drop_database',
                                         name: db.name,
                                         title: `删除数据库 ${db.name}`,
                                         danger: true,
                                         onSuccess: async () => {
                                           await handleCloseDb(connId, db.name);
-                                          await refreshConnectionDatabases(connId);
+                                          await refreshConnectionDatabases(conn);
                                         },
                                       }),
                                   });
@@ -2415,12 +2782,10 @@ export function NavigationTree() {
                                             }}
                                             onClick={() => {
                                               selectTreeNode(schNodeKey, 'schema', connId, db.name, sch.name);
-                                              void handleToggleSchema(dbKey, sch.name);
+                                              void handleToggleSchema(conn, db.name, dbKey, sch.name);
                                             }}
                                             onContextMenu={(e) => {
                                               selectTreeNode(schNodeKey, 'schema', connId, db.name, sch.name);
-                                              const opened = openedDatabases[dbKey];
-                                              if (!opened) return;
                                               showTreeMenu(e, [
                                                 { label: `在 ${sch.name} 新建查询`, onClick: () => openNewQueryTab(conn, db.name, sch.name) },
                                                 { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, db.name, sch.name, '', 'create') },
@@ -2429,8 +2794,8 @@ export function NavigationTree() {
                                                   label: '新建空白 ER 图（拖表组装）',
                                                   onClick: () => openERDiagramTab(conn, db.name, sch.name, { startBlank: true }),
                                                 },
-                                                { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, sch.name, 'markdown') },
-                                                { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, sch.name, 'html') },
+                                                { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(conn, db.name, sch.name, 'markdown') },
+                                                { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(conn, db.name, sch.name, 'html') },
                                                 {
                                                   label: '.dbbak 逻辑备份...',
                                                   divider: true,
@@ -2457,13 +2822,16 @@ export function NavigationTree() {
                                                     }),
                                                 },
                                                 {
+                                                  label: '刷新此模式',
+                                                  divider: true,
+                                                  onClick: () => void refreshSchemaObjects(conn, db.name, sch.name),
+                                                },
+                                                {
                                                   label: `删除模式 ${sch.name}`,
                                                   danger: true,
                                                   divider: true,
                                                   onClick: () =>
-                                                    setOpTarget({
-                                                      sessionId: opened.sessionId,
-                                                      driver: conn.driver,
+                                                    void openDbObjectOp(conn, db.name, {
                                                       action: 'drop_schema',
                                                       name: sch.name,
                                                       title: `删除模式 ${sch.name}`,
@@ -2482,7 +2850,7 @@ export function NavigationTree() {
                                             ) : (
                                               <ChevronRight className="w-3 h-3 shrink-0" />
                                             )}
-                                            <Folder className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+                                            <Boxes className={`w-3.5 h-3.5 shrink-0 ${isSchOpen ? 'text-amber-400' : 'text-amber-400/80'}`} />
                                             <span className="truncate flex-1">{sch.name}</span>
                                           </div>
                                           {isSchOpen && renderSchemaContent(conn, db.name, dbKey, sch.name)}

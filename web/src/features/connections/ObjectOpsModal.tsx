@@ -24,7 +24,19 @@ export interface ObjectOpTarget {
   name: string;
   title: string;
   danger?: boolean;
+  /** 当服务端瞬态会话因 WS 闪断已过期时自动重建并返回新 sessionId */
+  reopenSession?: () => Promise<string | null>;
   onSuccess: () => void;
+}
+
+function isSessionExpiredErr(error: unknown): boolean {
+  const text = extractApiError(error, '').toLowerCase();
+  return (
+    text.includes('会话不存在') ||
+    text.includes('会话已关闭') ||
+    text.includes('session not found') ||
+    text.includes('session closed')
+  );
 }
 
 /** 统一对象运维 DDL 预览与安全确认弹窗（新建库/模式、重命名/复制/清空/删除对象） */
@@ -35,6 +47,7 @@ export function ObjectOpsModal({
   target: ObjectOpTarget | null;
   onClose: () => void;
 }) {
+  const [activeSessionId, setActiveSessionId] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [charset, setCharset] = useState('utf8mb4');
   const [cascade, setCascade] = useState(false);
@@ -53,9 +66,11 @@ export function ObjectOpsModal({
 
   useEffect(() => {
     if (!target) {
+      setActiveSessionId('');
       setPlan(null);
       return;
     }
+    setActiveSessionId(target.sessionId);
     if (target.action === 'rename_table') setNameInput(target.name);
     else if (target.action === 'duplicate_table_structure') setNameInput(`${target.name}_copy`);
     else setNameInput('');
@@ -70,7 +85,7 @@ export function ObjectOpsModal({
       target.action === 'truncate_table' ||
       target.action === 'drop_object'
     ) {
-      void loadPreview(target, '', '', false);
+      void loadPreview(target, '', '', false, target.sessionId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
@@ -80,7 +95,8 @@ export function ObjectOpsModal({
     inputVal: string,
     cs: string,
     casc: boolean,
-  ): Promise<DDLPlan | null> => {
+    explicitSid?: string,
+  ): Promise<{ plan: DDLPlan; sessionId: string } | null> => {
     const reqName =
       t.action === 'create_database' || t.action === 'create_schema' ? inputVal.trim() : t.name;
     const reqNewName =
@@ -95,11 +111,10 @@ export function ObjectOpsModal({
       return null;
     }
 
-    setLoading(true);
-    try {
-      const { data, error } = await apiClient.POST('/api/v1/schema/object/preview', {
+    const callPreview = (sid: string) =>
+      apiClient.POST('/api/v1/schema/object/preview', {
         body: {
-          session_id: t.sessionId,
+          session_id: sid,
           action: t.action,
           kind: t.kind,
           schema: t.schema || undefined,
@@ -109,12 +124,25 @@ export function ObjectOpsModal({
           cascade: casc,
         },
       });
-      if (error || !data) {
-        toast.error('生成 DDL 失败', extractApiError(error));
+
+    setLoading(true);
+    try {
+      let sid = explicitSid || activeSessionId || t.sessionId;
+      let res = await callPreview(sid);
+      if (res.error && isSessionExpiredErr(res.error) && t.reopenSession) {
+        const nextSid = await t.reopenSession();
+        if (nextSid) {
+          sid = nextSid;
+          setActiveSessionId(nextSid);
+          res = await callPreview(nextSid);
+        }
+      }
+      if (res.error || !res.data) {
+        toast.error('生成 DDL 失败', extractApiError(res.error));
         return null;
       }
-      setPlan(data);
-      return data;
+      setPlan(res.data);
+      return { plan: res.data, sessionId: sid };
     } finally {
       setLoading(false);
     }
@@ -122,19 +150,33 @@ export function ObjectOpsModal({
 
   const handleApply = async () => {
     if (!target) return;
-    const curPlan = await loadPreview(target, nameInput, charset, cascade);
-    if (!curPlan || curPlan.statements.length === 0) return;
+    const previewRes = await loadPreview(target, nameInput, charset, cascade);
+    if (!previewRes || previewRes.plan.statements.length === 0) return;
 
     setApplying(true);
     try {
-      const { error } = await apiClient.POST('/api/v1/schema/ddl/apply', {
+      let sid = previewRes.sessionId;
+      let res = await apiClient.POST('/api/v1/schema/ddl/apply', {
         body: {
-          session_id: target.sessionId,
-          statements: curPlan.statements,
+          session_id: sid,
+          statements: previewRes.plan.statements,
         },
       });
-      if (error) {
-        toast.error('执行 DDL 失败', extractApiError(error));
+      if (res.error && isSessionExpiredErr(res.error) && target.reopenSession) {
+        const nextSid = await target.reopenSession();
+        if (nextSid) {
+          sid = nextSid;
+          setActiveSessionId(nextSid);
+          res = await apiClient.POST('/api/v1/schema/ddl/apply', {
+            body: {
+              session_id: nextSid,
+              statements: previewRes.plan.statements,
+            },
+          });
+        }
+      }
+      if (res.error) {
+        toast.error('执行 DDL 失败', extractApiError(res.error));
         return;
       }
       toast.success(`${target.title}成功`);
