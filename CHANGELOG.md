@@ -2,6 +2,33 @@
 
 本项目遵循语义化版本规范。
 
+## [0.2.3] - 2026-12-29
+
+重点聚焦 **MCP/AI 全流程跨库 ER 建模闭环**、**`.env` / `.env.secret` 原生配置加载** 与 **多模式对象树稳定性及视觉体验升级**。
+
+### 核心特性
+
+- **MCP 全流程建模闭环、跨库 ER 拼图与 CLI 自发现**
+  - 内置 MCP Server 支持完整 ER 建模闭环（离线草稿表、业务弱关联 `logical` / 规划外键 `planned_fk`、分层泳道、枚举字典卡、防碰撞自动排版、20 版历史修订一键回滚，以及 `safe_additive` 精确勾选落库转正）。
+  - 新增 AI 跨库/跨连接 ER 拼图与防歧义解析，同步更新内置 AI 工具、MCP Prompts、内嵌权威 `SKILL.md` 及 Web 快捷帮助文档。
+  - 新增 `dbstudio mcp tools / skill / install-skill` 无锁自发现与一键安装技能命令（自动探测 Claude Code / Codex / Antigravity / Cursor / OpenCode）。
+- **Web ER 关系图专业重构与双向同步增强**
+  - 支持从左侧对象树直接拖拽本库表与跨库外部只读引用表、非阻塞 1 跳外键关联带入、草稿表新建/克隆、Crow's Foot 鸦足记法、表头 8 色色标、6 向对齐分布与离线矢量 SVG / 2x PNG 导出。
+  - 新增 ER 与真实数据库双向对比及勾选落库转正弹窗，支持多端实时热同步。
+- **原生支持 `.env`、`.env.secret` 与 `--env-file`**
+  - 零外部依赖纯 Go 环境变量文件加载器，严格遵循 `CLI 参数 > 宿主进程已有 OS 环境变量 > .env.secret > .env > YAML 配置 > 默认值` 优先级。
+  - `serve` / `mcp` / `sync` / `task-trigger` 统一支持 `--env-file`（逗号分隔多路径，单文件自动叠加同路径 `.secret`），缺省按「当前工作目录 → 程序目录 → `--config` 目录」自动加载。
+- **对象树视觉与交互升级**
+  - 将左侧对象树 Schema 及「表 / 视图 / 函数·过程 / 触发器 / ER 图」分组由统一文件夹图标升级为高辨识度的离线语义矢量图标体系（`Boxes` / `Table` / `ScanEye` / `SquareFunction` / `Workflow` / `Waypoints`）。
+  - 快捷帮助主题 ID 强类型化并拆分 `QuickHelpButton` 实现帮助抽屉按需懒加载。
+
+### 问题修复
+
+- 修复多模式数据库（如 KingbaseES / PostgreSQL / SQL Server）在非默认模式下右键「刷新表目录」导致该模式表归零，以及 WebSocket 闪断致服务端瞬态会话回收后刷新造成 Schema 列表消失的问题（#1）：
+  - 新增单模式增量刷新 `refreshSchemaObjects`，仅更新当前模式并同步维护 `tableSchemas` 表列缓存，补齐 Schema 与各对象分类右键刷新入口；
+  - 整库刷新并发重拉全部已展开模式并保留折叠状态，接口报错时保留旧缓存不覆写；
+  - 新增对象树浏览/维护会话及对象运维弹窗（`ObjectOpsModal`）会话过期自动重建重试机制。
+
 ## [0.2.0] - 2026-12-24
 
 重量级功能迭代版本：交付存储过程 IDE 与源码级单步调试器、统一认证与内置 MCP 服务、跨方言向量索引与离线 GIS 预览、ER 关系图/可视化建表全面增强以及 SQL 智能提示语义图标升级。
