@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 // ERColumn 供 ER 图表卡片渲染与无损设计态建模的列定义（向后兼容旧版 6 字段快照）
@@ -21,18 +22,113 @@ type ERColumn struct {
 	Comment       string `json:"comment,omitempty"`
 }
 
-// ERNode ER 图中的一张表实体节点（支持真实自省表与设计态草稿表，无损承载索引与检查约束）
+// ERNode ER 图中的一张表实体节点（支持真实自省表、设计态草稿表及跨库/跨连接只读外部引用表，无损承载索引、外键与检查约束）
 type ERNode struct {
-	ID      string             `json:"id"`
-	Schema  string             `json:"schema,omitempty"`
-	Table   string             `json:"table"`
-	Comment string             `json:"comment,omitempty"`
-	IsDraft bool               `json:"is_draft,omitempty"`
-	Engine  string             `json:"engine,omitempty"`
-	Charset string             `json:"charset,omitempty"`
-	Columns []ERColumn         `json:"columns" nullable:"false"`
-	Indexes []catalog.IndexDef `json:"indexes,omitempty"`
-	Checks  []catalog.CheckDef `json:"checks,omitempty"`
+	ID             string                  `json:"id"`
+	Schema         string                  `json:"schema,omitempty"`
+	Table          string                  `json:"table"`
+	Comment        string                  `json:"comment,omitempty"`
+	IsDraft        bool                    `json:"is_draft,omitempty"`
+	SourceConnID   string                  `json:"source_conn_id,omitempty"`   // 仅跨库/跨连接外来表填写：原始连接 ID
+	SourceConnName string                  `json:"source_conn_name,omitempty"` // 离线展示兜底名称（严禁用于鉴权）
+	SourceDriver   string                  `json:"source_driver,omitempty"`    // 原始方言标识
+	SourceDatabase string                  `json:"source_database,omitempty"`  // 原始数据库名称
+	Engine         string                  `json:"engine,omitempty"`
+	Charset        string                  `json:"charset,omitempty"`
+	Columns        []ERColumn              `json:"columns" nullable:"false"`
+	ForeignKeys    []catalog.ForeignKeyDef `json:"foreign_keys,omitempty"`
+	Indexes        []catalog.IndexDef      `json:"indexes,omitempty"`
+	Checks         []catalog.CheckDef      `json:"checks,omitempty"`
+}
+
+// MakeExternalNodeID 为跨库/跨连接外部引用表生成确定性命名空间节点 ID，防止不同库同名表覆盖碰撞
+func MakeExternalNodeID(connID, database, schema, table string) string {
+	cid := strings.TrimSpace(connID)
+	db := strings.TrimSpace(database)
+	base := makeNodeID(schema, table)
+	return fmt.Sprintf("ext:%s:%s:%s", cid, db, base)
+}
+
+// IsExternalRefNode 判断表节点是否为跨连接/跨库的外部只读引用实表（非草稿，且携带显式外部来源字段）
+func IsExternalRefNode(ent ERNode) bool {
+	if ent.IsDraft {
+		return false
+	}
+	return strings.TrimSpace(ent.SourceConnID) != "" || strings.TrimSpace(ent.SourceDatabase) != ""
+}
+
+// EffectiveNodeScope 解析表节点实际归属的连接 ID、数据库名与方言（外来表取节点自身来源，主库表继承图主作用域）
+func EffectiveNodeScope(ent ERNode, primaryConnID, primaryDatabase, primaryDriver string) (connID, database, driver string) {
+	connID = strings.TrimSpace(ent.SourceConnID)
+	if connID == "" {
+		connID = strings.TrimSpace(primaryConnID)
+	}
+	database = strings.TrimSpace(ent.SourceDatabase)
+	if database == "" {
+		database = strings.TrimSpace(primaryDatabase)
+	}
+	driver = strings.TrimSpace(ent.SourceDriver)
+	if driver == "" {
+		driver = strings.TrimSpace(primaryDriver)
+	}
+	return connID, database, driver
+}
+
+// IsNodeInPrimaryScope 判断节点是否归属画布的主连接与主数据库
+func IsNodeInPrimaryScope(ent ERNode, primaryConnID, primaryDatabase string) bool {
+	if ent.IsDraft {
+		return true
+	}
+	if !IsExternalRefNode(ent) {
+		return true
+	}
+	effConn, effDB, _ := EffectiveNodeScope(ent, primaryConnID, primaryDatabase, "")
+	return strings.EqualFold(effConn, strings.TrimSpace(primaryConnID)) &&
+		strings.EqualFold(effDB, strings.TrimSpace(primaryDatabase))
+}
+
+// CanHavePhysicalFKBetween 判断两张表之间物理上是否允许存在物理外键（跨连接一律禁止；非 MySQL 家族跨库亦禁止）
+func CanHavePhysicalFKBetween(src, tgt ERNode, primaryConnID, primaryDatabase, primaryDriver string) bool {
+	srcConn, srcDB, srcDrv := EffectiveNodeScope(src, primaryConnID, primaryDatabase, primaryDriver)
+	tgtConn, tgtDB, _ := EffectiveNodeScope(tgt, primaryConnID, primaryDatabase, primaryDriver)
+	if srcConn != "" && tgtConn != "" && !strings.EqualFold(srcConn, tgtConn) {
+		return false
+	}
+	if srcDB != "" && tgtDB != "" && !strings.EqualFold(srcDB, tgtDB) {
+		// MySQL / MariaDB / TiDB 同实例允许跨库物理外键，其余方言家族不允许
+		d := core.DialectId(strings.ToLower(srcDrv))
+		if d.Family() != core.FamilyMySQLLike {
+			return false
+		}
+	}
+	return true
+}
+
+// FormatNodeSourceBadge 生成外来表来源展示标签（同连接跨库展示 db，跨连接展示 connName/db）
+func FormatNodeSourceBadge(ent ERNode, primaryConnID string) string {
+	if !IsExternalRefNode(ent) {
+		return ""
+	}
+	db := strings.TrimSpace(ent.SourceDatabase)
+	cid := strings.TrimSpace(ent.SourceConnID)
+	cname := strings.TrimSpace(ent.SourceConnName)
+	sameConn := cid == "" || (strings.TrimSpace(primaryConnID) != "" && strings.EqualFold(cid, strings.TrimSpace(primaryConnID)))
+	if sameConn {
+		if db != "" {
+			return db
+		}
+		return cname
+	}
+	if cname != "" && db != "" {
+		return cname + "/" + db
+	}
+	if cname != "" {
+		return cname
+	}
+	if db != "" {
+		return db
+	}
+	return cid
 }
 
 // EREdge ER 图中的一条外键有向关系边（source 子表 → target 主表）
@@ -259,17 +355,23 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 			}
 		}
 
+		var fks []catalog.ForeignKeyDef
+		if len(ts.ForeignKeys) > 0 {
+			fks = append([]catalog.ForeignKeyDef(nil), ts.ForeignKeys...)
+		}
+
 		nodes = append(nodes, ERNode{
-			ID:      nid,
-			Schema:  ts.Schema,
-			Table:   ts.Name,
-			Comment: ts.Comment,
-			IsDraft: false,
-			Engine:  ts.Engine,
-			Charset: ts.Charset,
-			Columns: cols,
-			Indexes: nonPKIndexes,
-			Checks:  ts.Checks,
+			ID:          nid,
+			Schema:      ts.Schema,
+			Table:       ts.Name,
+			Comment:     ts.Comment,
+			IsDraft:     false,
+			Engine:      ts.Engine,
+			Charset:     ts.Charset,
+			Columns:     cols,
+			ForeignKeys: fks,
+			Indexes:     nonPKIndexes,
+			Checks:      ts.Checks,
 		})
 	}
 

@@ -106,14 +106,35 @@ import { ERDraftTableModal, type DraftTableEditorResult } from './ERDraftTableMo
 import { ERSelectionBars } from './ERSelectionBars';
 import { ERPaletteAndLegend, type PalettePlacementMode } from './ERPaletteAndLegend';
 import { ERMiniMap } from './ERMiniMap';
+import {
+  canHavePhysicalFKBetween,
+  collectRelatedTablesForDroppedNode,
+  formatEntitySourceBadge,
+  getEffectiveEntityScope,
+  isExternalRefEntity,
+  isSamePrimaryScope,
+  makeExternalTableNodeId,
+  makeLocalTableNodeId,
+  stitchPhysicalFKEdgesForCanvas,
+  tableSchemaToERNode,
+  type RelatedTableCandidate,
+} from './erCrossDbUtils';
+import {
+  ERApplyDDLModal,
+  ERRefreshProtectModal,
+  ERRelatedTablesBanner,
+  type MissingTableResolutionItem,
+  type RelatedTablesSuggestionState,
+} from './ERSyncModals';
 import { apiClient } from '@/shared/api/client';
+import { streamWS } from '@/shared/api/wsClient';
 import {
   extractApiError,
+  type ConnectionProfile,
   type ERDBDiffResult,
-  type ERDiagram,
   type ERDiagramRevisionSummary,
-  type EREdge,
   type ERNode,
+  type ForeignKeyEdge,
   type SavedERDiagramSummary,
 } from '@/shared/api/types';
 import { DialectBadge } from '@/shared/ui/DialectBadge';
@@ -130,7 +151,13 @@ import {
   openTextOutputTab,
 } from '@/features/connections/sessionActions';
 import { downloadTextFile } from '@/features/result-grid/cellFormat';
-import { quoteIdentifierAuto, resolveQuoteDialectInfo } from '@/features/query-workspace/sqlQuote';
+import {
+  DBSTUDIO_DRAG_MIME,
+  parseTreeObjectDragData,
+  quoteIdentifierAuto,
+  resolveQuoteDialectInfo,
+  type TreeObjectDragPayload,
+} from '@/features/query-workspace/sqlQuote';
 
 interface ERDiagramWorkspaceProps {
   tab: WorkbenchTab;
@@ -209,9 +236,40 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const bumpERRefresh = useWorkbenchStore((s) => s.bumpERRefresh);
   const bumpCatalogRefresh = useWorkbenchStore((s) => s.bumpCatalogRefresh);
   const erRefreshNonce = useWorkbenchStore((s) => s.erRefreshNonce);
+  const catalogRefreshNonce = useWorkbenchStore((s) => s.catalogRefreshNonce);
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [applyingDDL, setApplyingDDL] = useState(false);
+  const [droppingTable, setDroppingTable] = useState(false);
+  const [isDraggingTreeOver, setIsDraggingTreeOver] = useState(false);
+  const [relatedSuggestion, setRelatedSuggestion] = useState<RelatedTablesSuggestionState | null>(null);
+  const [bringingRelated, setBringingRelated] = useState(false);
+  const [missingProtectItems, setMissingProtectItems] = useState<MissingTableResolutionItem[]>([]);
+  const [missingProtectOpen, setMissingProtectOpen] = useState(false);
+  const [dropPickModal, setDropPickModal] = useState<{
+    open: boolean;
+    connId: string;
+    connName: string;
+    driver: string;
+    database: string;
+    schema: string;
+    tables: string[];
+    selected: Set<string>;
+    importing: boolean;
+  }>({
+    open: false,
+    connId: '',
+    connName: '',
+    driver: '',
+    database: '',
+    schema: '',
+    tables: [],
+    selected: new Set(),
+    importing: false,
+  });
+  /** 入向物理外键会话级异步缓存（随 catalogRefreshNonce 自动失效，避免重复查系统目录） */
+  const inboundFkCacheRef = useRef<Map<string, ForeignKeyEdge[]>>(new Map());
   const [search, setSearch] = useState('');
   const [hideIsolated, setHideIsolated] = useState(false);
   const [showComments, setShowComments] = useState(true);
@@ -778,6 +836,97 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     [connectionsQuery.data, tab.connId],
   );
 
+  const connById = useMemo(() => {
+    const m = new Map<string, ConnectionProfile>();
+    for (const c of connectionsQuery.data ?? []) {
+      if (c.conn_id) m.set(c.conn_id, c);
+    }
+    return m;
+  }, [connectionsQuery.data]);
+
+  /**
+   * 获取指定 (connId, database) 的只读自省会话：
+   * 1) 优先复用左侧树已打开库的热 sessionId（0 建连延迟）；
+   * 2) 其次复用当前页签主会话（若同连接同库且已打开）；
+   * 3) 否则临时开启短命 ModeEphemeral 会话并在用完后立即关闭，绝不污染当前 ER 页签主会话。
+   */
+  const withTargetSession = useCallback(
+    async <T,>(
+      connId: string,
+      database: string,
+      fn: (sessionId: string) => Promise<T>,
+    ): Promise<T | null> => {
+      const store = useWorkbenchStore.getState();
+      const dbKey = `${connId}::${database}`;
+      const openedSid = store.openedDatabases[dbKey]?.sessionId;
+      if (openedSid) {
+        return await fn(openedSid);
+      }
+      if (
+        tab.connId &&
+        tab.connId === connId &&
+        (tab.database || '').toLowerCase() === (database || '').toLowerCase()
+      ) {
+        const sid = await ensureTabSession(tab.id);
+        if (sid) return await fn(sid);
+      }
+      const { data, error } = await apiClient.POST('/api/v1/sessions/open', {
+        body: {
+          conn_id: connId,
+          mode: 'ephemeral',
+          database: database || undefined,
+          owner_client_id: streamWS.getClientID() ?? undefined,
+        },
+      });
+      if (error || !data) {
+        toast.error('连接目标库失败', extractApiError(error));
+        return null;
+      }
+      try {
+        return await fn(data.session_id);
+      } finally {
+        void apiClient.POST('/api/v1/sessions/{session_id}/close', {
+          params: { path: { session_id: data.session_id } },
+        });
+      }
+    },
+    [tab.connId, tab.database, tab.id],
+  );
+
+  /** 安全将表节点（草稿表或实表）从当前画布移出，绝不删除数据库真实表；同步清理连线与分组 members */
+  const handleRemoveTableFromCanvas = useCallback(
+    (nodeId: string) => {
+      const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
+      if (!target || !isTableNode(target)) return;
+      const isDraft = Boolean(target.data.entity.is_draft);
+      setNodes((prev) =>
+        prev
+          .filter((n) => n.id !== nodeId)
+          .map((n) => {
+            if (n.type === 'groupZone' && Array.isArray(n.data.members) && n.data.members.includes(nodeId)) {
+              return {
+                ...n,
+                data: {
+                  ...n.data,
+                  members: n.data.members.filter((m) => m !== nodeId),
+                },
+              };
+            }
+            return n;
+          }),
+      );
+      setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
+      setRelatedSuggestion((cur) => (cur?.anchorNodeId === nodeId ? null : cur));
+      setDirty(true);
+      toast.success(
+        isDraft
+          ? `已移除草稿表「${target.data.entity.table}」`
+          : `已将表「${target.data.entity.table}」移出画布（未影响数据库真实表）`,
+      );
+    },
+    [nodes, setEdges, setNodes],
+  );
+
   // 更新稳定事件处理器
   nodeHandlersRef.current = {
     onToggleCollapse: (nodeId: string) => {
@@ -804,49 +953,72 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     onCloneTableAsDraft: (nodeId: string) => {
       const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
       if (!target || !isTableNode(target)) return;
+      // 克隆外部引用实表为草稿表时剥离 source_* 字段，自动归入当前主库设计态
+      const clonedEntity: ERNode = {
+        ...target.data.entity,
+        source_conn_id: undefined,
+        source_conn_name: undefined,
+        source_driver: undefined,
+        source_database: undefined,
+      };
       setDraftModal({
         open: true,
         mode: 'clone',
         editingNodeId: target.id,
-        initialEntity: target.data.entity,
+        initialEntity: clonedEntity,
         initialAccentColor: target.data.accentColor,
       });
     },
+    onRemoveTableFromCanvas: handleRemoveTableFromCanvas,
     onOpenTableData: (entity: ERNode) => {
-      if (!currentConn) {
-        toast.warning('未找到对应的数据库连接配置，无法直接打开表数据');
+      const scope = getEffectiveEntityScope(entity, tab.connId, tab.database, tab.driver);
+      const targetConn = connById.get(scope.connId) ?? (scope.connId === tab.connId ? currentConn : null);
+      if (!targetConn) {
+        toast.warning('当前账号无权或未找到该表对应的数据库连接，无法直接打开表数据');
         return;
       }
-      openTableDataTab(currentConn, tab.database, entity.schema || tab.schema, entity.table);
+      openTableDataTab(targetConn, scope.database, entity.schema || (!isExternalRefEntity(entity) ? tab.schema : ''), entity.table);
     },
     onOpenTableDesigner: (entity: ERNode) => {
-      if (!currentConn) {
-        toast.warning('未找到对应的数据库连接配置，无法直接设计表');
+      const scope = getEffectiveEntityScope(entity, tab.connId, tab.database, tab.driver);
+      const targetConn = connById.get(scope.connId) ?? (scope.connId === tab.connId ? currentConn : null);
+      if (!targetConn) {
+        toast.warning('当前账号无权或未找到该表对应的数据库连接，无法直接设计表');
         return;
       }
-      openTableDesignerTab(currentConn, tab.database, entity.schema || tab.schema, entity.table, 'alter');
+      openTableDesignerTab(
+        targetConn,
+        scope.database,
+        entity.schema || (!isExternalRefEntity(entity) ? tab.schema : ''),
+        entity.table,
+        'alter',
+      );
     },
     onCopyTableDDL: (entity: ERNode) => {
       void (async () => {
-        const sid = await ensureTabSession(tab.id);
-        if (!sid) return;
-        const { data, error } = await apiClient.POST('/api/v1/schema/table/quick-sql', {
-          body: {
-            session_id: sid,
-            schema: entity.schema || tab.schema || undefined,
-            table: entity.table,
-            template_kind: 'create',
-          },
+        const scope = getEffectiveEntityScope(entity, tab.connId, tab.database, tab.driver);
+        if (!scope.connId) return;
+        const sqlText = await withTargetSession(scope.connId, scope.database, async (sid) => {
+          const { data, error } = await apiClient.POST('/api/v1/schema/table/quick-sql', {
+            body: {
+              session_id: sid,
+              schema: entity.schema || (!isExternalRefEntity(entity) ? tab.schema : '') || undefined,
+              table: entity.table,
+              template_kind: 'create',
+            },
+          });
+          if (error || !data?.sql) {
+            toast.error(`生成「${entity.table}」建表 DDL 失败`, extractApiError(error));
+            return '';
+          }
+          return data.sql;
         });
-        if (error || !data?.sql) {
-          toast.error(`生成「${entity.table}」建表 DDL 失败`, extractApiError(error));
-          return;
-        }
-        const ok = await safeCopyText(data.sql);
+        if (!sqlText) return;
+        const ok = await safeCopyText(sqlText);
         if (ok) {
           toast.success(`已复制「${entity.table}」建表 DDL 到剪贴板`);
         } else {
-          openTextOutputTab(`DDL · ${entity.table}.sql`, data.sql, 'sql');
+          openTextOutputTab(`DDL · ${entity.table}.sql`, sqlText, 'sql');
           toast.warning('浏览器限制自动复制，已在新页签打开建表 DDL');
         }
       })();
@@ -944,26 +1116,35 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const multiSchema = computeMultiSchema(payload.nodes);
       const defaultW = nextShowComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 
-      const flowNodes: TableFlowNode[] = payload.nodes.map((n) => ({
-        id: n.id,
-        type: 'tableEntity',
-        position: n.position ?? { x: 40, y: 40 },
-        style: { width: n.width && n.width >= 200 ? n.width : defaultW },
-        deletable: Boolean(n.entity?.is_draft),
-        data: {
-          entity: n.entity,
-          highlighted: false,
-          showComments: nextShowComments,
-          showSchemaBadge: multiSchema,
-          collapsed: Boolean(n.collapsed),
-          compactColumns: nextCompactColumns,
-          accentColor: n.accentColor,
-          linkedCols: [],
-          activeEdgeCols: [],
-          canQuickOpen: Boolean(rec.conn_id || tab.connId) && !n.entity?.is_draft,
-          handlersRef: nodeHandlersRef,
-        },
-      }));
+      const flowNodes: TableFlowNode[] = payload.nodes.map((n) => {
+        const effScope = getEffectiveEntityScope(
+          n.entity,
+          rec.conn_id || tab.connId,
+          rec.database || tab.database,
+          rec.driver || tab.driver,
+        );
+        return {
+          id: n.id,
+          type: 'tableEntity',
+          position: n.position ?? { x: 40, y: 40 },
+          style: { width: n.width && n.width >= 200 ? n.width : defaultW },
+          deletable: true,
+          data: {
+            entity: n.entity,
+            highlighted: false,
+            showComments: nextShowComments,
+            showSchemaBadge: multiSchema,
+            collapsed: Boolean(n.collapsed),
+            compactColumns: nextCompactColumns,
+            accentColor: n.accentColor,
+            primaryConnId: rec.conn_id || tab.connId,
+            linkedCols: [],
+            activeEdgeCols: [],
+            canQuickOpen: Boolean(effScope.connId) && !n.entity?.is_draft,
+            handlersRef: nodeHandlersRef,
+          },
+        };
+      });
       const annotationNodes: ERAnnotationNode[] = (payload.annotations ?? []).map((item) =>
         restoreAnnotationNode(item),
       );
@@ -1072,7 +1253,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         type: 'tableEntity',
         position: positionedMap.get(entity.id) ?? { x: 40, y: 40 },
         style: { width: DEFAULT_CARD_WIDTH_COMMENTS },
-        deletable: false,
+        deletable: true,
         data: {
           entity,
           highlighted: false,
@@ -1080,6 +1261,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           showSchemaBadge: multiSchema,
           collapsed: false,
           compactColumns: false,
+          primaryConnId: tab.connId,
           linkedCols: [],
           activeEdgeCols: [],
           canQuickOpen: Boolean(tab.connId),
@@ -1116,10 +1298,10 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         } finally {
           if (!cancelled) setLoading(false);
         }
-      } else if (tab.connId) {
+      } else if (tab.connId && !tab.erStartBlank) {
         await loadFreshFromDB();
       } else {
-        // 无数据库连接的独立空白设计草案图：直接呈现干净画布
+        // 空白专题 ER 图或无连接的独立设计草案图：直接呈现干净画布，等待从左树拖表或起草
         setLoading(false);
       }
     })();
@@ -1217,7 +1399,6 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const multiSchema = computeMultiSchema(
       nodes.filter(isTableNode).map((n) => ({ entity: n.data.entity })),
     );
-    const canQuickOpen = Boolean(currentConn);
 
     setNodes((prev) => {
       let changed = false;
@@ -1225,7 +1406,11 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         if (!isTableNode(n)) return n;
         const nextHighlighted = matchesSearch(n.data.entity, q);
         const nextHidden = hideIsolated && edges.length > 0 && !connectedIds.has(n.id);
-        const nextCanQuickOpen = canQuickOpen && !n.data.entity.is_draft;
+        const effScope = getEffectiveEntityScope(n.data.entity, tab.connId, tab.database, tab.driver);
+        const hasVisibleTargetConn = Boolean(
+          effScope.connId && (connById.has(effScope.connId) || effScope.connId === tab.connId && currentConn),
+        );
+        const nextCanQuickOpen = hasVisibleTargetConn && !n.data.entity.is_draft;
         const nextLinked = Array.from(linkedColsByNode.get(n.id) ?? []).sort();
         const nextActiveCols = Array.from(activeColsByNode.get(n.id) ?? []).sort();
         const sameLinked =
@@ -1239,6 +1424,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           n.data.showComments === showComments &&
           n.data.showSchemaBadge === multiSchema &&
           n.data.compactColumns === compactColumns &&
+          n.data.primaryConnId === tab.connId &&
           n.data.canQuickOpen === nextCanQuickOpen &&
           sameLinked &&
           sameActive &&
@@ -1256,6 +1442,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             showComments,
             showSchemaBadge: multiSchema,
             compactColumns,
+            primaryConnId: tab.connId,
             linkedCols: nextLinked,
             activeEdgeCols: nextActiveCols,
             canQuickOpen: nextCanQuickOpen,
@@ -1264,7 +1451,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       });
       return changed ? next : prev;
     });
-  }, [search, showComments, hideIsolated, compactColumns, selectedEdgeId, currentConn, edges, nodes.length, setNodes]);
+  }, [search, showComments, hideIsolated, compactColumns, selectedEdgeId, currentConn, connById, tab.connId, tab.database, tab.driver, edges, nodes.length, setNodes]);
 
   /** 折叠态或关键列模式变更时，自动将受影响边的 Handle 柔和收拢到表头或还原回精准字段锚点 */
   const collapseSignature = useMemo(
@@ -1291,174 +1478,787 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapseSignature, setEdges]);
 
-  /** 在线从数据库同步最新结构，同时 100% 保留现有拖拽坐标、全部业务分组框/文字/图形标注与自定义连线 */
+  /**
+   * 增量回源刷新画布已有表结构（DB → 画布，绝不改库、绝不拉入无关表冲爆专题图）：
+   * - 按 (effConnId, effDatabase) 分组逐表刷新画布上已有的实表与草稿表（支持跨库/跨连接外来表）；
+   * - 草稿表在库中已存在时自动转正摘帽并重映射连线/分组 ID；
+   * - 若某实表在库中已不存在（missing_in_db），绝不静默删节点，而是弹出保护框让用户选「转为离线草稿保留 / 保留快照 / 移出画布」。
+   */
   const handleSyncFromDB = async () => {
     if (syncing) return;
-    if (!tab.connId) {
-      toast.warning('该 ER 图未关联数据库连接，无法在线同步表结构');
+    const curTableNodes = nodes.filter(isTableNode);
+    const hasAnySource = Boolean(tab.connId) || curTableNodes.some((n) => Boolean(n.data.entity.source_conn_id));
+    if (!hasAnySource) {
+      toast.warning('该 ER 图未关联数据库连接，无法从库刷新结构');
+      return;
+    }
+    if (curTableNodes.length === 0) {
+      toast.info('当前画布尚无表节点，可直接从左侧对象树拖拽表进入画布');
       return;
     }
     setSyncing(true);
     try {
-      const sid = await ensureTabSession(tab.id);
-      if (!sid) return;
-
-      const curTableNodes = nodes.filter(isTableNode);
-      const curAnnotations = nodes.filter(isAnnotationNode);
-
-      // 收集画布当前涉及的所有 Schema（仅包含真实表所在模式或主模式，避免未落库草稿表的新模式引发空库报错）
-      const schemaSet = new Set<string>();
-      for (const n of curTableNodes) {
-        if (!n.data.entity.is_draft) {
-          schemaSet.add(n.data.entity.schema || '');
+      // 按实际来源 (connId::database) 分组，仅刷新画布上已有表
+      const groups = new Map<
+        string,
+        {
+          connId: string;
+          database: string;
+          isExternalGroup: boolean;
+          nodes: TableFlowNode[];
         }
-      }
-      if (tab.schema || schemaSet.size === 0) {
-        schemaSet.add(tab.schema || '');
+      >();
+      for (const n of curTableNodes) {
+        const sc = getEffectiveEntityScope(n.data.entity, tab.connId, tab.database, tab.driver);
+        if (!sc.connId) continue;
+        const gk = `${sc.connId}::${sc.database}`;
+        let g = groups.get(gk);
+        if (!g) {
+          g = {
+            connId: sc.connId,
+            database: sc.database,
+            isExternalGroup: !isSamePrimaryScope(tab.connId, tab.database, sc.connId, sc.database),
+            nodes: [],
+          };
+          groups.set(gk, g);
+        }
+        g.nodes.push(n);
       }
 
-      const diagrams: ERDiagram[] = [];
-      for (const sch of schemaSet) {
-        const { data, error } = await apiClient.POST('/api/v1/schema/er', {
-          body: { session_id: sid, schema: sch || undefined },
+      const refreshedByOldId = new Map<string, ERNode>();
+      const missingCandidates: MissingTableResolutionItem[] = [];
+      let skippedExtCount = 0;
+
+      for (const g of groups.values()) {
+        // 检查外部连接是否在当前用户可见连接列表中
+        if (g.isExternalGroup && !connById.has(g.connId)) {
+          skippedExtCount += g.nodes.length;
+          continue;
+        }
+        const okGroup = await withTargetSession(g.connId, g.database, async (sid) => {
+          for (const tn of g.nodes) {
+            const ent = tn.data.entity;
+            const sch = ent.schema || (!isExternalRefEntity(ent) ? tab.schema : '') || '';
+            let tsRes = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+              params: {
+                path: { session_id: sid, table: ent.table },
+                query: { schema: sch || undefined },
+              },
+            });
+            if ((tsRes.error || !tsRes.data) && sch) {
+              tsRes = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+                params: { path: { session_id: sid, table: ent.table } },
+              });
+            }
+            if (tsRes.data) {
+              const extMeta = isExternalRefEntity(ent)
+                ? {
+                    connId: ent.source_conn_id || g.connId,
+                    connName: ent.source_conn_name || connById.get(g.connId)?.name || g.connId,
+                    driver: ent.source_driver || connById.get(g.connId)?.driver || tab.driver,
+                    database: ent.source_database || g.database,
+                  }
+                : null;
+              refreshedByOldId.set(tn.id, tableSchemaToERNode(tsRes.data, extMeta));
+            } else if (!ent.is_draft) {
+              const customEdgeCount = edges.filter(
+                (e) =>
+                  (e.data?.origin === 'custom' || e.data?.origin === 'annotation') &&
+                  (e.source === tn.id || e.target === tn.id),
+              ).length;
+              missingCandidates.push({
+                nodeId: tn.id,
+                tableName: ent.table,
+                schema: ent.schema || '',
+                sourceLabel: formatEntitySourceBadge(ent, tab.connId),
+                customEdgeCount,
+              });
+            }
+          }
+          return true;
         });
-        if (!error && data) {
-          diagrams.push(data);
-        }
-      }
-      if (diagrams.length === 0) {
-        toast.error('同步表结构失败，请检查数据库连接状态');
-        return;
-      }
-
-      const existingNodeMap = new Map(curTableNodes.map((n) => [n.id, n]));
-      let maxRightX = 40;
-      for (const n of curTableNodes) {
-        maxRightX = Math.max(maxRightX, n.position.x + getNodeActualWidth(n, showComments) + 64);
-      }
-
-      const mergedEntities = new Map<string, ERNode>();
-      const allRawFKEdges: EREdge[] = [];
-      for (const d of diagrams) {
-        for (const entity of d.nodes) {
-          // 若当前为多 Schema 画布且某附加 Schema 原先只引入了部分表，则仅更新已有表；主 Schema 全量同步
-          const isPrimarySchema = (entity.schema || '').toLowerCase() === (tab.schema || '').toLowerCase();
-          if (schemaSet.size > 1 && !isPrimarySchema && !existingNodeMap.has(entity.id)) {
-            continue;
-          }
-          mergedEntities.set(entity.id, { ...entity, is_draft: false });
-        }
-        allRawFKEdges.push(...d.edges);
-      }
-
-      // 三分支合并：未落库草稿表原地保留；已建库草稿表自动转正摘除 is_draft；真实表按实库更新
-      const preservedDraftNodes: TableFlowNode[] = [];
-      let promotedDraftCount = 0;
-      for (const n of curTableNodes) {
-        if (n.data.entity.is_draft) {
-          if (mergedEntities.has(n.id)) {
-            promotedDraftCount++;
-          } else {
-            preservedDraftNodes.push(n);
-          }
+        if (!okGroup && g.isExternalGroup) {
+          skippedExtCount += g.nodes.length;
         }
       }
 
-      const nextEntities = Array.from(mergedEntities.values());
-      const allEntitiesForSchemaBadge = [
-        ...nextEntities,
-        ...preservedDraftNodes.map((n) => n.data.entity),
-      ];
-      const multiSchema = computeMultiSchema(allEntitiesForSchemaBadge.map((entity) => ({ entity })));
-      let newY = 36;
-      const defaultW = showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
-      const nextTableNodes: TableFlowNode[] = nextEntities.map((entity) => {
-        const prevNode = existingNodeMap.get(entity.id);
-        if (prevNode) {
+      const curAnnotations = nodes.filter(isAnnotationNode);
+      const idRemap = new Map<string, string>();
+      let updatedReal = 0;
+      let promotedDraft = 0;
+      let keptDraft = 0;
+
+      const nextTableNodes: TableFlowNode[] = curTableNodes.map((tn) => {
+        const fresh = refreshedByOldId.get(tn.id);
+        if (fresh) {
+          if (tn.data.entity.is_draft) promotedDraft++;
+          else updatedReal++;
+          if (fresh.id !== tn.id) idRemap.set(tn.id, fresh.id);
+          const effSc = getEffectiveEntityScope(fresh, tab.connId, tab.database, tab.driver);
           return {
-            id: entity.id,
-            type: 'tableEntity',
-            position: prevNode.position,
-            style: { width: getNodeActualWidth(prevNode, showComments) },
-            deletable: false,
+            ...tn,
+            id: fresh.id,
+            deletable: true,
             data: {
-              entity,
-              highlighted: matchesSearch(entity, search.trim().toLowerCase()),
-              showComments,
-              showSchemaBadge: multiSchema,
-              collapsed: prevNode.data.collapsed,
-              compactColumns,
-              accentColor: prevNode.data.accentColor,
-              linkedCols: prevNode.data.linkedCols,
-              activeEdgeCols: prevNode.data.activeEdgeCols,
-              canQuickOpen: Boolean(currentConn),
-              handlersRef: nodeHandlersRef,
+              ...tn.data,
+              entity: fresh,
+              primaryConnId: tab.connId,
+              canQuickOpen: Boolean(effSc.connId && connById.has(effSc.connId)),
             },
           };
         }
-        const placed = { x: maxRightX, y: newY };
-        newY += 42 + entity.columns.length * (showComments ? 32 : 24) + 40;
-        return {
-          id: entity.id,
-          type: 'tableEntity',
-          position: placed,
-          style: { width: defaultW },
-          deletable: false,
-          data: {
-            entity,
-            highlighted: matchesSearch(entity, search.trim().toLowerCase()),
-            showComments,
-            showSchemaBadge: multiSchema,
-            collapsed: false,
-            compactColumns,
-            linkedCols: [],
-            activeEdgeCols: [],
-            canQuickOpen: Boolean(currentConn),
-            handlersRef: nodeHandlersRef,
-          },
-        };
+        if (tn.data.entity.is_draft) {
+          keptDraft++;
+        }
+        return tn;
       });
 
-      const finalTableNodes: TableFlowNode[] = [
-        ...nextTableNodes,
-        ...preservedDraftNodes.map((dn) => ({
-          ...dn,
-          deletable: true,
-          data: { ...dn.data, showSchemaBadge: multiSchema, canQuickOpen: false },
-        })),
-      ];
+      const multiSchema = computeMultiSchema(nextTableNodes.map((n) => ({ entity: n.data.entity })));
+      const finalTableNodes = nextTableNodes.map((n) => ({
+        ...n,
+        data: { ...n.data, showSchemaBadge: multiSchema },
+      }));
 
-      const validTableMap = new Map(finalTableNodes.map((n) => [n.id, n.data.entity]));
-      const validNodeIds = new Set<string>([
-        ...finalTableNodes.map((n) => n.id),
-        ...curAnnotations.map((a) => a.id),
-      ]);
-      const fkEdges = buildFKEdgesFromDiagram(allRawFKEdges, validTableMap);
-      // 完整保留用户手工创建的自定义关系连线与批注连线（只要两端节点仍存在）
-      const preservedUserEdges = edges.filter(
-        (e) =>
-          (e.data?.origin === 'custom' || e.data?.origin === 'annotation') &&
-          validNodeIds.has(e.source) &&
-          validNodeIds.has(e.target),
+      // 重映射草稿转正后节点 ID 变化的分组 members 与自定义/批注连线
+      const nextAnnotations = curAnnotations.map((a) => {
+        if (a.type === 'groupZone' && Array.isArray(a.data.members) && idRemap.size > 0) {
+          return {
+            ...a,
+            data: {
+              ...a.data,
+              members: a.data.members.map((m) => idRemap.get(m) ?? m),
+            },
+          };
+        }
+        return a;
+      });
+
+      const preservedNonFkEdges = edges
+        .filter((e) => e.data?.origin !== 'fk')
+        .map((e) => ({
+          ...e,
+          source: idRemap.get(e.source) ?? e.source,
+          target: idRemap.get(e.target) ?? e.target,
+        }));
+
+      // 基于最新 ERNode.foreign_keys 内存重算全部同源物理外键蓝线
+      const freshFkEdges = stitchPhysicalFKEdgesForCanvas(
+        finalTableNodes,
+        tab.connId,
+        tab.database,
+        tab.driver,
+        [],
       );
 
       setNodes([
-        ...curAnnotations.filter((a) => a.type === 'groupZone'),
+        ...nextAnnotations.filter((a) => a.type === 'groupZone'),
         ...finalTableNodes,
-        ...curAnnotations.filter((a) => a.type !== 'groupZone'),
+        ...nextAnnotations.filter((a) => a.type !== 'groupZone'),
       ]);
-      setEdges([...fkEdges, ...preservedUserEdges]);
+      setEdges([...freshFkEdges, ...preservedNonFkEdges]);
       setDirty(true);
-      const draftHint =
-        preservedDraftNodes.length > 0 || promotedDraftCount > 0
-          ? ` · 保留 ${preservedDraftNodes.length} 张草稿表${promotedDraftCount > 0 ? ` · 转正 ${promotedDraftCount} 张` : ''}`
-          : '';
-      const annoHint = curAnnotations.length > 0 ? ` · 保留 ${curAnnotations.length} 个标注/分组` : '';
-      toast.success(
-        `已同步最新表结构（${finalTableNodes.length} 张表 · ${fkEdges.length} 外键 · 保留 ${preservedUserEdges.length} 条连线${draftHint}${annoHint}）`,
-      );
+
+      const parts = [`更新 ${updatedReal} 张实表`];
+      if (promotedDraft > 0) parts.push(`转正 ${promotedDraft} 张草稿表`);
+      if (keptDraft > 0) parts.push(`保留 ${keptDraft} 张未建草稿表`);
+      if (skippedExtCount > 0) parts.push(`跳过 ${skippedExtCount} 张离线/无权外来表`);
+      toast.success(`已从库刷新画布已有表（${parts.join(' · ')}）`);
+
+      if (missingCandidates.length > 0) {
+        setMissingProtectItems(missingCandidates);
+        setMissingProtectOpen(true);
+      }
     } finally {
       setSyncing(false);
+    }
+  };
+
+  /** 应用「从库刷新保护弹窗」中用户对库中已不存在表的处置方案 */
+  const handleResolveMissingTables = (
+    actions: Record<string, 'convert_draft' | 'keep_snapshot' | 'remove'>,
+  ) => {
+    const removeIds = new Set<string>();
+    const convertDraftIds = new Set<string>();
+    for (const [id, act] of Object.entries(actions)) {
+      if (act === 'remove') removeIds.add(id);
+      else if (act === 'convert_draft') convertDraftIds.add(id);
+    }
+    setNodes((prev) =>
+      prev
+        .filter((n) => !removeIds.has(n.id))
+        .map((n) => {
+          if (isTableNode(n) && convertDraftIds.has(n.id)) {
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                entity: {
+                  ...n.data.entity,
+                  is_draft: true,
+                  source_conn_id: undefined,
+                  source_conn_name: undefined,
+                  source_driver: undefined,
+                  source_database: undefined,
+                },
+                canQuickOpen: false,
+              },
+            };
+          }
+          if (n.type === 'groupZone' && Array.isArray(n.data.members) && removeIds.size > 0) {
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                members: n.data.members.filter((m) => !removeIds.has(m)),
+              },
+            };
+          }
+          return n;
+        }),
+    );
+    if (removeIds.size > 0) {
+      setEdges((prev) => prev.filter((e) => !removeIds.has(e.source) && !removeIds.has(e.target)));
+    }
+    setMissingProtectOpen(false);
+    setMissingProtectItems([]);
+    setDirty(true);
+    toast.success(
+      `已处理缺失表：转为草稿 ${convertDraftIds.size} 张 · 移出画布 ${removeIds.size} 张`,
+    );
+  };
+
+  /** 异步获取某库/模式的全部物理外键边（供发现入向关联子表，带 800ms 超时熔断降级与会话缓存） */
+  const fetchInboundForeignKeysWithTimeout = useCallback(
+    async (connId: string, database: string, schema: string): Promise<ForeignKeyEdge[]> => {
+      const cacheKey = `${catalogRefreshNonce}::${connId}::${database}::${schema}`;
+      const cached = inboundFkCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+
+      const fetchTask = (async (): Promise<ForeignKeyEdge[]> => {
+        const res = await withTargetSession(connId, database, async (sid) => {
+          const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/foreign-keys', {
+            params: {
+              path: { session_id: sid },
+              query: { schema: schema || undefined },
+            },
+          });
+          if (error || !data) return [] as ForeignKeyEdge[];
+          return data.edges ?? [];
+        });
+        const edgesList = res ?? [];
+        inboundFkCacheRef.current.set(cacheKey, edgesList);
+        return edgesList;
+      })();
+
+      const timeoutTask = new Promise<ForeignKeyEdge[]>((resolve) => {
+        window.setTimeout(() => resolve([]), 800);
+      });
+      return Promise.race([fetchTask, timeoutTask]);
+    },
+    [catalogRefreshNonce, withTargetSession],
+  );
+
+  /** 将已自省出的一批表实体追加到画布，自动双向缝合物理外键蓝线并返回最终合并后的表节点数组 */
+  const appendEntitiesToCanvas = useCallback(
+    (
+      items: Array<{ entity: ERNode; position: { x: number; y: number } }>,
+      effectivePrimaryConnId: string,
+      effectivePrimaryDb: string,
+      effectivePrimaryDriver: string,
+    ): TableFlowNode[] => {
+      const defaultW = showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
+      const existingTableNodes = nodes.filter(isTableNode);
+      const existingIds = new Set(existingTableNodes.map((n) => n.id.toLowerCase()));
+      const newFlowNodes: TableFlowNode[] = [];
+
+      for (const item of items) {
+        if (existingIds.has(item.entity.id.toLowerCase())) continue;
+        existingIds.add(item.entity.id.toLowerCase());
+        const effSc = getEffectiveEntityScope(
+          item.entity,
+          effectivePrimaryConnId,
+          effectivePrimaryDb,
+          effectivePrimaryDriver,
+        );
+        newFlowNodes.push({
+          id: item.entity.id,
+          type: 'tableEntity',
+          position: item.position,
+          style: { width: defaultW },
+          deletable: true,
+          selected: items.length === 1,
+          data: {
+            entity: item.entity,
+            highlighted: false,
+            showComments,
+            showSchemaBadge: false,
+            collapsed: false,
+            compactColumns,
+            primaryConnId: effectivePrimaryConnId,
+            linkedCols: [],
+            activeEdgeCols: [],
+            canQuickOpen: Boolean(effSc.connId && connById.has(effSc.connId)),
+            handlersRef: nodeHandlersRef,
+          },
+        });
+      }
+      if (newFlowNodes.length === 0) return existingTableNodes;
+
+      const allTableNodes = [...existingTableNodes, ...newFlowNodes];
+      const multiSchema = computeMultiSchema(allTableNodes.map((n) => ({ entity: n.data.entity })));
+
+      setNodes((prev) => {
+        const updatedPrev = prev.map((n) => {
+          const base = items.length === 1 && n.selected ? { ...n, selected: false } : n;
+          return isTableNode(base)
+            ? {
+                ...base,
+                data: {
+                  ...base.data,
+                  showSchemaBadge: multiSchema,
+                  primaryConnId: effectivePrimaryConnId,
+                },
+              }
+            : base;
+        });
+        const annotatedNew = newFlowNodes.map((n) => ({
+          ...n,
+          data: { ...n.data, showSchemaBadge: multiSchema },
+        }));
+        return [...updatedPrev, ...annotatedNew];
+      });
+
+      const stitchedFks = stitchPhysicalFKEdgesForCanvas(
+        allTableNodes,
+        effectivePrimaryConnId,
+        effectivePrimaryDb,
+        effectivePrimaryDriver,
+        edges,
+      );
+      if (stitchedFks.length > 0) {
+        setEdges((prev) => [...prev, ...stitchedFks]);
+      }
+      setDirty(true);
+      return allTableNodes;
+    },
+    [compactColumns, connById, edges, nodes, setEdges, setNodes, showComments],
+  );
+
+  /** 处理从左侧树拖拽单张表/分区子表到 ER 画布（含空白图自动吸附、去重居中定位、双向外键缝合与非阻塞关联表发现） */
+  const handleDropTreeTable = async (
+    payload: TreeObjectDragPayload,
+    dropPos: { x: number; y: number },
+  ) => {
+    if (droppingTable) return;
+    const srcConn = connById.get(payload.connId);
+    const srcConnName = srcConn?.name || payload.connId;
+    const srcDriver = payload.driver || srcConn?.driver || tab.driver;
+    const srcDb = payload.database || '';
+    const srcSchema = payload.schema || '';
+    const tblName = payload.name.trim();
+    if (!tblName || !payload.connId) return;
+
+    const existingTables = nodes.filter(isTableNode);
+    // 空白独立设计图首次拖入实表时，自动吸附该表的连接/库/模式作为主作用域
+    let effPrimaryConnId = tab.connId;
+    let effPrimaryDb = tab.database;
+    let effPrimaryDriver = tab.driver;
+    let autoBound = false;
+    if (!tab.connId && existingTables.length === 0) {
+      effPrimaryConnId = payload.connId;
+      effPrimaryDb = srcDb;
+      effPrimaryDriver = srcDriver;
+      autoBound = true;
+      updateTab(tab.id, {
+        connId: payload.connId,
+        connName: srcConnName,
+        driver: srcDriver,
+        database: srcDb,
+        schema: srcSchema,
+        erStartBlank: false,
+      });
+    }
+
+    const isExternal = !isSamePrimaryScope(effPrimaryConnId, effPrimaryDb, payload.connId, srcDb);
+    const expectedId = isExternal
+      ? makeExternalTableNodeId(payload.connId, srcDb, srcSchema, tblName)
+      : makeLocalTableNodeId(srcSchema, tblName);
+
+    // 防重复拖入：若已在画布中则平滑平移居中 + 选中高亮，绝不重复创建
+    const dupNode = existingTables.find(
+      (n) =>
+        n.id.toLowerCase() === expectedId.toLowerCase() ||
+        (!isExternal &&
+          !isExternalRefEntity(n.data.entity) &&
+          n.data.entity.table.toLowerCase() === tblName.toLowerCase() &&
+          (n.data.entity.schema || '').toLowerCase() === srcSchema.toLowerCase()),
+    );
+    if (dupNode) {
+      setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === dupNode.id })));
+      setSelectedEdgeId(null);
+      setSelectedAnnotationId(null);
+      const rf = rfInstanceRef.current;
+      if (rf) {
+        const w = getNodeActualWidth(dupNode, showComments);
+        const h = getTableNodeApproxHeight(dupNode, showComments);
+        void rf.setCenter(dupNode.position.x + w / 2, dupNode.position.y + h / 2, {
+          zoom: Math.max(rf.getZoom(), 0.9),
+          duration: 320,
+        });
+      }
+      toast.info(`表「${tblName}」已在当前画布中，已为您居中定位`);
+      return;
+    }
+
+    setDroppingTable(true);
+    try {
+      const ts = await withTargetSession(payload.connId, srcDb, async (sid) => {
+        const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+          params: {
+            path: { session_id: sid, table: tblName },
+            query: { schema: srcSchema || undefined },
+          },
+        });
+        if (error || !data) {
+          toast.error(`读取表「${tblName}」结构失败`, extractApiError(error));
+          return null;
+        }
+        return data;
+      });
+      if (!ts) return;
+
+      const entity = tableSchemaToERNode(
+        ts,
+        isExternal
+          ? {
+              connId: payload.connId,
+              connName: srcConnName,
+              driver: srcDriver,
+              database: srcDb,
+            }
+          : null,
+      );
+
+      // 再次防止服务端归一化 schema 后与现有节点 ID 重复
+      const dupAfter = existingTables.find((n) => n.id.toLowerCase() === entity.id.toLowerCase());
+      if (dupAfter) {
+        setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === dupAfter.id })));
+        toast.info(`表「${entity.table}」已在当前画布中`);
+        return;
+      }
+
+      const defaultW = showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
+      const placedPos =
+        existingTables.length === 0
+          ? { x: 120, y: 80 }
+          : { x: Math.round(dropPos.x - defaultW / 2), y: Math.round(dropPos.y - 24) };
+
+      const allAfter = appendEntitiesToCanvas(
+        [{ entity, position: placedPos }],
+        effPrimaryConnId,
+        effPrimaryDb,
+        effPrimaryDriver,
+      );
+
+      if (autoBound) {
+        toast.success(
+          `已将「${entity.table}」加入画布，并自动绑定主库 ${srcConnName}${srcDb ? ` / ${srcDb}` : ''}`,
+        );
+      } else if (isExternal) {
+        toast.success(
+          `已跨库引入外部引用表「${entity.table}」（来源：${formatEntitySourceBadge(entity, effPrimaryConnId)}）`,
+        );
+      } else {
+        toast.success(`已将表「${entity.table}」加入画布`);
+      }
+
+      // 立即用 0 开销出向 FK 生成非阻塞关联表发现条
+      const outCandidates = collectRelatedTablesForDroppedNode(
+        entity,
+        allAfter,
+        null,
+        effPrimaryConnId,
+        effPrimaryDb,
+        effPrimaryDriver,
+      );
+      if (outCandidates.length > 0) {
+        setRelatedSuggestion({
+          anchorNodeId: entity.id,
+          anchorTable: entity.table,
+          connId: payload.connId,
+          connName: srcConnName,
+          driver: srcDriver,
+          database: srcDb,
+          isExternal,
+          candidates: outCandidates,
+        });
+      } else {
+        setRelatedSuggestion(null);
+      }
+
+      // 后台 800ms 熔断异步拉取入向 FK 缓存，命中后平滑补充引用当前表的 1 跳子表
+      void (async () => {
+        const inboundEdges = await fetchInboundForeignKeysWithTimeout(
+          payload.connId,
+          srcDb,
+          entity.schema || srcSchema,
+        );
+        if (inboundEdges.length === 0) return;
+        const merged = collectRelatedTablesForDroppedNode(
+          entity,
+          allAfter,
+          inboundEdges,
+          effPrimaryConnId,
+          effPrimaryDb,
+          effPrimaryDriver,
+        );
+        if (merged.length > outCandidates.length) {
+          setRelatedSuggestion({
+            anchorNodeId: entity.id,
+            anchorTable: entity.table,
+            connId: payload.connId,
+            connName: srcConnName,
+            driver: srcDriver,
+            database: srcDb,
+            isExternal,
+            candidates: merged,
+          });
+        }
+      })();
+    } finally {
+      setDroppingTable(false);
+    }
+  };
+
+  /** 批量自省并追加指定表清单（供 Schema/库拖入与关联表带入共用） */
+  const batchIntrospectAndAppend = async (params: {
+    connId: string;
+    connName: string;
+    driver: string;
+    database: string;
+    targets: Array<{ schema: string; table: string; side?: 'left' | 'right' }>;
+    anchorPos?: { x: number; y: number; width: number };
+  }): Promise<number> => {
+    const existingTables = nodes.filter(isTableNode);
+    let effPrimaryConnId = tab.connId;
+    let effPrimaryDb = tab.database;
+    let effPrimaryDriver = tab.driver;
+    if (!tab.connId && existingTables.length === 0 && params.targets.length > 0) {
+      effPrimaryConnId = params.connId;
+      effPrimaryDb = params.database;
+      effPrimaryDriver = params.driver;
+      updateTab(tab.id, {
+        connId: params.connId,
+        connName: params.connName,
+        driver: params.driver,
+        database: params.database,
+        schema: params.targets[0]?.schema || '',
+        erStartBlank: false,
+      });
+    }
+    const isExternal = !isSamePrimaryScope(effPrimaryConnId, effPrimaryDb, params.connId, params.database);
+    const defaultW = showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
+
+    const fetched = await withTargetSession(params.connId, params.database, async (sid) => {
+      const list: Array<{ entity: ERNode; side?: 'left' | 'right' }> = [];
+      for (const item of params.targets) {
+        const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables/{table}', {
+          params: {
+            path: { session_id: sid, table: item.table },
+            query: { schema: item.schema || undefined },
+          },
+        });
+        if (!error && data) {
+          list.push({
+            entity: tableSchemaToERNode(
+              data,
+              isExternal
+                ? {
+                    connId: params.connId,
+                    connName: params.connName,
+                    driver: params.driver,
+                    database: params.database,
+                  }
+                : null,
+            ),
+            side: item.side,
+          });
+        }
+      }
+      return list;
+    });
+
+    if (!fetched || fetched.length === 0) return 0;
+
+    // 相对排版不乱跳：若有锚点表，主表排左侧、子表排右侧；否则在右侧空位分列网格排布
+    let leftY = params.anchorPos ? params.anchorPos.y : 48;
+    let rightY = params.anchorPos ? params.anchorPos.y : 48;
+    let maxRightX = 60;
+    for (const n of existingTables) {
+      maxRightX = Math.max(maxRightX, n.position.x + getNodeActualWidth(n, showComments) + 72);
+    }
+
+    const toAppend: Array<{ entity: ERNode; position: { x: number; y: number } }> = [];
+    fetched.forEach((f, idx) => {
+      const estH = 44 + f.entity.columns.length * (showComments ? 32 : 24) + 36;
+      if (params.anchorPos && f.side === 'left') {
+        toAppend.push({
+          entity: f.entity,
+          position: { x: Math.round(params.anchorPos.x - defaultW - 88), y: Math.round(leftY) },
+        });
+        leftY += estH;
+      } else if (params.anchorPos && f.side === 'right') {
+        toAppend.push({
+          entity: f.entity,
+          position: {
+            x: Math.round(params.anchorPos.x + params.anchorPos.width + 88),
+            y: Math.round(rightY),
+          },
+        });
+        rightY += estH;
+      } else {
+        const col = idx % 3;
+        const row = Math.floor(idx / 3);
+        toAppend.push({
+          entity: f.entity,
+          position: {
+            x: Math.round(maxRightX + col * (defaultW + 64)),
+            y: Math.round(48 + row * 280),
+          },
+        });
+      }
+    });
+
+    appendEntitiesToCanvas(toAppend, effPrimaryConnId, effPrimaryDb, effPrimaryDriver);
+    return toAppend.length;
+  };
+
+  /** 点击非阻塞关联浮条一键/勾选带入 1 跳关联表（严格 1 跳，不触发新一轮连锁浮条） */
+  const handleBringRelatedTables = async (selected: RelatedTableCandidate[]) => {
+    if (!relatedSuggestion || selected.length === 0 || bringingRelated) return;
+    setBringingRelated(true);
+    try {
+      const anchorNode = nodes.find((n) => n.id === relatedSuggestion.anchorNodeId && isTableNode(n));
+      const anchorPos =
+        anchorNode && isTableNode(anchorNode)
+          ? {
+              x: anchorNode.position.x,
+              y: anchorNode.position.y,
+              width: getNodeActualWidth(anchorNode, showComments),
+            }
+          : undefined;
+      const addedCount = await batchIntrospectAndAppend({
+        connId: relatedSuggestion.connId,
+        connName: relatedSuggestion.connName,
+        driver: relatedSuggestion.driver,
+        database: relatedSuggestion.database,
+        targets: selected.map((c) => ({
+          schema: c.schema,
+          table: c.table,
+          side: c.direction === 'parent' ? 'left' : 'right',
+        })),
+        anchorPos,
+      });
+      setRelatedSuggestion(null);
+      if (addedCount > 0) {
+        toast.success(`已带入 ${addedCount} 张 1 跳关联表并自动接通物理外键`);
+      }
+    } finally {
+      setBringingRelated(false);
+    }
+  };
+
+  /** 处理从左侧树拖拽整个 Schema / 数据库节点到画布（<=20 表直接导入，>20 表弹出挑表防大库卡死） */
+  const handleDropTreeContainer = async (payload: TreeObjectDragPayload) => {
+    if (droppingTable) return;
+    const srcConn = connById.get(payload.connId);
+    const srcConnName = srcConn?.name || payload.connId;
+    const srcDriver = payload.driver || srcConn?.driver || tab.driver;
+    const srcDb = payload.database || '';
+    const srcSchema = payload.kind === 'schema' ? payload.schema || payload.name : payload.schema || '';
+
+    setDroppingTable(true);
+    try {
+      const rawTables = await withTargetSession(payload.connId, srcDb, async (sid) => {
+        const { data, error } = await apiClient.GET('/api/v1/sessions/{session_id}/tables', {
+          params: {
+            path: { session_id: sid },
+            query: { schema: srcSchema || undefined },
+          },
+        });
+        if (error || !data) {
+          toast.error('读取目标表清单失败', extractApiError(error));
+          return null;
+        }
+        return (data.tables ?? [])
+          .filter((t) => t.kind === 'table' && !t.parent_table)
+          .map((t) => t.name);
+      });
+      if (!rawTables) return;
+
+      const existingIds = new Set(nodes.filter(isTableNode).map((n) => n.id.toLowerCase()));
+      const isExt = Boolean(tab.connId) && !isSamePrimaryScope(tab.connId, tab.database, payload.connId, srcDb);
+      const pendingNames = rawTables.filter((name) => {
+        const id = isExt
+          ? makeExternalTableNodeId(payload.connId, srcDb, srcSchema, name)
+          : makeLocalTableNodeId(srcSchema, name);
+        return !existingIds.has(id.toLowerCase());
+      });
+
+      if (pendingNames.length === 0) {
+        toast.info('该节点下的物理表均已在当前画布中');
+        return;
+      }
+
+      if (pendingNames.length <= 20) {
+        const added = await batchIntrospectAndAppend({
+          connId: payload.connId,
+          connName: srcConnName,
+          driver: srcDriver,
+          database: srcDb,
+          targets: pendingNames.map((name) => ({ schema: srcSchema, table: name })),
+        });
+        if (added > 0) {
+          toast.success(`已从「${srcSchema || srcDb}」批量带入 ${added} 张表`);
+        }
+      } else {
+        setDropPickModal({
+          open: true,
+          connId: payload.connId,
+          connName: srcConnName,
+          driver: srcDriver,
+          database: srcDb,
+          schema: srcSchema,
+          tables: pendingNames,
+          selected: new Set(pendingNames.slice(0, 10)),
+          importing: false,
+        });
+      }
+    } finally {
+      setDroppingTable(false);
+    }
+  };
+
+  const handleConfirmDropPickedTables = async () => {
+    if (dropPickModal.selected.size === 0 || dropPickModal.importing) return;
+    setDropPickModal((prev) => ({ ...prev, importing: true }));
+    try {
+      const added = await batchIntrospectAndAppend({
+        connId: dropPickModal.connId,
+        connName: dropPickModal.connName,
+        driver: dropPickModal.driver,
+        database: dropPickModal.database,
+        targets: Array.from(dropPickModal.selected).map((name) => ({
+          schema: dropPickModal.schema,
+          table: name,
+        })),
+      });
+      setDropPickModal((prev) => ({ ...prev, open: false, importing: false }));
+      if (added > 0) {
+        toast.success(`已批量带入 ${added} 张表到当前 ER 图`);
+      }
+    } finally {
+      setDropPickModal((prev) => ({ ...prev, importing: false }));
     }
   };
 
@@ -1812,35 +2612,61 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     toast.success('已创建自定义关系连线');
   };
 
-  /** 基于当前选中连线按目标方言生成规范 JOIN SQL 并打开新查询页签 */
+  /** 基于当前选中连线按目标方言生成规范 JOIN SQL（同连接跨库自动补齐库名前缀，跨连接输出参考 SQL） */
   const handleGenerateJoinSQL = (edge: ERFlowEdge) => {
     const srcNode = nodes.find((n) => n.id === edge.source);
     const tgtNode = nodes.find((n) => n.id === edge.target);
     const srcEntity = isTableNode(srcNode) ? srcNode.data.entity : null;
     const tgtEntity = isTableNode(tgtNode) ? tgtNode.data.entity : null;
     if (!srcEntity || !tgtEntity) return;
-    const spec = dialectsQuery.data?.find((d) => d.id === tab.driver) ?? null;
-    const qInfo = resolveQuoteDialectInfo(tab.driver, null, spec);
+
+    const srcScope = getEffectiveEntityScope(srcEntity, tab.connId, tab.database, tab.driver);
+    const tgtScope = getEffectiveEntityScope(tgtEntity, tab.connId, tab.database, tab.driver);
+    const isCrossConn = Boolean(
+      srcScope.connId && tgtScope.connId && srcScope.connId.toLowerCase() !== tgtScope.connId.toLowerCase(),
+    );
+    const isCrossDb = Boolean(
+      srcScope.database &&
+        tgtScope.database &&
+        srcScope.database.toLowerCase() !== tgtScope.database.toLowerCase(),
+    );
+
+    const effDriver = srcScope.driver || tab.driver;
+    const spec = dialectsQuery.data?.find((d) => d.id === effDriver) ?? null;
+    const qInfo = resolveQuoteDialectInfo(effDriver, null, spec);
     const q = (ident: string) => quoteIdentifierAuto(ident, qInfo);
-    const fmtTable = (ent: ERNode) =>
-      qInfo.supportsSchema && ent.schema ? `${q(ent.schema)}.${q(ent.table)}` : q(ent.table);
+    const fmtTable = (ent: ERNode, sc: { database: string }) => {
+      if (isCrossDb && sc.database) {
+        if (qInfo.supportsSchema && ent.schema) {
+          return `${q(sc.database)}.${q(ent.schema)}.${q(ent.table)}`;
+        }
+        return `${q(sc.database)}.${q(ent.table)}`;
+      }
+      return qInfo.supportsSchema && ent.schema ? `${q(ent.schema)}.${q(ent.table)}` : q(ent.table);
+    };
 
     const pairs = getEdgeColumnPairs(edge.data).filter((p) => p.sourceColumn && p.targetColumn);
     const onClauses =
       pairs.length > 0
         ? pairs.map((p) => `t1.${q(p.sourceColumn)} = t2.${q(p.targetColumn)}`).join('\n   AND ')
         : '/* 请补充关联条件 */ 1 = 1';
-    const isMSSQL = tab.driver.toLowerCase() === 'sqlserver';
-    const sql = isMSSQL
-      ? `SELECT TOP 200 t1.*, t2.*\nFROM ${fmtTable(srcEntity)} AS t1\nINNER JOIN ${fmtTable(tgtEntity)} AS t2\n    ON ${onClauses};`
-      : `SELECT t1.*, t2.*\nFROM ${fmtTable(srcEntity)} AS t1\nINNER JOIN ${fmtTable(tgtEntity)} AS t2\n    ON ${onClauses}\nLIMIT 200;`;
+    const isMSSQL = effDriver.toLowerCase() === 'sqlserver';
+    const crossConnComment = isCrossConn
+      ? `-- 注意：此连线跨越不同数据库连接（${srcScope.connId}/${srcScope.database} ↔ ${tgtScope.connId}/${tgtScope.database}），以下为跨库关联参考 SQL\n`
+      : '';
+    const sql =
+      crossConnComment +
+      (isMSSQL
+        ? `SELECT TOP 200 t1.*, t2.*\nFROM ${fmtTable(srcEntity, srcScope)} AS t1\nINNER JOIN ${fmtTable(tgtEntity, tgtScope)} AS t2\n    ON ${onClauses};`
+        : `SELECT t1.*, t2.*\nFROM ${fmtTable(srcEntity, srcScope)} AS t1\nINNER JOIN ${fmtTable(tgtEntity, tgtScope)} AS t2\n    ON ${onClauses}\nLIMIT 200;`);
 
-    if (currentConn) {
-      openNewQueryTab(currentConn, tab.database, srcEntity.schema || tab.schema, sql);
-      toast.success('已在新查询页签生成 JOIN SQL');
+    const targetConn = connById.get(srcScope.connId) ?? currentConn;
+    if (!isCrossConn && targetConn) {
+      openNewQueryTab(targetConn, srcScope.database || tab.database, srcEntity.schema || tab.schema, sql);
+      toast.success(isCrossDb ? '已在新查询页签生成跨库 JOIN SQL' : '已在新查询页签生成 JOIN SQL');
     } else {
       openTextOutputTab(`JOIN · ${srcEntity.table}_${tgtEntity.table}`, sql, 'sql');
-      toast.success('已在 SQL 预览页签生成 JOIN SQL');
+      toast.success(isCrossConn ? '已在参考 SQL 页签生成跨连接 JOIN 模板' : '已在 SQL 预览页签生成 JOIN SQL');
     }
   };
 
@@ -1940,6 +2766,14 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     const srcEntity = isTableNode(srcNode) ? srcNode.data.entity : null;
     const tgtEntity = isTableNode(tgtNode) ? tgtNode.data.entity : null;
     if (!srcEntity || !tgtEntity) return;
+    if (!canHavePhysicalFKBetween(srcEntity, tgtEntity, tab.connId, tab.database, tab.driver)) {
+      toast.warning('跨连接或跨库表之间不支持创建物理外键，请保留为业务弱关联（紫线）');
+      return;
+    }
+    if (isExternalRefEntity(srcEntity) || isExternalRefEntity(tgtEntity)) {
+      toast.warning('外部库只读引用表不支持在当前画布直接创建物理外键');
+      return;
+    }
     if (srcEntity.is_draft || tgtEntity.is_draft) {
       toast.warning('源表或目标表尚为设计态草稿表，请先建表落库后再创建物理外键');
       return;
@@ -2518,7 +3352,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           type: 'tableEntity',
           position: { x: maxRightX, y: curY },
           style: { width: defaultW },
-          deletable: false,
+          deletable: true,
           data: {
             entity,
             highlighted: false,
@@ -2526,6 +3360,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             showSchemaBadge: true,
             collapsed: false,
             compactColumns,
+            primaryConnId: tab.connId,
             linkedCols: [],
             activeEdgeCols: [],
             canQuickOpen: Boolean(currentConn),
@@ -2710,9 +3545,21 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
-  /** 执行设计蓝图 vs 线上实库漂移检查（二期正反向闭环） */
+  /** 打开「落库同步 (DDL)」交互式勾选弹窗（画布 → DB）：已保存且有修改时先自动增量保存留档再做比对 */
   const handleRunDBDiff = async () => {
-    if (!savedMeta?.id || !tab.connId) return;
+    if (!tab.connId) {
+      toast.warning('该 ER 图尚未绑定数据库连接，无法执行落库同步');
+      return;
+    }
+    if (!savedMeta?.id) {
+      toast.info('请先点击「保存」为该 ER 图命名，即可开启落库同步并自动留存历史修订版本');
+      void handleClickSave();
+      return;
+    }
+    if (dirty) {
+      const ok = await persistDiagram(savedMeta.id, savedMeta.name, savedMeta.description);
+      if (!ok) return;
+    }
     setDiffModalOpen(true);
     setLoadingDiff(true);
     setDiffReport(null);
@@ -2721,13 +3568,73 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         params: { path: { diagram_id: savedMeta.id } },
       });
       if (error || !data) {
-        toast.error('漂移巡检失败', extractApiError(error));
+        toast.error('生成落库同步计划失败', extractApiError(error));
         return;
       }
       setDiffReport(data);
     } finally {
       setLoadingDiff(false);
     }
+  };
+
+  /** 执行用户在「落库同步 (DDL)」弹窗中勾选的表与规划外键，完成后自动热加载已转正的最新画布 */
+  const handleApplySelectedDDL = async (params: {
+    selectedTableIds: string[];
+    selectedFkEdgeIds: string[];
+  }) => {
+    if (!savedMeta?.id || applyingDDL) return;
+    setApplyingDDL(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/schema/er/saved/{diagram_id}/apply-ddl', {
+        params: { path: { diagram_id: savedMeta.id } },
+        body: {
+          diagram_id: savedMeta.id,
+          explicit_selection: true,
+          selected_table_ids: params.selectedTableIds,
+          selected_fk_edge_ids: params.selectedFkEdgeIds,
+          auto_refresh: true,
+        },
+      });
+      if (error || !data) {
+        toast.error('执行落库 DDL 失败', extractApiError(error));
+        return;
+      }
+      const promotedCnt = data.promoted_tables?.length ?? 0;
+      toast.success(
+        `落库同步完成：已执行 ${data.executed_count} 条 DDL${promotedCnt > 0 ? ` · 转正 ${promotedCnt} 张草稿表` : ''}`,
+        data.warnings?.length ? data.warnings[0] : undefined,
+      );
+      setDiffModalOpen(false);
+      bumpCatalogRefresh();
+      bumpERRefresh();
+      // 若服务端已自动回刷转正，热加载服务端最新画布快照
+      if (data.refreshed) {
+        await handleReloadLatestFromServer();
+      }
+    } finally {
+      setApplyingDDL(false);
+    }
+  };
+
+  /** 在落库同步弹窗中将 missing_in_db 实表一键转为离线草稿表 */
+  const handleConvertMissingToDraft = (tableId: string) => {
+    setNodes((prev) =>
+      prev.map((n) =>
+        isTableNode(n) && n.id === tableId
+          ? {
+              ...n,
+              data: {
+                ...n.data,
+                entity: { ...n.data.entity, is_draft: true },
+                canQuickOpen: false,
+              },
+            }
+          : n,
+      ),
+    );
+    setDirty(true);
+    setDiffModalOpen(false);
+    toast.success(`已将「${tableId}」转为离线草稿表，可保存后重新勾选建表落库`);
   };
 
   const handleReloadLatestFromServer = async () => {
@@ -2972,16 +3879,29 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             排布
           </button>
 
+          {(tab.connId || tableNodes.some((n) => Boolean(n.data.entity.source_conn_id))) && (
+            <button
+              type="button"
+              disabled={loading || syncing || tableNodes.length === 0}
+              onClick={() => void handleSyncFromDB()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
+              title="从数据库刷新画布中已有表的最新列、备注与物理外键（只读 0 DDL，绝不拉入无关表冲散专题图）"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              从库刷新
+            </button>
+          )}
+
           {tab.connId && (
             <button
               type="button"
-              disabled={loading || syncing}
-              onClick={() => void handleSyncFromDB()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
-              title="从数据库拉取最新表/列/备注/外键，并完整保留已拖好坐标与自定义连线"
+              disabled={loading || loadingDiff || tableNodes.length === 0}
+              onClick={() => void handleRunDBDiff()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-500/45 bg-amber-500/12 hover:bg-amber-500/22 text-amber-300 disabled:opacity-45 cursor-pointer"
+              title="对比画布设计态与主库现状，按库/模式/表预览 47 方言权威 DDL 并自由勾选执行或放弃"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              同步结构
+              <GitCompareArrows className="w-3.5 h-3.5" />
+              落库同步 (DDL)
             </button>
           )}
 
@@ -3132,29 +4052,15 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           </div>
 
           {savedMeta && (
-            <>
-              {tab.connId && (
-                <button
-                  type="button"
-                  disabled={loadingDiff}
-                  onClick={() => void handleRunDBDiff()}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 disabled:opacity-45 cursor-pointer"
-                  title="对比当前 ER 设计蓝图与线上真实数据库结构漂移并生成对齐 DDL"
-                >
-                  <GitCompareArrows className="w-3.5 h-3.5" />
-                  漂移检查
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleOpenRevisions()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="查看最近 20 版历史修订并支持一键安全回滚"
-              >
-                <History className="w-3.5 h-3.5 text-purple-400" />
-                历史
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => void handleOpenRevisions()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="查看最近 20 版历史修订并支持一键安全回滚"
+            >
+              <History className="w-3.5 h-3.5 text-purple-400" />
+              历史
+            </button>
           )}
         </div>
       </div>
@@ -3192,77 +4098,138 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         </div>
       )}
 
-      {/* 画布主体（支持方式 A 直接拖放 + 方式 B 准星点击/拉框绘制） */}
+      {/* 画布主体（支持元件箱拖放 + 左侧对象树拖表/模式/库 + 点画拉框绘制） */}
       <div
         ref={canvasWrapRef}
         className={`flex-1 min-h-0 relative ${
-          isDraggingPaletteOver ? 'ring-2 ring-inset ring-[var(--accent-primary)]/70' : ''
+          isDraggingPaletteOver || isDraggingTreeOver
+            ? 'ring-2 ring-inset ring-[var(--accent-primary)]/80 bg-[var(--accent-primary)]/[0.03]'
+            : ''
         }`}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes(ER_ANNOTATION_DRAG_MIME)) {
+          const types = Array.from(e.dataTransfer.types ?? []);
+          if (types.includes(ER_ANNOTATION_DRAG_MIME)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
             if (!isDraggingPaletteOver) setIsDraggingPaletteOver(true);
+            return;
+          }
+          if (types.includes(DBSTUDIO_DRAG_MIME)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!isDraggingTreeOver) setIsDraggingTreeOver(true);
           }
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
             setIsDraggingPaletteOver(false);
+            setIsDraggingTreeOver(false);
           }
         }}
         onDrop={(e) => {
           setIsDraggingPaletteOver(false);
+          setIsDraggingTreeOver(false);
           const preset = e.dataTransfer.getData(ER_ANNOTATION_DRAG_MIME) as PalettePresetKind | '';
-          if (!preset) return;
+          if (preset) {
+            e.preventDefault();
+            const rf = rfInstanceRef.current;
+            const pos = rf
+              ? rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+              : { x: 240, y: 180 };
+            createAnnotationAt(preset, pos);
+            setActiveDrawPreset(null);
+            return;
+          }
+          const treeObj = parseTreeObjectDragData(e.dataTransfer);
+          if (!treeObj) return;
           e.preventDefault();
-          const rf = rfInstanceRef.current;
-          const pos = rf
-            ? rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-            : { x: 240, y: 180 };
-          createAnnotationAt(preset, pos);
-          setActiveDrawPreset(null);
+          if (treeObj.kind === 'table') {
+            const rf = rfInstanceRef.current;
+            const pos = rf
+              ? rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+              : { x: 160, y: 100 };
+            void handleDropTreeTable(treeObj, pos);
+            return;
+          }
+          if (treeObj.kind === 'schema' || treeObj.kind === 'database') {
+            void handleDropTreeContainer(treeObj);
+            return;
+          }
+          toast.info(
+            `暂仅支持将数据表、模式或数据库拖入 ER 画布（当前拖入类型：${treeObj.kind}）`,
+          );
         }}
       >
+        {/* 拖入左侧树表悬停提示条 */}
+        {isDraggingTreeOver && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-xl flex items-center gap-1.5">
+            <Table2 className="w-3.5 h-3.5" />
+            松开以将左侧对象树的表 / 模式加入当前 ER 关系图
+          </div>
+        )}
+
+        {/* 单表/批量自省加载浮标 */}
+        {droppingTable && (
+          <div className="pointer-events-none absolute top-3 right-3 z-30 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-lg text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+            正在读取表结构并缝合外键...
+          </div>
+        )}
+
         {loading ? (
           <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
             <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-primary)]" />
             {tab.erDiagramId ? '正在加载已保存的 ER 关系图...' : '正在批量自省表结构与外键关系...'}
           </div>
         ) : nodes.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
-            <div>当前画布暂无表节点，可直接离线起草表结构或打开已有图纸</div>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setDraftModal({
-                    open: true,
-                    mode: 'create',
-                    editingNodeId: null,
-                    initialEntity: null,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
-              >
-                <TableProperties className="w-3.5 h-3.5" />
-                + 新建离线草稿表
-              </button>
-              <button
-                type="button"
-                onClick={() => createAnnotationAt('group', { x: 340, y: 240 })}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
-              >
-                <SquareDashed className="w-3.5 h-3.5" />
-                新建业务分组框
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpenDialog(true)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                打开已保存的 ER 图
-              </button>
+          <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[var(--text-muted)] px-6">
+            <div
+              className={`max-w-lg w-full rounded-xl border-2 border-dashed px-6 py-8 flex flex-col items-center gap-3 text-center transition-colors ${
+                isDraggingTreeOver
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--text-primary)]'
+                  : 'border-[var(--border-strong)]/70 bg-[var(--bg-surface)]/40'
+              }`}
+            >
+              <Table2 className="w-7 h-7 text-[var(--accent-primary)] opacity-80" />
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                直接从左侧连接树拖拽「数据表 / 模式」到此处即可组装专题 ER 图
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                支持跨 Schema、跨库与跨连接自由拖入；自动双向缝合物理外键并发现 1 跳关联表；也可离线新建草稿表从零设计。
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftModal({
+                      open: true,
+                      mode: 'create',
+                      editingNodeId: null,
+                      initialEntity: null,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  <TableProperties className="w-3.5 h-3.5" />
+                  + 新建离线草稿表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => createAnnotationAt('group', { x: 340, y: 240 })}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+                >
+                  <SquareDashed className="w-3.5 h-3.5" />
+                  新建业务分组框
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenDialog(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  打开已保存的 ER 图
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -3279,10 +4246,28 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               onNodesChange(changes);
               const removed = changes.getByType('remove');
               if (removed.length > 0) {
+                const removedIds = new Set(removed.map((c) => c.id));
                 setDirty(true);
-                if (selectedAnnotationId && removed.some((c) => c.id === selectedAnnotationId)) {
+                if (selectedAnnotationId && removedIds.has(selectedAnnotationId)) {
                   setSelectedAnnotationId(null);
                 }
+                setRelatedSuggestion((cur) => (cur && removedIds.has(cur.anchorNodeId) ? null : cur));
+                // 同步清理分组框 members 中被移出画布的节点 ID
+                setNodes((prev) =>
+                  prev.map((n) =>
+                    n.type === 'groupZone' &&
+                    Array.isArray(n.data.members) &&
+                    n.data.members.some((m) => removedIds.has(m))
+                      ? {
+                          ...n,
+                          data: {
+                            ...n.data,
+                            members: n.data.members.filter((m) => !removedIds.has(m)),
+                          },
+                        }
+                      : n,
+                  ),
+                );
               }
             }}
             onEdgesChange={(changes) => {
@@ -3453,9 +4438,25 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           }}
         />
 
-        {/* 底部统一悬浮属性条（多选 6 向对齐/等距分布 + 单表色标/草稿操作 + 标注属性 + 连线属性） */}
+        {/* 拖入带物理外键表后的非阻塞 1 跳关联表发现浮条 */}
+        <ERRelatedTablesBanner
+          suggestion={relatedSuggestion}
+          bringingIn={bringingRelated}
+          onBringTables={(chosen) => void handleBringRelatedTables(chosen)}
+          onDismiss={() => setRelatedSuggestion(null)}
+        />
+
+        {/* 底部统一悬浮属性条（多选 6 向对齐/等距分布 + 单表色标/草稿/移出画布 + 标注属性 + 连线属性） */}
         <ERSelectionBars
           hasConn={Boolean(tab.connId)}
+          primaryConnId={tab.connId}
+          canUsePhysicalFK={canHavePhysicalFKBetween(
+            selectedEdgeNodes.src,
+            selectedEdgeNodes.tgt,
+            tab.connId,
+            tab.database,
+            tab.driver,
+          )}
           selectedWrappableCount={selectedWrappableCount}
           selectedTableNode={selectedTableNode}
           selectedAnnotation={selectedAnnotation}
@@ -3468,6 +4469,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           onEditDraftTable={(nodeId) => nodeHandlersRef.current.onEditDraftTable?.(nodeId)}
           onCloneTableAsDraft={(nodeId) => nodeHandlersRef.current.onCloneTableAsDraft?.(nodeId)}
           onDeleteDraftTable={handleDeleteDraftTable}
+          onRemoveTableFromCanvas={handleRemoveTableFromCanvas}
           onUpdateAnnotationData={(nodeId, patch) =>
             annotationHandlersRef.current.onUpdateData(nodeId, patch)
           }
@@ -4120,79 +5122,111 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         </div>
       </Modal>
 
-      {/* ER 设计蓝图 vs 线上实库漂移巡检弹窗 */}
-      <Modal
+      {/* 从库刷新（DB → 画布）缺失表保护弹窗：绝不静默删掉画布表节点 */}
+      <ERRefreshProtectModal
+        open={missingProtectOpen}
+        items={missingProtectItems}
+        onOpenChange={setMissingProtectOpen}
+        onConfirm={handleResolveMissingTables}
+      />
+
+      {/* 落库同步 (DDL) 交互式预览与勾选执行弹窗（画布 → DB） */}
+      <ERApplyDDLModal
         open={diffModalOpen}
+        loading={loadingDiff}
+        applying={applyingDDL}
+        report={diffReport}
         onOpenChange={setDiffModalOpen}
-        title="设计蓝图 vs 线上实库漂移巡检"
-        description="对比画布中的草稿表、真实表快照与规划外键 (planned_fk) 和线上真实库结构差异，由后端方言引擎直出对齐 DDL。"
-        widthClass="max-w-2xl"
+        onRefreshDiff={() => void handleRunDBDiff()}
+        onOpenSqlTab={(sql, title) => {
+          openTextOutputTab(title, sql, 'sql');
+          setDiffModalOpen(false);
+        }}
+        onConvertMissingToDraft={handleConvertMissingToDraft}
+        onRemoveMissingFromCanvas={(tableId) => {
+          handleRemoveTableFromCanvas(tableId);
+          setDiffModalOpen(false);
+        }}
+        onApplySelected={(sel) => void handleApplySelectedDDL(sel)}
+      />
+
+      {/* 大库 / 大模式节点拖入画布时的按需挑表护栏弹窗（>20 表触发，防卡死） */}
+      <Modal
+        open={dropPickModal.open}
+        onOpenChange={(open) => setDropPickModal((prev) => ({ ...prev, open }))}
+        title={`从「${dropPickModal.schema || dropPickModal.database}」选择要加入的表`}
+        description={`该节点包含 ${dropPickModal.tables.length} 张未入画布的物理表（超过 20 张自动触发挑选护栏），请勾选需要的核心表。`}
+        widthClass="max-w-lg"
       >
         <div className="space-y-3 text-xs">
-          {loadingDiff ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-[var(--text-muted)]">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              正在连接数据库逐表比对结构...
-            </div>
-          ) : !diffReport ? (
-            <div className="py-6 text-center text-[var(--text-muted)]">未能生成巡检报告</div>
-          ) : (
-            <>
-              <div
-                className={`p-2.5 rounded-lg border text-xs ${
-                  diffReport.in_sync
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                }`}
+          <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+            <span>
+              已选 <strong className="text-[var(--text-primary)]">{dropPickModal.selected.size}</strong> /{' '}
+              {dropPickModal.tables.length} 张
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setDropPickModal((prev) => ({ ...prev, selected: new Set(prev.tables.slice(0, 30)) }))
+                }
+                className="text-[var(--accent-primary)] hover:underline cursor-pointer"
               >
-                {diffReport.summary_text}
-              </div>
-
-              {diffReport.table_diffs.length > 0 && (
-                <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                  {diffReport.table_diffs.map((item) => (
-                    <div
-                      key={item.table_id}
-                      className="p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono-code font-semibold text-[var(--text-primary)]">{item.table_id}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-amber-300">
-                          {item.status}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">{item.summary}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {diffReport.all_sync_statements.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-[var(--text-secondary)]">
-                      汇总对齐 DDL（{diffReport.dialect} · {diffReport.all_sync_statements.length} 条）
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const sql = `${diffReport.all_sync_statements.join(';\n\n')};`;
-                        openTextOutputTab(`ER 对齐 DDL · ${diffReport.diagram_name}`, sql, 'sql');
-                        setDiffModalOpen(false);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent-primary)] text-white text-[11px] cursor-pointer"
-                    >
-                      <FileCode2 className="w-3 h-3" />
-                      在 SQL 页签打开
-                    </button>
-                  </div>
-                  <pre className="p-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[11px] max-h-56 overflow-auto whitespace-pre-wrap select-text">
-                    {diffReport.all_sync_statements.join(';\n\n')};
-                  </pre>
-                </div>
-              )}
-            </>
-          )}
+                选前 30 张
+              </button>
+              <button
+                type="button"
+                onClick={() => setDropPickModal((prev) => ({ ...prev, selected: new Set() }))}
+                className="text-[var(--text-muted)] hover:underline cursor-pointer"
+              >
+                清空
+              </button>
+            </div>
+          </div>
+          <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            {dropPickModal.tables.map((tName) => {
+              const checked = dropPickModal.selected.has(tName);
+              return (
+                <label
+                  key={tName}
+                  className="flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setDropPickModal((prev) => {
+                        const next = new Set(prev.selected);
+                        if (next.has(tName)) next.delete(tName);
+                        else next.add(tName);
+                        return { ...prev, selected: next };
+                      })
+                    }
+                  />
+                  <Table2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                  <span className="font-mono-code truncate">{tName}</span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setDropPickModal((prev) => ({ ...prev, open: false }))}
+              className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={dropPickModal.importing || dropPickModal.selected.size === 0}
+              onClick={() => void handleConfirmDropPickedTables()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium disabled:opacity-50 cursor-pointer"
+            >
+              {dropPickModal.importing && <Loader2 className="w-3 h-3 animate-spin" />}
+              带入所选 ({dropPickModal.selected.size})
+            </button>
+          </div>
         </div>
       </Modal>
       {/* 离线新建 / 编辑 / 克隆草稿表弹窗 */}

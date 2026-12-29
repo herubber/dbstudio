@@ -166,16 +166,20 @@ type ERDiagramStats struct {
 
 // ERSemanticNode 分级语义视图中的表摘要
 type ERSemanticNode struct {
-	ID            string     `json:"id"`
-	Schema        string     `json:"schema,omitempty"`
-	Table         string     `json:"table"`
-	Comment       string     `json:"comment,omitempty"`
-	IsDraft       bool       `json:"is_draft,omitempty"`
-	ColumnCount   int        `json:"column_count"`
-	PrimaryKey    []string   `json:"primary_key" nullable:"false"`
-	Columns       []ERColumn `json:"columns,omitempty"` // summary 省略；compact 仅含 PK/FK/连线列；full 含全部列
-	HiddenColumns int        `json:"hidden_columns,omitempty"`
-	Bounds        *ERRect    `json:"bounds,omitempty"` // compact/full 提供
+	ID             string     `json:"id"`
+	Schema         string     `json:"schema,omitempty"`
+	Table          string     `json:"table"`
+	Comment        string     `json:"comment,omitempty"`
+	IsDraft        bool       `json:"is_draft,omitempty"`
+	SourceConnID   string     `json:"source_conn_id,omitempty"`
+	SourceConnName string     `json:"source_conn_name,omitempty"`
+	SourceDriver   string     `json:"source_driver,omitempty"`
+	SourceDatabase string     `json:"source_database,omitempty"`
+	ColumnCount    int        `json:"column_count"`
+	PrimaryKey     []string   `json:"primary_key" nullable:"false"`
+	Columns        []ERColumn `json:"columns,omitempty"` // summary 省略；compact 仅含 PK/FK/连线列；full 含全部列
+	HiddenColumns  int        `json:"hidden_columns,omitempty"`
+	Bounds         *ERRect    `json:"bounds,omitempty"` // compact/full 提供
 }
 
 // ERSemanticEdge 分级语义视图中的连线摘要
@@ -613,12 +617,19 @@ func (s *Service) PatchERDiagram(
 		changes = append(changes, "更新画布显示选项")
 	}
 
-	// 2. 在线三分支同步实库结构（草稿未落库保留 / 草稿已建库自动转正 / 实库更新列与 FK）
+	// 2. 在线增量回源刷新实库结构（仅刷新画布上已有表，支持跨库/跨连接按来源分组刷新且做权限校验；草稿未落库保留 / 已建库转正）
 	if req.RefreshFromDB {
-		if strings.TrimSpace(existing.ConnID) == "" {
+		hasAnyExternal := false
+		for _, n := range payload.Nodes {
+			if strings.TrimSpace(n.Entity.SourceConnID) != "" {
+				hasAnyExternal = true
+				break
+			}
+		}
+		if strings.TrimSpace(existing.ConnID) == "" && !hasAnyExternal {
 			warnings = append(warnings, "该 ER 图未绑定数据库连接，无法执行 refresh_from_db")
 		} else {
-			syncChanges, syncWarns, syncErr := s.refreshPayloadFromDB(ctx, existing.ConnID, existing.Database, defaultSch, &payload)
+			syncChanges, syncWarns, syncErr := s.refreshPayloadFromDB(ctx, existing.ConnID, existing.Database, defaultSch, &payload, access)
 			if syncErr != nil {
 				return ERComposeResult{}, syncErr
 			}
@@ -921,13 +932,17 @@ func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticV
 			}
 		}
 		sn := ERSemanticNode{
-			ID:          n.ID,
-			Schema:      n.Entity.Schema,
-			Table:       n.Entity.Table,
-			Comment:     n.Entity.Comment,
-			IsDraft:     n.Entity.IsDraft,
-			ColumnCount: len(n.Entity.Columns),
-			PrimaryKey:  pks,
+			ID:             n.ID,
+			Schema:         n.Entity.Schema,
+			Table:          n.Entity.Table,
+			Comment:        n.Entity.Comment,
+			IsDraft:        n.Entity.IsDraft,
+			SourceConnID:   n.Entity.SourceConnID,
+			SourceConnName: n.Entity.SourceConnName,
+			SourceDriver:   n.Entity.SourceDriver,
+			SourceDatabase: n.Entity.SourceDatabase,
+			ColumnCount:    len(n.Entity.Columns),
+			PrimaryKey:     pks,
 		}
 		if mode == "compact" {
 			visCols, hidden := VisibleEntityColumns(n.Entity, true, linkedByNode[n.ID])
@@ -1076,80 +1091,139 @@ func (s *Service) refreshPayloadFromDB(
 	ctx context.Context,
 	connID, database, defaultSchema string,
 	payload *SavedERPayload,
+	access storage.ERDiagramAccessContext,
 ) ([]string, []string, error) {
-	openRes, err := s.sessions.Open(ctx, session.OpenOptions{
-		ConnID:   connID,
-		Database: database,
-		Mode:     session.ModeEphemeral,
-	})
-	if err != nil {
-		return nil, nil, core.NewError(core.CodeConnFailed, "连接数据库同步结构失败: "+err.Error(), err)
+	type scopeKey struct {
+		connID   string
+		database string
+		isExt    bool
 	}
-	defer s.sessions.Close(context.Background(), openRes.SessionID)
-
-	schemaSet := make(map[string]bool)
-	for _, n := range payload.Nodes {
-		schemaSet[n.Entity.Schema] = true
-	}
-	if len(schemaSet) == 0 {
-		schemaSet[defaultSchema] = true
-	}
-
-	realTableSchemas := make(map[string]catalog.TableSchema)
-	var allFetched []catalog.TableSchema
-	for sch := range schemaSet {
-		tsList, _, err := s.introspectBatchWithMeta(ctx, openRes.SessionID, sch, nil, 150)
-		if err != nil {
+	// 按 (effConnID, effDatabase) 对画布中已有表节点分组，仅逐表刷新画布内节点（绝不拉入无关表冲爆专题图）
+	groupIdx := make(map[scopeKey][]int)
+	var groupOrder []scopeKey
+	for i, n := range payload.Nodes {
+		effConn, effDB, _ := EffectiveNodeScope(n.Entity, connID, database, "")
+		if effConn == "" {
 			continue
 		}
-		for _, ts := range tsList {
-			key := strings.ToLower(makeNodeID(ts.Schema, ts.Name))
-			realTableSchemas[key] = ts
-			allFetched = append(allFetched, ts)
+		sk := scopeKey{
+			connID:   effConn,
+			database: effDB,
+			isExt:    IsExternalRefNode(n.Entity),
 		}
-	}
-
-	diag := BuildERDiagram(database, defaultSchema, allFetched)
-	fetchedNodeByKey := make(map[string]ERNode, len(diag.Nodes))
-	fetchedByBare := make(map[string][]ERNode, len(diag.Nodes))
-	for _, n := range diag.Nodes {
-		fetchedNodeByKey[strings.ToLower(n.ID)] = n
-		bare := strings.ToLower(n.Table)
-		fetchedByBare[bare] = append(fetchedByBare[bare], n)
-	}
-
-	matchFetchedNode := func(n SavedERNode) (ERNode, bool) {
-		if fresh, ok := fetchedNodeByKey[strings.ToLower(n.ID)]; ok {
-			return fresh, true
+		if _, ok := groupIdx[sk]; !ok {
+			groupOrder = append(groupOrder, sk)
 		}
-		// 缺省 Schema 归一化：草稿表未填 schema 时尝试按 defaultSchema.table 或 database.table 匹配
-		if n.Entity.Schema == "" {
-			if defaultSchema != "" {
-				if fresh, ok := fetchedNodeByKey[strings.ToLower(makeNodeID(defaultSchema, n.Entity.Table))]; ok {
-					return fresh, true
-				}
-			}
-			if database != "" {
-				if fresh, ok := fetchedNodeByKey[strings.ToLower(makeNodeID(database, n.Entity.Table))]; ok {
-					return fresh, true
-				}
-			}
-		}
-		// 唯一裸表名回退匹配（解决 MySQL/PG/MSSQL/Oracle 默认 schema 前缀不一致导致草稿表转正失败的问题）
-		if cands := fetchedByBare[strings.ToLower(n.Entity.Table)]; len(cands) == 1 {
-			return cands[0], true
-		}
-		return ERNode{}, false
+		groupIdx[sk] = append(groupIdx[sk], i)
 	}
 
 	var changes, warnings []string
-	promoted, updatedReal, keptDraft, droppedReal := 0, 0, 0, 0
+	promoted, updatedReal, keptDraft, keptMissing, skippedExt := 0, 0, 0, 0, 0
+	idRemap := make(map[string]string)
+	fetchedByIndex := make(map[int]ERNode)
+	var allFKEdges []EREdge
+
+	for _, sk := range groupOrder {
+		idxs := groupIdx[sk]
+		// 对每个外部引用连接逐一校验多账号与 MCP 白名单权限，严禁越权借壳探测
+		if sk.isExt && !strings.EqualFold(sk.connID, strings.TrimSpace(connID)) {
+			if access.RestrictConnScope && len(access.AllowedConnIDs) > 0 {
+				if _, ok := access.AllowedConnIDs[sk.connID]; !ok {
+					skippedExt += len(idxs)
+					warnings = append(warnings, fmt.Sprintf("外部引用连接 %s 不在当前允许访问白名单中，已跳过 %d 张表并保留静态快照", sk.connID, len(idxs)))
+					continue
+				}
+			}
+			if s.store != nil {
+				okAcc, accErr := s.store.CanUserAccessConnection(ctx, sk.connID, access.UserID, access.IncludeAll)
+				if accErr != nil || !okAcc {
+					skippedExt += len(idxs)
+					warnings = append(warnings, fmt.Sprintf("无权访问外部引用连接 %s，已跳过 %d 张表并保留静态快照", sk.connID, len(idxs)))
+					continue
+				}
+			}
+		}
+
+		openRes, err := s.sessions.Open(ctx, session.OpenOptions{
+			ConnID:   sk.connID,
+			Database: sk.database,
+			Mode:     session.ModeEphemeral,
+		})
+		if err != nil {
+			if sk.isExt {
+				skippedExt += len(idxs)
+				warnings = append(warnings, fmt.Sprintf("外部引用库 %s/%s 连接失败（%s），已保留 %d 张表原快照", sk.connID, sk.database, err.Error(), len(idxs)))
+				continue
+			}
+			return nil, nil, core.NewError(core.CodeConnFailed, "连接数据库同步结构失败: "+err.Error(), err)
+		}
+
+		var groupSchemas []catalog.TableSchema
+		schemaByNodeIdx := make(map[int]catalog.TableSchema, len(idxs))
+		for _, nodeIdx := range idxs {
+			n := payload.Nodes[nodeIdx]
+			sch := strings.TrimSpace(n.Entity.Schema)
+			if sch == "" && !sk.isExt {
+				sch = strings.TrimSpace(defaultSchema)
+			}
+			ts, tErr := s.catalog.IntrospectTable(ctx, openRes.SessionID, sch, n.Entity.Table)
+			if (tErr != nil || ts == nil) && sch != "" {
+				ts, tErr = s.catalog.IntrospectTable(ctx, openRes.SessionID, "", n.Entity.Table)
+			}
+			if tErr == nil && ts != nil {
+				schemaByNodeIdx[nodeIdx] = *ts
+				groupSchemas = append(groupSchemas, *ts)
+			}
+		}
+		_ = s.sessions.Close(context.Background(), openRes.SessionID)
+
+		if len(groupSchemas) == 0 {
+			continue
+		}
+		diag := BuildERDiagram(sk.database, defaultSchema, groupSchemas)
+		builtByKey := make(map[string]ERNode, len(diag.Nodes))
+		for _, dn := range diag.Nodes {
+			builtByKey[strings.ToLower(dn.ID)] = dn
+		}
+		groupIDMap := make(map[string]string, len(idxs))
+		for _, nodeIdx := range idxs {
+			ts, ok := schemaByNodeIdx[nodeIdx]
+			if !ok {
+				continue
+			}
+			rawID := makeNodeID(ts.Schema, ts.Name)
+			fresh, ok := builtByKey[strings.ToLower(rawID)]
+			if !ok {
+				continue
+			}
+			orig := payload.Nodes[nodeIdx]
+			if IsExternalRefNode(orig.Entity) {
+				fresh.SourceConnID = orig.Entity.SourceConnID
+				fresh.SourceConnName = orig.Entity.SourceConnName
+				fresh.SourceDriver = orig.Entity.SourceDriver
+				fresh.SourceDatabase = orig.Entity.SourceDatabase
+				fresh.ID = MakeExternalNodeID(fresh.SourceConnID, fresh.SourceDatabase, fresh.Schema, fresh.Table)
+			}
+			fetchedByIndex[nodeIdx] = fresh
+			groupIDMap[rawID] = fresh.ID
+		}
+		// 仅保留同源组内两端均存在的外键边，并映射为画布实际节点 ID
+		for _, fk := range diag.Edges {
+			srcMapped, ok1 := groupIDMap[fk.SourceNodeID]
+			tgtMapped, ok2 := groupIDMap[fk.TargetNodeID]
+			if !ok1 || !ok2 {
+				continue
+			}
+			fk.SourceNodeID = srcMapped
+			fk.TargetNodeID = tgtMapped
+			allFKEdges = append(allFKEdges, fk)
+		}
+	}
+
 	nextNodes := make([]SavedERNode, 0, len(payload.Nodes))
 	presentIDs := make(map[string]bool)
-	idRemap := make(map[string]string)
-
-	for _, n := range payload.Nodes {
-		if fresh, ok := matchFetchedNode(n); ok {
+	for i, n := range payload.Nodes {
+		if fresh, ok := fetchedByIndex[i]; ok {
 			oldID := n.ID
 			if n.Entity.IsDraft {
 				promoted++
@@ -1170,9 +1244,14 @@ func (s *Service) refreshPayloadFromDB(
 			keptDraft++
 			nextNodes = append(nextNodes, n)
 			presentIDs[n.ID] = true
-		} else {
-			droppedReal++
-			warnings = append(warnings, fmt.Sprintf("真实表 %s 在数据库中已不存在，已从画布移除", n.ID))
+			continue
+		}
+		// 外部引用表若被跳过或未查到，或实表库中已缺失：保护画布不静默删节点，保留快照并告警
+		keptMissing++
+		nextNodes = append(nextNodes, n)
+		presentIDs[n.ID] = true
+		if !IsExternalRefNode(n.Entity) {
+			warnings = append(warnings, fmt.Sprintf("表 %s 在数据库中未找到（可能已被删除或重命名），已保留原快照以防手绘连线丢失", n.ID))
 		}
 	}
 	payload.Nodes = nextNodes
@@ -1188,7 +1267,7 @@ func (s *Service) refreshPayloadFromDB(
 		}
 	}
 
-	// 保留全部自定义边与批注边（两端节点均存在），并用实库最新物理外键替换旧 fk 边
+	// 保留全部自定义边与批注边（两端节点均存在），并用最新物理外键替换旧 fk 边
 	keptCustom := make([]SavedEREdge, 0, len(payload.Edges))
 	for _, e := range payload.Edges {
 		if e.Data.Origin == "fk" {
@@ -1205,10 +1284,16 @@ func (s *Service) refreshPayloadFromDB(
 		}
 	}
 	payload.Edges = keptCustom
-	mergeFKEdgesIntoPayload(payload, diag.Edges)
+	mergeFKEdgesIntoPayload(payload, allFKEdges)
 
-	changes = append(changes, fmt.Sprintf("同步实库结构：更新 %d 张实表、转正 %d 张已建库草稿表、保留 %d 张未落库草稿表、移除 %d 张已删表",
-		updatedReal, promoted, keptDraft, droppedReal))
+	msg := fmt.Sprintf("增量回源刷新实库结构：更新 %d 张实表、转正 %d 张草稿表、保留 %d 张未落库草稿表", updatedReal, promoted, keptDraft)
+	if keptMissing > 0 {
+		msg += fmt.Sprintf("、保护保留 %d 张离线/缺失表快照", keptMissing)
+	}
+	if skippedExt > 0 {
+		msg += fmt.Sprintf("、跳过 %d 张受限外部引用表", skippedExt)
+	}
+	changes = append(changes, msg)
 	return changes, warnings, nil
 }
 
@@ -1799,6 +1884,10 @@ func upsertRelationIntoPayload(
 	if origin == "custom" {
 		if relKind != "planned_fk" {
 			relKind = "logical"
+		} else if !CanHavePhysicalFKBetween(srcNode.Entity, tgtNode.Entity, "", "", "") &&
+			(IsExternalRefNode(srcNode.Entity) || IsExternalRefNode(tgtNode.Entity)) {
+			relKind = "logical"
+			warnings = append(warnings, fmt.Sprintf("连线 %s -> %s 跨越不同连接或数据库，已自动降级为业务弱关联（logical）", srcID, tgtID))
 		}
 	} else {
 		relKind = ""
@@ -1977,6 +2066,19 @@ func resolveTableNodeID(payload SavedERPayload, raw, defaultSchema string) strin
 			if strings.EqualFold(n.ID, withSch) {
 				return n.ID
 			}
+		}
+	}
+	// 支持跨库外来表自然键：<source_database>.<table> 或 <source_database>.<schema>.<table>
+	for _, n := range payload.Nodes {
+		db := strings.TrimSpace(n.Entity.SourceDatabase)
+		if db == "" {
+			continue
+		}
+		if strings.EqualFold(db+"."+n.Entity.Table, key) {
+			return n.ID
+		}
+		if n.Entity.Schema != "" && strings.EqualFold(db+"."+n.Entity.Schema+"."+n.Entity.Table, key) {
+			return n.ID
 		}
 	}
 	// 最后回退按裸表名匹配（唯一命中时返回）

@@ -59,6 +59,12 @@ type RoutinesResponse struct {
 	}
 }
 
+type ForeignKeysResponse struct {
+	Body struct {
+		Edges []catalog.ForeignKeyEdge `json:"edges" nullable:"false"`
+	}
+}
+
 type ObjectSourceRequest struct {
 	SessionID string             `path:"session_id" doc:"会话 ID"`
 	Kind      catalog.ObjectKind `query:"kind" required:"true" enum:"table,view,mview,function,procedure,trigger" doc:"对象类型"`
@@ -190,6 +196,28 @@ func (s *Server) registerCatalogRoutes() {
 		}
 		resp := &TablesResponse{}
 		resp.Body.Tables = list
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listForeignKeys",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sessions/{session_id}/foreign-keys",
+		Summary:     "按模式批量采集全部表间物理外键关系边（供 ER 拖拽发现入向关联表）",
+		Tags:        []string{"Catalog"},
+	}, func(ctx context.Context, req *SessionSchemaQuery) (*ForeignKeysResponse, error) {
+		if s.catalog == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "目录服务未初始化", nil))
+		}
+		list, err := s.catalog.ListForeignKeyEdges(ctx, req.SessionID, req.Schema)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		if list == nil {
+			list = []catalog.ForeignKeyEdge{}
+		}
+		resp := &ForeignKeysResponse{}
+		resp.Body.Edges = list
 		return resp, nil
 	})
 

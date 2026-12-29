@@ -139,6 +139,15 @@ type ERComposeHTTPResponse struct {
 	Body schemaops.ERComposeResult
 }
 
+type ApplyERDDLHTTPRequest struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+	Body      schemaops.ApplyERDDLRequest
+}
+
+type ApplyERDDLHTTPResponse struct {
+	Body schemaops.ApplyERDDLResult
+}
+
 type ExportERDiagramHTTPRequest struct {
 	DiagramID string `path:"diagram_id" doc:"要导出的已保存 ER 图 ID"`
 	Body      struct {
@@ -543,6 +552,35 @@ func (s *Server) registerSchemaOpsRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &DiffERWithDBHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "applyERDDL",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/apply-ddl",
+		Summary:     "将 ER 图中用户勾选的草稿表、规划外键或漂移对齐 DDL 安全落库执行，并自动转正已建草稿表",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *ApplyERDDLHTTPRequest) (*ApplyERDDLHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		body := req.Body
+		body.DiagramID = req.DiagramID
+		res, err := s.schemaOps.ApplyERDDL(ctx, body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		if s.wsHub != nil && !res.DryRun && res.UpdatedAtMs > 0 {
+			s.wsHub.broadcastERChanged(ERUpdatedWSEvent{
+				Action:      "updated",
+				DiagramID:   res.DiagramID,
+				Name:        res.DiagramName,
+				ConnID:      res.ConnID,
+				OwnerUserID: res.OwnerUserID,
+				UpdatedAtMs: res.UpdatedAtMs,
+			})
+		}
+		return &ApplyERDDLHTTPResponse{Body: res}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{

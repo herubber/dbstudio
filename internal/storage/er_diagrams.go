@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -284,6 +285,15 @@ func (s *Store) SaveERDiagramWithOptions(
 	if targetConn := strings.TrimSpace(rec.ConnID); targetConn != "" {
 		if err := s.checkConnAllowedLocked(ctx, targetConn, access); err != nil {
 			return SavedERDiagram{}, err
+		}
+	}
+
+	// 校验画布中新增或变更的节点级外部引用连接 source_conn_id，彻底堵死手工篡改快照越权探测他人私有库
+	if newExtConns := diffNewPayloadSourceConnIDs(existing.PayloadJSON, rec.PayloadJSON, rec.ConnID); len(newExtConns) > 0 {
+		for _, extCID := range newExtConns {
+			if err := s.checkConnAllowedLocked(ctx, extCID, access); err != nil {
+				return SavedERDiagram{}, err
+			}
 		}
 	}
 
@@ -594,6 +604,52 @@ func (s *Store) checkConnAllowedLocked(ctx context.Context, connID string, acces
 		return core.NewError(core.CodeForbidden, "无权将 ER 图绑定到他人私有连接", nil)
 	}
 	return nil
+}
+
+// extractPayloadSourceConnIDs 从 ER 快照 JSON 中轻量提取所有非空节点级 source_conn_id（避免 storage 依赖 schemaops 形成环）
+func extractPayloadSourceConnIDs(payloadJSON string) map[string]bool {
+	trimmed := strings.TrimSpace(payloadJSON)
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	var slim struct {
+		Nodes []struct {
+			Entity struct {
+				SourceConnID string `json:"source_conn_id"`
+			} `json:"entity"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &slim); err != nil {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, n := range slim.Nodes {
+		if cid := strings.TrimSpace(n.Entity.SourceConnID); cid != "" {
+			out[cid] = true
+		}
+	}
+	return out
+}
+
+// diffNewPayloadSourceConnIDs 返回相较于旧快照新增的、且非主连接的外部节点 source_conn_id 列表
+func diffNewPayloadSourceConnIDs(oldPayloadJSON, newPayloadJSON, primaryConnID string) []string {
+	newSet := extractPayloadSourceConnIDs(newPayloadJSON)
+	if len(newSet) == 0 {
+		return nil
+	}
+	oldSet := extractPayloadSourceConnIDs(oldPayloadJSON)
+	primary := strings.TrimSpace(primaryConnID)
+	var out []string
+	for cid := range newSet {
+		if cid == primary {
+			continue
+		}
+		if oldSet != nil && oldSet[cid] {
+			continue
+		}
+		out = append(out, cid)
+	}
+	return out
 }
 
 func (s *Store) appendERRevisionLocked(ctx context.Context, snapshot SavedERDiagram, actor, summary string) error {

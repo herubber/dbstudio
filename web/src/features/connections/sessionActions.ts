@@ -312,24 +312,29 @@ export function openTableDesignerTab(
   return tabId;
 }
 
-/** 打开离线 ER 关系图页签 */
+/** 打开离线 ER 关系图页签（可选 startBlank 以空白专题画布起手，方便从左树按需拖表） */
 export function openERDiagramTab(
   conn: ConnectionProfile,
   database: string,
   schema = '',
+  opts?: { startBlank?: boolean },
 ): string {
   const tabId = newId('er');
   const sessionId = newId('sess');
   const dbName = database || conn.database || '';
+  const startBlank = Boolean(opts?.startBlank);
   const tab: WorkbenchTab = {
     id: tabId,
     kind: 'er-diagram',
-    title: `ER 图 · ${schema || dbName || conn.name}`,
+    title: startBlank
+      ? `ER 专题图 · ${schema || dbName || conn.name}`
+      : `ER 图 · ${schema || dbName || conn.name}`,
     connId: conn.conn_id ?? '',
     connName: conn.name,
     driver: conn.driver,
     database: dbName,
     schema,
+    erStartBlank: startBlank,
     sql: '',
     sessionId,
     sessionStatus: 'connecting',
@@ -339,7 +344,9 @@ export function openERDiagramTab(
     pageSize: 200,
   };
   useWorkbenchStore.getState().addTab(tab);
-  void ensureTabSession(tabId);
+  if (!startBlank) {
+    void ensureTabSession(tabId);
+  }
   return tabId;
 }
 

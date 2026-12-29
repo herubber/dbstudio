@@ -202,3 +202,79 @@ func TestERDiagramOptimisticLockRevisionsAndMultiUserIsolation(t *testing.T) {
 		t.Fatalf("expected 2 revisions after rollback, got %+v err=%v", revsAfter, err)
 	}
 }
+
+func TestERDiagramExternalSourceConnPermissionGuard(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir, nil)
+	if err != nil {
+		t.Fatalf("open store failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+
+	adminPrivate, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "secret-admin-db",
+		Driver:        core.DialectSQLite,
+		FilePath:      dir + "/secret.db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "private",
+	})
+	if err != nil {
+		t.Fatalf("save admin private conn failed: %v", err)
+	}
+	sharedA, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "shared-a",
+		Driver:        core.DialectSQLite,
+		FilePath:      dir + "/a.db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "shared",
+	})
+	if err != nil {
+		t.Fatalf("save sharedA failed: %v", err)
+	}
+	sharedB, err := st.SaveConnection(ctx, core.ConnectionProfile{
+		Name:          "shared-b",
+		Driver:        core.DialectSQLite,
+		FilePath:      dir + "/b.db",
+		OwnerUserID:   "builtin-admin",
+		OwnerUsername: "admin",
+		Visibility:    "shared",
+	})
+	if err != nil {
+		t.Fatalf("save sharedB failed: %v", err)
+	}
+
+	aliceAccess := ERDiagramAccessContext{UserID: "u-alice", Username: "alice", IsAdmin: false, IncludeAll: false}
+
+	// 普通成员尝试在 payload 中植入管理员私有连接 source_conn_id 必须被拦截
+	maliciousPayload := `{"version":1,"nodes":[{"id":"ext:` + adminPrivate.ConnID + `:main:users","position":{"x":10,"y":20},"entity":{"id":"ext:` + adminPrivate.ConnID + `:main:users","table":"users","source_conn_id":"` + adminPrivate.ConnID + `","source_database":"main","columns":[]}}],"edges":[]}`
+	_, err = st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{
+			Name:   "恶意跨连借壳探测",
+			ConnID: sharedA.ConnID,
+		},
+		PayloadJSON: maliciousPayload,
+	}, aliceAccess, SaveERDiagramOptions{})
+	if err == nil {
+		t.Fatalf("expected forbidden when embedding unauthorized external source_conn_id")
+	}
+	var dbErr *core.DbError
+	if !errors.As(err, &dbErr) || dbErr.Code != core.CodeForbidden {
+		t.Fatalf("expected CodeForbidden, got %v", err)
+	}
+
+	// 植入自己可见的共享连接 source_conn_id 则允许保存
+	validExtPayload := `{"version":1,"nodes":[{"id":"ext:` + sharedB.ConnID + `:main:accounts","position":{"x":10,"y":20},"entity":{"id":"ext:` + sharedB.ConnID + `:main:accounts","table":"accounts","source_conn_id":"` + sharedB.ConnID + `","source_database":"main","columns":[]}}],"edges":[]}`
+	saved, err := st.SaveERDiagramWithOptions(ctx, SavedERDiagram{
+		SavedERDiagramSummary: SavedERDiagramSummary{
+			Name:   "合法跨库全景图",
+			ConnID: sharedA.ConnID,
+		},
+		PayloadJSON: validExtPayload,
+	}, aliceAccess, SaveERDiagramOptions{})
+	if err != nil || saved.ID == "" {
+		t.Fatalf("expected valid external shared source_conn_id to succeed, err=%v", err)
+	}
+}

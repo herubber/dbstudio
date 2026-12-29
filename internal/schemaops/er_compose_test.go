@@ -466,3 +466,204 @@ func TestERApplyDDLSafeAdditiveAndRichVisualRender(t *testing.T) {
 		t.Fatalf("safe_additive 护栏失效：线上列 extra_live_col 被意外破坏！cols=%+v", tsAcc.Columns)
 	}
 }
+
+func TestERCrossDBExternalNodeAndExplicitSelectionApplyDDL(t *testing.T) {
+	svc, st, sessions, primaryConnID := setupERTestEnv(t)
+	ctx := context.Background()
+	access := storage.ERDiagramAccessContext{UserID: "builtin-admin", Username: "admin", IsAdmin: true, IncludeAll: true}
+
+	// 1. 构造含主库表 (users)、跨库外部只读引用表 (ext:conn-user:user_db:profiles) 以及两张有依赖关系的草稿表 (categories <- products) 的画布
+	extID := MakeExternalNodeID("conn-ext-1", "user_db", "", "profiles")
+	payload := SavedERPayload{
+		Version: 1,
+		Nodes: []SavedERNode{
+			{
+				ID:       "users",
+				Position: ERPosition{X: 40, Y: 40},
+				Entity: ERNode{
+					ID:    "users",
+					Table: "users",
+					Columns: []ERColumn{
+						{Name: "id", DataType: "INTEGER", IsPrimaryKey: true, AutoIncrement: true},
+						{Name: "email", DataType: "TEXT", Nullable: false, Unique: true},
+						{Name: "nickname", DataType: "TEXT", Nullable: true},
+					},
+				},
+			},
+			{
+				ID:       extID,
+				Position: ERPosition{X: 420, Y: 40},
+				Entity: ERNode{
+					ID:             extID,
+					Table:          "profiles",
+					SourceConnID:   "conn-ext-1",
+					SourceConnName: "用户中心",
+					SourceDriver:   "mysql",
+					SourceDatabase: "user_db",
+					Columns: []ERColumn{
+						{Name: "id", DataType: "BIGINT", IsPrimaryKey: true},
+						{Name: "user_id", DataType: "BIGINT"},
+					},
+				},
+			},
+			{
+				ID:       "categories",
+				Position: ERPosition{X: 40, Y: 320},
+				Entity: ERNode{
+					ID:      "categories",
+					Table:   "categories",
+					IsDraft: true,
+					Columns: []ERColumn{
+						{Name: "id", DataType: "INTEGER", IsPrimaryKey: true, AutoIncrement: true},
+						{Name: "name", DataType: "TEXT", Nullable: false},
+					},
+				},
+			},
+			{
+				ID:       "products",
+				Position: ERPosition{X: 420, Y: 320},
+				Entity: ERNode{
+					ID:      "products",
+					Table:   "products",
+					IsDraft: true,
+					Columns: []ERColumn{
+						{Name: "id", DataType: "INTEGER", IsPrimaryKey: true, AutoIncrement: true},
+						{Name: "category_id", DataType: "INTEGER", Nullable: false},
+						{Name: "title", DataType: "TEXT", Nullable: false},
+					},
+				},
+			},
+		},
+		Edges: []SavedEREdge{
+			{
+				ID:     "fk-plan-prod-cat",
+				Source: "products",
+				Target: "categories",
+				Data: SavedEREdgeData{
+					Origin:       "custom",
+					RelationKind: "planned_fk",
+					SourceColumn: "category_id",
+					TargetColumn: "id",
+					ColumnPairs:  []ERColumnPair{{SourceColumn: "category_id", TargetColumn: "id"}},
+					Cardinality:  "N:1",
+				},
+			},
+			{
+				ID:     "rel-ext-logical",
+				Source: extID,
+				Target: "users",
+				Data: SavedEREdgeData{
+					Origin:       "custom",
+					RelationKind: "logical",
+					SourceColumn: "user_id",
+					TargetColumn: "id",
+					ColumnPairs:  []ERColumnPair{{SourceColumn: "user_id", TargetColumn: "id"}},
+					Cardinality:  "1:1",
+					Note:         "跨库关联用户",
+				},
+			},
+		},
+		Options: SavedEROptions{ShowComments: true, EdgeLabelMode: "compact"},
+	}
+
+	// 2. 验证 Mermaid、DDL、SVG 对外部只读引用表的无污染处理
+	mmd := RenderERMermaid(payload)
+	if !strings.Contains(mmd, "user_db__profiles") || strings.Contains(mmd, "ext_conn_ext") {
+		t.Fatalf("Mermaid 实体名未清洗外部命名空间前缀:\n%s", mmd)
+	}
+	ddlStmts, ddlWarns := RenderERDDL(payload, core.DialectSQLite, "all")
+	for _, s := range ddlStmts {
+		if strings.Contains(strings.ToLower(s), "profiles") {
+			t.Fatalf("RenderERDDL 不应包含外部只读引用表 profiles: %s", s)
+		}
+	}
+	if len(ddlWarns) == 0 || !strings.Contains(ddlWarns[len(ddlWarns)-1], "已跳过") {
+		t.Fatalf("RenderERDDL 应给出跳过外部引用表的提示: %+v", ddlWarns)
+	}
+	svg := RenderERSVGWithOptions(payload, SVGRenderOptions{Theme: "light", IncludeLegend: true})
+	if !strings.Contains(svg, "[用户中心/user_db] profiles") {
+		t.Fatalf("SVG 表头未渲染跨库来源徽标")
+	}
+
+	// 保存该跨库混合 ER 图
+	rawJSON, err := MarshalSavedERPayload(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	saved, err := st.SaveERDiagram(ctx, storage.SavedERDiagram{
+		SavedERDiagramSummary: storage.SavedERDiagramSummary{
+			Name:      "跨库专题与精准勾选落库",
+			ConnID:    primaryConnID,
+			ConnName:  "biz-sqlite",
+			Driver:    string(core.DialectSQLite),
+			Database:  "main",
+			NodeCount: 4,
+			EdgeCount: 2,
+		},
+		PayloadJSON: rawJSON,
+	})
+	if err != nil {
+		t.Fatalf("save diagram: %v", err)
+	}
+
+	// 3. DiffERWithDB：必须跳过外部只读引用表（列入 SkippedExternalTables），且不将其误判为 missing_in_db
+	diff, err := svc.DiffERWithDB(ctx, saved.ID, access)
+	if err != nil {
+		t.Fatalf("DiffERWithDB failed: %v", err)
+	}
+	if len(diff.SkippedExternalTables) != 1 || !strings.Contains(diff.SkippedExternalTables[0], "profiles") {
+		t.Fatalf("expected skipped external table profiles, got %+v", diff.SkippedExternalTables)
+	}
+	for _, td := range diff.TableDiffs {
+		if td.TableID == extID {
+			t.Fatalf("外部引用表不应出现在 TableDiffs 中: %+v", td)
+		}
+	}
+
+	// 4. 精确勾选执行：仅勾选子表 products、不勾选未建父表 categories，后端应自动剥离悬空内联外键，建表成功并自动转正 products，且不冲爆专题图（orders 绝不被拉进画布！）
+	applyRes, err := svc.ApplyERDDL(ctx, ApplyERDDLRequest{
+		DiagramID:         saved.ID,
+		ExplicitSelection: true,
+		SelectedTableIDs:  []string{"products"},
+		SelectedFKEdgeIDs: []string{},
+	}, access)
+	if err != nil {
+		t.Fatalf("ApplyERDDL explicit selection failed: %v", err)
+	}
+	if applyRes.ExecutedCount == 0 || !applyRes.Refreshed || applyRes.Diagram == nil {
+		t.Fatalf("expected executed and auto-refreshed diagram, got %+v", applyRes)
+	}
+	// 验证：products 已转正，categories 仍是草稿，原库中的 orders 未被拉进专题图，外部表 profiles 完好保留！
+	foundProductsReal, foundCategoriesDraft, foundExtProfile, foundUnrelatedOrders := false, false, false, false
+	for _, tn := range applyRes.Diagram.Tables {
+		switch tn.ID {
+		case "products":
+			foundProductsReal = !tn.IsDraft
+		case "categories":
+			foundCategoriesDraft = tn.IsDraft
+		case extID:
+			foundExtProfile = !tn.IsDraft && tn.SourceDatabase == "user_db"
+		case "orders":
+			foundUnrelatedOrders = true
+		}
+	}
+	if !foundProductsReal || !foundCategoriesDraft || !foundExtProfile || foundUnrelatedOrders {
+		t.Fatalf("刷新结果不符合专题图保护预期: productsReal=%v categoriesDraft=%v extProfile=%v unrelatedOrders=%v",
+			foundProductsReal, foundCategoriesDraft, foundExtProfile, foundUnrelatedOrders)
+	}
+
+	// 确认 BuildERDiagram 已完整透出 ERNode.ForeignKeys（支撑前端 O(V) 任意顺序双向缝合）
+	o, err := sessions.Open(ctx, session.OpenOptions{ConnID: primaryConnID, Mode: session.ModeEphemeral})
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+	defer sessions.Close(ctx, o.SessionID)
+	_ = sessions.WithConn(ctx, o.SessionID, func(c driver.Conn, _ session.SessionSummary) error {
+		_, e := c.Exec(ctx, `CREATE TABLE child_fk_test (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id))`)
+		return e
+	})
+	diagSingle, err := svc.GetERDiagram(ctx, o.SessionID, "", []string{"child_fk_test"})
+	if err != nil || len(diagSingle.Nodes) != 1 || len(diagSingle.Nodes[0].ForeignKeys) != 1 {
+		t.Fatalf("expected ERNode.ForeignKeys to retain outgoing FK even on single-table introspect, got %+v err=%v", diagSingle, err)
+	}
+}

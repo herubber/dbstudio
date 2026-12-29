@@ -1595,6 +1595,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schema/er/saved/{diagram_id}/apply-ddl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将 ER 图中用户勾选的草稿表、规划外键或漂移对齐 DDL 安全落库执行，并自动转正已建草稿表 */
+        post: operations["applyERDDL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schema/er/saved/{diagram_id}/compose": {
         parameters: {
             query?: never;
@@ -1859,6 +1876,23 @@ export interface paths {
         };
         /** 运行时活体探测会话支持的向量扩展、GIS 空间类型、索引算法与操作符类 */
         get: operations["getSessionFeatures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/foreign-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按模式批量采集全部表间物理外键关系边（供 ER 拖拽发现入向关联表） */
+        get: operations["listForeignKeys"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2396,6 +2430,50 @@ export interface components {
             executed_count: number;
             statements: string[];
             tx?: components["schemas"]["TxSnapshot"];
+        };
+        ApplyERDDLRequest: {
+            auto_refresh?: boolean;
+            conn_id?: string;
+            database?: string;
+            diagram_id: string;
+            dry_run?: boolean;
+            explicit_selection?: boolean;
+            schema?: string;
+            scope?: string;
+            selected_fk_edge_ids?: string[] | null;
+            selected_table_ids?: string[] | null;
+            tables?: string[] | null;
+        };
+        ApplyERDDLResult: {
+            conn_id: string;
+            database?: string;
+            diagram?: components["schemas"]["ERSemanticView"];
+            diagram_id: string;
+            diagram_name: string;
+            dialect: string;
+            dry_run: boolean;
+            /** Format: int64 */
+            executed_count: number;
+            owner_user_id?: string;
+            promoted_tables?: string[] | null;
+            refreshed?: boolean;
+            schema?: string;
+            scope: string;
+            skipped_drift_diffs: components["schemas"]["ERTableDiffItem"][];
+            statements: string[];
+            /** Format: int64 */
+            total_statements: number;
+            unit_results?: components["schemas"]["ApplyERDDLUnitResult"][] | null;
+            /** Format: int64 */
+            updated_at_ms?: number;
+            warnings?: string[] | null;
+        };
+        ApplyERDDLUnitResult: {
+            error?: string;
+            kind: string;
+            statements: string[] | null;
+            status: string;
+            target: string;
         };
         ArtifactRef: {
             /** @enum {string} */
@@ -3470,6 +3548,7 @@ export interface components {
         ERDBDiffResult: {
             all_sync_statements: string[];
             conn_id: string;
+            conn_name?: string;
             database?: string;
             diagram_id: string;
             diagram_name: string;
@@ -3477,6 +3556,7 @@ export interface components {
             in_sync: boolean;
             planned_fk_diffs: components["schemas"]["ERPlannedFKDiffItem"][];
             schema?: string;
+            skipped_external_tables?: string[] | null;
             summary_text: string;
             table_diffs: components["schemas"]["ERTableDiffItem"][];
         };
@@ -3630,10 +3710,15 @@ export interface components {
             columns: components["schemas"]["ERColumn"][];
             comment?: string;
             engine?: string;
+            foreign_keys?: components["schemas"]["ForeignKeyDef"][] | null;
             id: string;
             indexes?: components["schemas"]["IndexDef"][] | null;
             is_draft?: boolean;
             schema?: string;
+            source_conn_id?: string;
+            source_conn_name?: string;
+            source_database?: string;
+            source_driver?: string;
             table: string;
         };
         ERNodeStyleInput: {
@@ -3657,11 +3742,14 @@ export interface components {
         ERPlannedFKDiffItem: {
             column_pairs: components["schemas"]["ERColumnPair"][] | null;
             edge_id: string;
+            fk_name?: string;
+            requires_rebuild?: boolean;
             source: string;
             /** @enum {string} */
             status: "pending" | "fulfilled" | "source_uncreated";
             sync_statements?: string[] | null;
             target: string;
+            warnings?: string[] | null;
         };
         ERPosition: {
             /** Format: double */
@@ -3736,6 +3824,10 @@ export interface components {
             is_draft?: boolean;
             primary_key: string[];
             schema?: string;
+            source_conn_id?: string;
+            source_conn_name?: string;
+            source_database?: string;
+            source_driver?: string;
             table: string;
         };
         ERSemanticView: {
@@ -3758,12 +3850,15 @@ export interface components {
             view_mode: string;
         };
         ERTableDiffItem: {
+            has_destructive?: boolean;
             is_draft: boolean;
             requires_rebuild?: boolean;
+            schema?: string;
             /** @enum {string} */
             status: "uncreated_draft" | "promotable_draft" | "drifted" | "missing_in_db";
             summary: string;
             sync_statements: string[];
+            table?: string;
             table_id: string;
             warnings?: string[] | null;
         };
@@ -4017,6 +4112,9 @@ export interface components {
             from_table: string;
             to_col: string;
             to_table: string;
+        };
+        ForeignKeysResponseBody: {
+            edges: components["schemas"]["ForeignKeyEdge"][];
         };
         FuncOverload: {
             insert_text: string;
@@ -9042,6 +9140,42 @@ export interface operations {
             };
         };
     };
+    applyERDDL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyERDDLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyERDDLResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     patchERDiagram: {
         parameters: {
             query?: never;
@@ -9573,6 +9707,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionFeatures"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listForeignKeys: {
+        parameters: {
+            query?: {
+                /** @description 可选模式名（PG/Kingbase/MSSQL 等） */
+                schema?: string;
+            };
+            header?: never;
+            path: {
+                /** @description 会话 ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignKeysResponseBody"];
                 };
             };
             /** @description Error */

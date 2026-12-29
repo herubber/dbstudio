@@ -235,6 +235,201 @@
         ],
         "type": "object"
       },
+      "ApplyERDDLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_refresh": {
+            "type": "boolean"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "explicit_selection": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "selected_fk_edge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "selected_table_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "diagram_id"
+        ],
+        "type": "object"
+      },
+      "ApplyERDDLResult": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram": {
+            "$ref": "#/components/schemas/ERSemanticView"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "diagram_name": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "executed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "promoted_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "refreshed": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "skipped_drift_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERTableDiffItem"
+            },
+            "type": "array"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total_statements": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unit_results": {
+            "items": {
+              "$ref": "#/components/schemas/ApplyERDDLUnitResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "diagram_id",
+          "diagram_name",
+          "conn_id",
+          "dialect",
+          "scope",
+          "dry_run",
+          "executed_count",
+          "total_statements",
+          "statements",
+          "skipped_drift_diffs"
+        ],
+        "type": "object"
+      },
+      "ApplyERDDLUnitResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "statements",
+          "status"
+        ],
+        "type": "object"
+      },
       "ArtifactRef": {
         "additionalProperties": false,
         "properties": {
@@ -3877,6 +4072,9 @@
           "conn_id": {
             "type": "string"
           },
+          "conn_name": {
+            "type": "string"
+          },
           "database": {
             "type": "string"
           },
@@ -3900,6 +4098,15 @@
           },
           "schema": {
             "type": "string"
+          },
+          "skipped_external_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "summary_text": {
             "type": "string"
@@ -4499,6 +4706,15 @@
           "engine": {
             "type": "string"
           },
+          "foreign_keys": {
+            "items": {
+              "$ref": "#/components/schemas/ForeignKeyDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -4515,6 +4731,18 @@
             "type": "boolean"
           },
           "schema": {
+            "type": "string"
+          },
+          "source_conn_id": {
+            "type": "string"
+          },
+          "source_conn_name": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          },
+          "source_driver": {
             "type": "string"
           },
           "table": {
@@ -4601,6 +4829,12 @@
           "edge_id": {
             "type": "string"
           },
+          "fk_name": {
+            "type": "string"
+          },
+          "requires_rebuild": {
+            "type": "boolean"
+          },
           "source": {
             "type": "string"
           },
@@ -4623,6 +4857,15 @@
           },
           "target": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4888,6 +5131,18 @@
           "schema": {
             "type": "string"
           },
+          "source_conn_id": {
+            "type": "string"
+          },
+          "source_conn_name": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          },
+          "source_driver": {
+            "type": "string"
+          },
           "table": {
             "type": "string"
           }
@@ -4981,11 +5236,17 @@
       "ERTableDiffItem": {
         "additionalProperties": false,
         "properties": {
+          "has_destructive": {
+            "type": "boolean"
+          },
           "is_draft": {
             "type": "boolean"
           },
           "requires_rebuild": {
             "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
           },
           "status": {
             "enum": [
@@ -5004,6 +5265,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "table": {
+            "type": "string"
           },
           "table_id": {
             "type": "string"
@@ -5906,6 +6170,21 @@
           "from_col",
           "to_table",
           "to_col"
+        ],
+        "type": "object"
+      },
+      "ForeignKeysResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ForeignKeyEdge"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "edges"
         ],
         "type": "object"
       },
@@ -15989,6 +16268,59 @@
         ]
       }
     },
+    "/api/v1/schema/er/saved/{diagram_id}/apply-ddl": {
+      "post": {
+        "operationId": "applyERDDL",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyERDDLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyERDDLResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将 ER 图中用户勾选的草稿表、规划外键或漂移对齐 DDL 安全落库执行，并自动转正已建草稿表",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
     "/api/v1/schema/er/saved/{diagram_id}/compose": {
       "patch": {
         "operationId": "patchERDiagram",
@@ -16753,6 +17085,59 @@
           }
         },
         "summary": "运行时活体探测会话支持的向量扩展、GIS 空间类型、索引算法与操作符类",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
+    "/api/v1/sessions/{session_id}/foreign-keys": {
+      "get": {
+        "operationId": "listForeignKeys",
+        "parameters": [
+          {
+            "description": "会话 ID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "会话 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选模式名（PG/Kingbase/MSSQL 等）",
+            "explode": false,
+            "in": "query",
+            "name": "schema",
+            "schema": {
+              "description": "可选模式名（PG/Kingbase/MSSQL 等）",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForeignKeysResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "按模式批量采集全部表间物理外键关系边（供 ER 拖拽发现入向关联表）",
         "tags": [
           "Catalog"
         ]

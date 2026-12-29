@@ -14,37 +14,45 @@ import (
 // ERTableDiffItem ER 设计蓝图与线上真实库的单表漂移项
 type ERTableDiffItem struct {
 	TableID         string   `json:"table_id"`
+	Schema          string   `json:"schema,omitempty"`
+	Table           string   `json:"table,omitempty"`
 	IsDraft         bool     `json:"is_draft"`
 	Status          string   `json:"status" enum:"uncreated_draft,promotable_draft,drifted,missing_in_db"`
 	Summary         string   `json:"summary"`
 	SyncStatements  []string `json:"sync_statements" nullable:"false"`
 	Warnings        []string `json:"warnings,omitempty"`
 	RequiresRebuild bool     `json:"requires_rebuild,omitempty"`
+	HasDestructive  bool     `json:"has_destructive,omitempty"` // 是否包含删列/改类型/删约束/整表重建等高危操作（前端据此默认不勾选）
 }
 
 // ERPlannedFKDiffItem 设计态规划外键的落库状态项
 type ERPlannedFKDiffItem struct {
-	EdgeID         string         `json:"edge_id"`
-	Source         string         `json:"source"`
-	Target         string         `json:"target"`
-	ColumnPairs    []ERColumnPair `json:"column_pairs"`
-	Status         string         `json:"status" enum:"pending,fulfilled,source_uncreated"`
-	SyncStatements []string       `json:"sync_statements,omitempty"`
+	EdgeID          string         `json:"edge_id"`
+	FKName          string         `json:"fk_name,omitempty"`
+	Source          string         `json:"source"`
+	Target          string         `json:"target"`
+	ColumnPairs     []ERColumnPair `json:"column_pairs"`
+	Status          string         `json:"status" enum:"pending,fulfilled,source_uncreated"`
+	SyncStatements  []string       `json:"sync_statements,omitempty"`
+	Warnings        []string       `json:"warnings,omitempty"`
+	RequiresRebuild bool           `json:"requires_rebuild,omitempty"`
 }
 
 // ERDBDiffResult ER 图设计蓝图 vs 线上实库漂移巡检报告（二期核心：正反向闭环）
 type ERDBDiffResult struct {
-	DiagramID         string                `json:"diagram_id"`
-	DiagramName       string                `json:"diagram_name"`
-	ConnID            string                `json:"conn_id"`
-	Database          string                `json:"database,omitempty"`
-	Schema            string                `json:"schema,omitempty"`
-	Dialect           string                `json:"dialect"`
-	InSync            bool                  `json:"in_sync"`
-	TableDiffs        []ERTableDiffItem     `json:"table_diffs" nullable:"false"`
-	PlannedFKDiffs    []ERPlannedFKDiffItem `json:"planned_fk_diffs" nullable:"false"`
-	AllSyncStatements []string              `json:"all_sync_statements" nullable:"false"`
-	SummaryText       string                `json:"summary_text"`
+	DiagramID             string                `json:"diagram_id"`
+	DiagramName           string                `json:"diagram_name"`
+	ConnID                string                `json:"conn_id"`
+	ConnName              string                `json:"conn_name,omitempty"`
+	Database              string                `json:"database,omitempty"`
+	Schema                string                `json:"schema,omitempty"`
+	Dialect               string                `json:"dialect"`
+	InSync                bool                  `json:"in_sync"`
+	TableDiffs            []ERTableDiffItem     `json:"table_diffs" nullable:"false"`
+	PlannedFKDiffs        []ERPlannedFKDiffItem `json:"planned_fk_diffs" nullable:"false"`
+	AllSyncStatements     []string              `json:"all_sync_statements" nullable:"false"`
+	SkippedExternalTables []string              `json:"skipped_external_tables,omitempty"`
+	SummaryText           string                `json:"summary_text"`
 }
 
 // DiffERWithDB 对比已保存 ER 图（含设计草稿表与规划外键）和目标数据库连接实库现状，输出差异清单与 47 方言权威对齐 DDL
@@ -106,13 +114,27 @@ func (s *Service) diffERRecordWithDB(
 	}
 
 	nodeByID := make(map[string]ERNode, len(payload.Nodes))
+	externalIDs := make(map[string]bool)
+	var skippedExternal []string
 	for _, n := range payload.Nodes {
 		nodeByID[n.ID] = n.Entity
+		if IsExternalRefNode(n.Entity) {
+			externalIDs[n.ID] = true
+			badge := FormatNodeSourceBadge(n.Entity, connID)
+			if badge != "" {
+				skippedExternal = append(skippedExternal, fmt.Sprintf("[%s] %s", badge, n.Entity.Table))
+			} else {
+				skippedExternal = append(skippedExternal, n.Entity.Table)
+			}
+		}
 	}
 
-	// 逐表查询线上真实结构（兼容未填 Schema 的草稿表，自动回退按图默认 Schema/Database 探测）
+	// 逐表查询主库线上真实结构（跳过外部库只读引用表，兼容未填 Schema 的草稿表自动回退按图默认 Schema 探测）
 	liveByID := make(map[string]*catalog.TableSchema, len(payload.Nodes))
 	for _, n := range payload.Nodes {
+		if externalIDs[n.ID] {
+			continue
+		}
 		sch := strings.TrimSpace(n.Entity.Schema)
 		if sch == "" {
 			sch = strings.TrimSpace(rec.Schema)
@@ -127,32 +149,48 @@ func (s *Service) diffERRecordWithDB(
 	}
 
 	res := ERDBDiffResult{
-		DiagramID:         rec.ID,
-		DiagramName:       rec.Name,
-		ConnID:            connID,
-		Database:          rec.Database,
-		Schema:            rec.Schema,
-		Dialect:           string(emitOpts.Dialect),
-		TableDiffs:        []ERTableDiffItem{},
-		PlannedFKDiffs:    []ERPlannedFKDiffItem{},
-		AllSyncStatements: []string{},
+		DiagramID:             rec.ID,
+		DiagramName:           rec.Name,
+		ConnID:                connID,
+		ConnName:              rec.ConnName,
+		Database:              rec.Database,
+		Schema:                rec.Schema,
+		Dialect:               string(emitOpts.Dialect),
+		TableDiffs:            []ERTableDiffItem{},
+		PlannedFKDiffs:        []ERPlannedFKDiffItem{},
+		AllSyncStatements:     []string{},
+		SkippedExternalTables: skippedExternal,
+	}
+
+	// 仅保留两端均属于主库的边，防止指向外部引用表的边进入主库建表/外键 DDL
+	primaryEdges := make([]SavedEREdge, 0, len(payload.Edges))
+	for _, e := range payload.Edges {
+		if externalIDs[e.Source] || externalIDs[e.Target] {
+			continue
+		}
+		primaryEdges = append(primaryEdges, e)
 	}
 
 	uncreatedSet := make(map[string]bool)
-	ordered := topoSortERNodes(payload.Nodes, payload.Edges)
+	ordered := topoSortERNodes(payload.Nodes, primaryEdges)
 	for _, n := range ordered {
+		if externalIDs[n.ID] {
+			continue
+		}
 		live := liveByID[n.ID]
 		desiredNode := n.Entity
 		if desiredNode.Schema == "" && rec.Schema != "" && emitOpts.Dialect.Family() != core.FamilySQLite && emitOpts.Dialect.Family() != core.FamilyMySQLLike {
 			desiredNode.Schema = rec.Schema
 		}
-		desiredTS := ERNodeToTableSchema(desiredNode, payload.Edges, nodeByID, true)
+		desiredTS := ERNodeToTableSchema(desiredNode, primaryEdges, nodeByID, true)
 		if live == nil {
 			if n.Entity.IsDraft {
 				plan := EmitCreateTable(desiredTS, emitOpts)
 				uncreatedSet[n.ID] = true
 				res.TableDiffs = append(res.TableDiffs, ERTableDiffItem{
 					TableID:        n.ID,
+					Schema:         desiredNode.Schema,
+					Table:          desiredNode.Table,
 					IsDraft:        true,
 					Status:         "uncreated_draft",
 					Summary:        fmt.Sprintf("草稿表 %s 尚未在数据库中创建（含 %d 列）", n.ID, len(desiredTS.Columns)),
@@ -163,6 +201,8 @@ func (s *Service) diffERRecordWithDB(
 			} else {
 				res.TableDiffs = append(res.TableDiffs, ERTableDiffItem{
 					TableID:        n.ID,
+					Schema:         desiredNode.Schema,
+					Table:          desiredNode.Table,
 					IsDraft:        false,
 					Status:         "missing_in_db",
 					Summary:        fmt.Sprintf("画布中的真实表 %s 在数据库中已不存在（可能已被删除或重命名）", n.ID),
@@ -185,43 +225,51 @@ func (s *Service) diffERRecordWithDB(
 		compareDesired.ForeignKeys = mergeFKDefs(live.ForeignKeys, desiredTS.ForeignKeys)
 
 		plan := EmitAlterTable(*live, compareDesired, emitOpts)
+		destructive := plan.RequiresRebuild || hasDestructiveDDLStatements(plan.Statements)
 		if n.Entity.IsDraft {
-			summary := fmt.Sprintf("草稿表 %s 已在数据库中存在，可执行 refresh_from_db 自动转正", n.ID)
+			summary := fmt.Sprintf("草稿表 %s 已在数据库中存在，可执行转正", n.ID)
 			if len(plan.Statements) > 0 {
 				summary += fmt.Sprintf("（另有 %d 条结构对齐语句）", len(plan.Statements))
 			}
 			res.TableDiffs = append(res.TableDiffs, ERTableDiffItem{
 				TableID:         n.ID,
+				Schema:          live.Schema,
+				Table:           live.Name,
 				IsDraft:         true,
 				Status:          "promotable_draft",
 				Summary:         summary,
 				SyncStatements:  plan.Statements,
 				Warnings:        plan.Warnings,
 				RequiresRebuild: plan.RequiresRebuild,
+				HasDestructive:  destructive,
 			})
 			res.AllSyncStatements = append(res.AllSyncStatements, plan.Statements...)
 		} else if len(plan.Statements) > 0 {
 			res.TableDiffs = append(res.TableDiffs, ERTableDiffItem{
 				TableID:         n.ID,
+				Schema:          live.Schema,
+				Table:           live.Name,
 				IsDraft:         false,
 				Status:          "drifted",
 				Summary:         fmt.Sprintf("表 %s 与线上结构存在差异（生成 %d 条对齐语句）", n.ID, len(plan.Statements)),
 				SyncStatements:  plan.Statements,
 				Warnings:        plan.Warnings,
 				RequiresRebuild: plan.RequiresRebuild,
+				HasDestructive:  destructive,
 			})
 			res.AllSyncStatements = append(res.AllSyncStatements, plan.Statements...)
 		}
 	}
 
-	// 检查全部 planned_fk 的落库状态
-	for _, e := range payload.Edges {
+	// 检查全部主库内 planned_fk 的落库状态
+	for _, e := range primaryEdges {
 		if e.Data.Origin != "custom" || !strings.EqualFold(e.Data.RelationKind, "planned_fk") {
 			continue
 		}
 		pairs := EdgeColumnPairs(e.Data)
 		item := ERPlannedFKDiffItem{
 			EdgeID:      e.ID,
+			FKName:      strings.TrimSpace(e.Data.FKName),
 			Source:      e.Source,
 			Target:      e.Target,
 			ColumnPairs: pairs,
@@ -255,6 +303,7 @@ func (s *Service) diffERRecordWithDB(
 				if fkName == "" {
 					fkName = fmt.Sprintf("fk_%s_%s", sanitizeIdentPart(liveSrc.Name), sanitizeIdentPart(strings.Join(srcCols, "_")))
 				}
+				item.FKName = fkName
 				after := *liveSrc
 				after.ForeignKeys = append(append([]catalog.ForeignKeyDef{}, liveSrc.ForeignKeys...), catalog.ForeignKeyDef{
 					Name:       fkName,
@@ -267,6 +316,8 @@ func (s *Service) diffERRecordWithDB(
 				})
 				fkPlan := EmitAlterTable(*liveSrc, after, emitOpts)
 				item.SyncStatements = fkPlan.Statements
+				item.Warnings = fkPlan.Warnings
+				item.RequiresRebuild = fkPlan.RequiresRebuild
 			}
 		}
 		res.PlannedFKDiffs = append(res.PlannedFKDiffs, item)
@@ -324,16 +375,35 @@ func hasLiveFK(liveFKs []catalog.ForeignKeyDef, tgtNode ERNode, pairs []ERColumn
 	return false
 }
 
+// hasDestructiveDDLStatements 检测 DDL 语句中是否包含删列、改类型、删约束或删表等高危变更
+func hasDestructiveDDLStatements(stmts []string) bool {
+	for _, s := range stmts {
+		u := strings.ToUpper(s)
+		if strings.Contains(u, "DROP COLUMN") ||
+			strings.Contains(u, "DROP CONSTRAINT") ||
+			strings.Contains(u, "DROP TABLE") ||
+			strings.Contains(u, "ALTER COLUMN") ||
+			strings.Contains(u, "MODIFY COLUMN") ||
+			strings.Contains(u, "CHANGE COLUMN") {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyERDDLRequest 将 ER 图设计态草稿表与规划外键安全落库到目标数据库的请求参数
 type ApplyERDDLRequest struct {
-	DiagramID   string   `json:"diagram_id"`
-	ConnID      string   `json:"conn_id,omitempty"`      // 可选：为独立设计草案后绑定目标连接 ID
-	Database    string   `json:"database,omitempty"`     // 可选：覆盖/绑定目标数据库名
-	Schema      string   `json:"schema,omitempty"`       // 可选：覆盖/绑定目标模式名
-	Scope       string   `json:"scope,omitempty"`        // safe_additive（默认，仅新建草稿表与规划外键，不自动执行漂移改表）| all_sync（含已有表漂移对齐）
-	Tables      []string `json:"tables,omitempty"`       // 可选：仅落库指定表（支持裸表名或完整 table_id）
-	DryRun      bool     `json:"dry_run,omitempty"`      // true 时仅返回待执行 DDL 与跳过的漂移清单，零副作用
-	AutoRefresh *bool    `json:"auto_refresh,omitempty"` // 默认 true：落库成功后自动执行 refresh_from_db 将草稿表转正为实表
+	DiagramID         string   `json:"diagram_id"`
+	ConnID            string   `json:"conn_id,omitempty"`            // 可选：为独立设计草案后绑定目标连接 ID
+	Database          string   `json:"database,omitempty"`           // 可选：覆盖/绑定目标数据库名
+	Schema            string   `json:"schema,omitempty"`             // 可选：覆盖/绑定目标模式名
+	Scope             string   `json:"scope,omitempty"`              // safe_additive（默认，仅新建草稿表与规划外键，不自动执行漂移改表）| all_sync（含已有表漂移对齐）
+	Tables            []string `json:"tables,omitempty"`             // 可选：仅落库指定表（支持裸表名或完整 table_id）
+	ExplicitSelection bool     `json:"explicit_selection,omitempty"` // true 时严格按 selected_table_ids 与 selected_fk_edge_ids 精确执行并按子集拓扑重算 DDL
+	SelectedTableIDs  []string `json:"selected_table_ids,omitempty"`
+	SelectedFKEdgeIDs []string `json:"selected_fk_edge_ids,omitempty"`
+	DryRun            bool     `json:"dry_run,omitempty"`      // true 时仅返回待执行 DDL 与跳过的漂移清单，零副作用
+	AutoRefresh       *bool    `json:"auto_refresh,omitempty"` // 默认 true：落库成功后自动执行 refresh_from_db 将草稿表转正为实表
 }
 
 // ApplyERDDLUnitResult 单组落库单元（建表 / 规划外键 / 漂移对齐）的执行反馈
@@ -439,52 +509,219 @@ func (s *Service) ApplyERDDL(
 	var skippedDrifts []ERTableDiffItem
 	var warnings []string
 
-	for _, td := range diff.TableDiffs {
-		if !matchTable(td.TableID) {
-			continue
-		}
-		switch td.Status {
-		case "uncreated_draft":
-			if len(td.SyncStatements) > 0 {
-				units = append(units, execUnit{
-					kind:   "create_draft_table",
-					target: td.TableID,
-					stmts:  td.SyncStatements,
-				})
+	if req.ExplicitSelection || len(req.SelectedTableIDs) > 0 || len(req.SelectedFKEdgeIDs) > 0 {
+		// 精确勾选执行模式：按用户最终勾选的子集重新通过 DdlEmitter 计算权威 DDL（避免未勾选草稿父表导致内联外键执行失败）
+		selTables := make(map[string]bool, len(req.SelectedTableIDs))
+		for _, id := range req.SelectedTableIDs {
+			if k := strings.ToLower(strings.TrimSpace(id)); k != "" {
+				selTables[k] = true
 			}
-			warnings = append(warnings, td.Warnings...)
-		case "promotable_draft", "drifted":
-			if scope == "all_sync" && len(td.SyncStatements) > 0 {
-				units = append(units, execUnit{
-					kind:   "alter_table",
-					target: td.TableID,
-					stmts:  td.SyncStatements,
-				})
+		}
+		selEdges := make(map[string]bool, len(req.SelectedFKEdgeIDs))
+		for _, id := range req.SelectedFKEdgeIDs {
+			if k := strings.TrimSpace(id); k != "" {
+				selEdges[k] = true
+			}
+		}
+
+		payload, pErr := ParseSavedERPayload(targetRec.PayloadJSON)
+		if pErr != nil {
+			return ApplyERDDLResult{}, core.NewError(core.CodeInternal, pErr.Error(), pErr)
+		}
+		diffByTable := make(map[string]ERTableDiffItem, len(diff.TableDiffs))
+		uncreatedAll := make(map[string]bool)
+		for _, td := range diff.TableDiffs {
+			diffByTable[strings.ToLower(td.TableID)] = td
+			if td.Status == "uncreated_draft" {
+				uncreatedAll[strings.ToLower(td.TableID)] = true
+			}
+		}
+		nodeByID := make(map[string]ERNode, len(payload.Nodes))
+		externalIDs := make(map[string]bool)
+		for _, n := range payload.Nodes {
+			nodeByID[n.ID] = n.Entity
+			if IsExternalRefNode(n.Entity) {
+				externalIDs[n.ID] = true
+			}
+		}
+
+		// 确定本次勾选后在库中最终存在的表集合（已存在实表 + 本次勾选新建的草稿表）
+		willExist := make(map[string]bool)
+		for _, n := range payload.Nodes {
+			if externalIDs[n.ID] {
+				continue
+			}
+			low := strings.ToLower(n.ID)
+			td, hasDiff := diffByTable[low]
+			if !hasDiff {
+				willExist[low] = true
+				continue
+			}
+			switch td.Status {
+			case "promotable_draft", "drifted":
+				willExist[low] = true
+			case "uncreated_draft":
+				if selTables[low] {
+					willExist[low] = true
+				}
+			}
+		}
+
+		// 过滤可安全纳入内联 CREATE TABLE 的规划外键边（仅保留源/目标均有效且目标本次将存在，且若源表未建则尊重边勾选状态）
+		safeEdgesForCreate := make([]SavedEREdge, 0, len(payload.Edges))
+		for _, e := range payload.Edges {
+			if externalIDs[e.Source] || externalIDs[e.Target] {
+				continue
+			}
+			if e.Data.Origin == "custom" && strings.EqualFold(e.Data.RelationKind, "planned_fk") {
+				if !willExist[strings.ToLower(e.Target)] {
+					if selTables[strings.ToLower(e.Source)] {
+						warnings = append(warnings, fmt.Sprintf("新建表 %s 时已跳过指向未勾选父表 %s 的外键约束", e.Source, e.Target))
+					}
+					continue
+				}
+				// 如果前端显式勾选了外键列表，并且该外键原本出现在 diff.PlannedFKDiffs 中但未被勾选，则不内联
+				if req.ExplicitSelection && len(diff.PlannedFKDiffs) > 0 {
+					inDiffList := false
+					for _, fd := range diff.PlannedFKDiffs {
+						if fd.EdgeID == e.ID {
+							inDiffList = true
+							break
+						}
+					}
+					if inDiffList && !selEdges[e.ID] {
+						continue
+					}
+				}
+			}
+			safeEdgesForCreate = append(safeEdgesForCreate, e)
+		}
+
+		emitOpts := EmitOptions{
+			Dialect:   core.DialectId(diff.Dialect),
+			QuoteMode: core.QuoteAuto,
+		}
+		createdInThisRun := make(map[string]bool)
+		ordered := topoSortERNodes(payload.Nodes, safeEdgesForCreate)
+		for _, n := range ordered {
+			if externalIDs[n.ID] {
+				continue
+			}
+			low := strings.ToLower(n.ID)
+			if !selTables[low] {
+				if td, ok := diffByTable[low]; ok && (td.Status == "drifted" || td.Status == "promotable_draft") {
+					skippedDrifts = append(skippedDrifts, td)
+				}
+				continue
+			}
+			td, ok := diffByTable[low]
+			if !ok {
+				continue
+			}
+			switch td.Status {
+			case "uncreated_draft":
+				desiredNode := n.Entity
+				if desiredNode.Schema == "" && targetRec.Schema != "" && emitOpts.Dialect.Family() != core.FamilySQLite && emitOpts.Dialect.Family() != core.FamilyMySQLLike {
+					desiredNode.Schema = targetRec.Schema
+				}
+				desiredTS := ERNodeToTableSchema(desiredNode, safeEdgesForCreate, nodeByID, true)
+				plan := EmitCreateTable(desiredTS, emitOpts)
+				if len(plan.Statements) > 0 {
+					units = append(units, execUnit{
+						kind:   "create_draft_table",
+						target: td.TableID,
+						stmts:  plan.Statements,
+					})
+					createdInThisRun[low] = true
+				}
+				warnings = append(warnings, plan.Warnings...)
+			case "promotable_draft", "drifted":
+				if len(td.SyncStatements) > 0 {
+					units = append(units, execUnit{
+						kind:   "alter_table",
+						target: td.TableID,
+						stmts:  td.SyncStatements,
+					})
+					warnings = append(warnings, td.Warnings...)
+				}
+			case "missing_in_db":
+				warnings = append(warnings, td.Summary)
+			}
+		}
+
+		for _, fk := range diff.PlannedFKDiffs {
+			if !selEdges[fk.EdgeID] {
+				continue
+			}
+			if fk.Status != "pending" || len(fk.SyncStatements) == 0 {
+				continue
+			}
+			// 源表已新建时其外键已内联，不重复执行；目标表若本次仍未建则跳过并告警
+			if createdInThisRun[strings.ToLower(fk.Source)] {
+				continue
+			}
+			if !willExist[strings.ToLower(fk.Target)] {
+				warnings = append(warnings, fmt.Sprintf("跳过规划外键 %s -> %s：目标表尚未在库中创建且未在本次勾选", fk.Source, fk.Target))
+				continue
+			}
+			units = append(units, execUnit{
+				kind:   "add_planned_fk",
+				target: fmt.Sprintf("%s -> %s", fk.Source, fk.Target),
+				stmts:  fk.SyncStatements,
+			})
+		}
+	} else {
+		for _, td := range diff.TableDiffs {
+			if !matchTable(td.TableID) {
+				continue
+			}
+			switch td.Status {
+			case "uncreated_draft":
+				if len(td.SyncStatements) > 0 {
+					units = append(units, execUnit{
+						kind:   "create_draft_table",
+						target: td.TableID,
+						stmts:  td.SyncStatements,
+					})
+				}
 				warnings = append(warnings, td.Warnings...)
-			} else {
-				skippedDrifts = append(skippedDrifts, td)
+			case "promotable_draft", "drifted":
+				if scope == "all_sync" && len(td.SyncStatements) > 0 {
+					units = append(units, execUnit{
+						kind:   "alter_table",
+						target: td.TableID,
+						stmts:  td.SyncStatements,
+					})
+					warnings = append(warnings, td.Warnings...)
+				} else {
+					skippedDrifts = append(skippedDrifts, td)
+				}
+			case "missing_in_db":
+				warnings = append(warnings, td.Summary)
 			}
-		case "missing_in_db":
-			warnings = append(warnings, td.Summary)
+		}
+
+		for _, fk := range diff.PlannedFKDiffs {
+			if fk.Status != "pending" || len(fk.SyncStatements) == 0 {
+				continue
+			}
+			if !matchTable(fk.Source) {
+				continue
+			}
+			units = append(units, execUnit{
+				kind:   "add_planned_fk",
+				target: fmt.Sprintf("%s -> %s", fk.Source, fk.Target),
+				stmts:  fk.SyncStatements,
+			})
+		}
+
+		if len(skippedDrifts) > 0 && scope == "safe_additive" {
+			warnings = append(warnings, fmt.Sprintf("安全增量模式（safe_additive）已跳过 %d 张已存在表的结构漂移变更（见 skipped_drift_diffs），避免旧 ER 快照误删线上列；若确认需要同步请审阅后执行或显式指定 scope=all_sync", len(skippedDrifts)))
 		}
 	}
 
-	for _, fk := range diff.PlannedFKDiffs {
-		if fk.Status != "pending" || len(fk.SyncStatements) == 0 {
-			continue
-		}
-		if !matchTable(fk.Source) {
-			continue
-		}
-		units = append(units, execUnit{
-			kind:   "add_planned_fk",
-			target: fmt.Sprintf("%s -> %s", fk.Source, fk.Target),
-			stmts:  fk.SyncStatements,
-		})
-	}
-
-	if len(skippedDrifts) > 0 && scope == "safe_additive" {
-		warnings = append(warnings, fmt.Sprintf("安全增量模式（safe_additive）已跳过 %d 张已存在表的结构漂移变更（见 skipped_drift_diffs），避免旧 ER 快照误删线上列；若确认需要同步请审阅后执行或显式指定 scope=all_sync", len(skippedDrifts)))
+	if len(diff.SkippedExternalTables) > 0 {
+		warnings = append(warnings, fmt.Sprintf("已跳过 %d 张外部库只读引用表（不纳入主库落库）", len(diff.SkippedExternalTables)))
 	}
 
 	allStmts := make([]string, 0, len(units)*2)

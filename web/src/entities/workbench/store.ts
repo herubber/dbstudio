@@ -51,6 +51,8 @@ export interface WorkbenchTab {
   routineInitialPanel?: 'params' | 'debug';
   /** 已保存 ER 关系图唯一 ID（存在时优先加载持久化快照并支持原地覆盖保存） */
   erDiagramId?: string;
+  /** 新建专题 ER 图时是否以空白画布起手（不自动拉取整库全部表，方便从左侧树按需拖表组装） */
+  erStartBlank?: boolean;
   sql: string;
   /** 服务端会话句柄（与 tab.id 解耦，支持刷新宽限期收养与断连保留草稿） */
   sessionId: string;

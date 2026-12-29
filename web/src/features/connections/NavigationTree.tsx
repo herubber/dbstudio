@@ -865,6 +865,10 @@ export function NavigationTree() {
               showTreeMenu(e, [
                 { label: '新建表（可视化设计表）', onClick: () => openTableDesignerTab(conn, dbName, schemaName, '', 'create') },
                 { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, dbName, schemaName) },
+                {
+                  label: '新建空白 ER 图（拖表组装）',
+                  onClick: () => openERDiagramTab(conn, dbName, schemaName, { startBlank: true }),
+                },
                 { label: '导出数据字典 (离线 HTML)', divider: true, onClick: () => void handleExportDictionary(dbKey, schemaName, 'html') },
                 { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(dbKey, schemaName, 'markdown') },
                 {
@@ -1108,7 +1112,7 @@ export function NavigationTree() {
                           ]);
                         }}
                         className={`group flex items-center gap-1.5 px-1.5 py-1 rounded cursor-pointer select-none ${selectedRowClass(tNodeKey)}`}
-                        title={tbl.comment ? `${tbl.name} — ${tbl.comment}（可拖拽至 SQL 编辑器 / 右键运维 / 双击看数据）` : `${tbl.name}（可拖拽至 SQL 编辑器 / 右键运维 / 双击查看数据）`}
+                        title={tbl.comment ? `${tbl.name} — ${tbl.comment}（可拖拽至 SQL 编辑器或 ER 图画布 / 右键运维 / 双击看数据）` : `${tbl.name}（可拖拽至 SQL 编辑器或 ER 图画布 / 右键运维 / 双击查看数据）`}
                       >
                         {loadingKeys[tNodeKey] ? (
                           <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
@@ -2011,6 +2015,10 @@ export function NavigationTree() {
                         items.push(
                           { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, 'main', '', '', 'create') },
                           { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, 'main', '') },
+                          {
+                            label: '新建空白 ER 图（拖表组装）',
+                            onClick: () => openERDiagramTab(conn, 'main', '', { startBlank: true }),
+                          },
                           { label: '导出数据字典 (Markdown)', onClick: () => void handleExportDictionary(sqliteKey, '', 'markdown') },
                           { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(sqliteKey, '', 'html') },
                           {
@@ -2237,6 +2245,10 @@ export function NavigationTree() {
                                   { label: `在 ${db.name} 新建查询`, onClick: () => openNewQueryTab(conn, db.name, defSchema) },
                                   { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, db.name, defSchema, '', 'create') },
                                   { label: '查看 ER 关系图', onClick: () => openERDiagramTab(conn, db.name, defSchema) },
+                                  {
+                                    label: '新建空白 ER 图（拖表组装）',
+                                    onClick: () => openERDiagramTab(conn, db.name, defSchema, { startBlank: true }),
+                                  },
                                   { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, defSchema, 'markdown') },
                                   { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, defSchema, 'html') },
                                   {
@@ -2413,6 +2425,10 @@ export function NavigationTree() {
                                                 { label: `在 ${sch.name} 新建查询`, onClick: () => openNewQueryTab(conn, db.name, sch.name) },
                                                 { label: '新建表（设计表）', onClick: () => openTableDesignerTab(conn, db.name, sch.name, '', 'create') },
                                                 { label: '查看本模式 ER 关系图', onClick: () => openERDiagramTab(conn, db.name, sch.name) },
+                                                {
+                                                  label: '新建空白 ER 图（拖表组装）',
+                                                  onClick: () => openERDiagramTab(conn, db.name, sch.name, { startBlank: true }),
+                                                },
                                                 { label: '导出数据字典 (Markdown)', divider: true, onClick: () => void handleExportDictionary(dbKey, sch.name, 'markdown') },
                                                 { label: '导出数据字典 (离线 HTML)', onClick: () => void handleExportDictionary(dbKey, sch.name, 'html') },
                                                 {

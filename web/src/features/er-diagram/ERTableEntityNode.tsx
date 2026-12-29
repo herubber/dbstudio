@@ -19,9 +19,11 @@ import {
   Rows3,
   Table2,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { ERNode } from '@/shared/api/types';
 import { ANNOTATION_PALETTES, type TableAccentColorKey } from './erAnnotations';
+import { formatEntitySourceBadge, isExternalRefEntity } from './erCrossDbUtils';
 
 export const DEFAULT_CARD_WIDTH_COMMENTS = 308;
 export const DEFAULT_CARD_WIDTH_COMPACT = 256;
@@ -30,6 +32,7 @@ export interface TableNodeActionHandlers {
   onToggleCollapse: (nodeId: string) => void;
   onEditDraftTable?: (nodeId: string) => void;
   onCloneTableAsDraft?: (nodeId: string) => void;
+  onRemoveTableFromCanvas?: (nodeId: string) => void;
   onOpenTableData?: (entity: ERNode) => void;
   onOpenTableDesigner?: (entity: ERNode) => void;
   onCopyTableDDL?: (entity: ERNode) => void;
@@ -44,6 +47,7 @@ export type TableFlowNodeData = {
   collapsed: boolean;
   compactColumns: boolean;
   accentColor?: TableAccentColorKey;
+  primaryConnId?: string;
   linkedCols: string[];
   /** 当前选中连线映射到的本表字段名列表（用于在表卡片中联动高亮对应字段） */
   activeEdgeCols: string[];
@@ -130,6 +134,7 @@ export const TableEntityNode = memo(function TableEntityNode({
     collapsed,
     compactColumns,
     accentColor,
+    primaryConnId,
     linkedCols,
     activeEdgeCols,
     canQuickOpen,
@@ -145,6 +150,8 @@ export const TableEntityNode = memo(function TableEntityNode({
   const activeEdgeSet = useMemo(() => new Set(activeEdgeCols.map((c) => c.toLowerCase())), [activeEdgeCols]);
 
   const isDraft = Boolean(entity.is_draft);
+  const isExternal = isExternalRefEntity(entity);
+  const sourceBadge = isExternal ? formatEntitySourceBadge(entity, primaryConnId ?? '') : '';
   const accentPal = accentColor ? ANNOTATION_PALETTES[accentColor] : undefined;
 
   return (
@@ -157,10 +164,14 @@ export const TableEntityNode = memo(function TableEntityNode({
           : selected
             ? isDraft
               ? 'border-amber-400 ring-1 ring-amber-400/40'
-              : 'border-[var(--accent-primary)]/80'
+              : isExternal
+                ? 'border-cyan-400 ring-1 ring-cyan-400/40'
+                : 'border-[var(--accent-primary)]/80'
             : isDraft
               ? 'border-amber-500/75'
-              : 'border-[var(--border-strong)]'
+              : isExternal
+                ? 'border-cyan-500/60'
+                : 'border-[var(--border-strong)]'
       }`}
       style={
         !highlighted && !isDraft && accentPal
@@ -270,6 +281,14 @@ export const TableEntityNode = memo(function TableEntityNode({
             草稿
           </span>
         )}
+        {!isDraft && sourceBadge && (
+          <span
+            className="px-1 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/45 text-cyan-300 text-[9.5px] font-mono-code max-w-[96px] truncate shrink-0"
+            title={`外部库只读引用表 · 来源：${sourceBadge}${entity.source_driver ? ` (${entity.source_driver})` : ''}（不参与主库 DDL 落库）`}
+          >
+            {sourceBadge}
+          </span>
+        )}
 
         {/* 快捷操作按钮：草稿表显示编辑；实表显示打开数据/设计器/复制DDL/克隆为草稿推演 */}
         <div className="nodrag nopan flex items-center gap-0.5 opacity-0 group-hover/card:opacity-100 transition-opacity shrink-0">
@@ -334,6 +353,17 @@ export const TableEntityNode = memo(function TableEntityNode({
                 title="克隆为离线草稿表副本进行改表推演（绝不动真实表）"
               >
                 <CopyPlus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current.onRemoveTableFromCanvas?.(id);
+                }}
+                className="p-0.5 rounded hover:bg-red-500/15 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
+                title="移出画布（仅从当前 ER 图移除，绝不删除数据库表）"
+              >
+                <X className="w-3 h-3" />
               </button>
             </>
           )}

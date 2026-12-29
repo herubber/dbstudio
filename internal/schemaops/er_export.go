@@ -211,10 +211,24 @@ func renderERPayloadCore(rec storage.SavedERDiagram, payload SavedERPayload, opt
 		}
 		stmts, warns := RenderERDDL(payload, dial, scope)
 		var content string
+		var headerComments []string
+		for _, w := range warns {
+			if strings.HasPrefix(w, "已跳过") {
+				headerComments = append(headerComments, "-- "+w)
+			}
+		}
 		if len(stmts) > 0 {
-			content = strings.Join(stmts, ";\n\n") + ";"
+			prefix := ""
+			if len(headerComments) > 0 {
+				prefix = strings.Join(headerComments, "\n") + "\n\n"
+			}
+			content = prefix + strings.Join(stmts, ";\n\n") + ";"
 		} else {
-			content = "-- 当前范围内无可导出的建表或规划外键 DDL（可将草稿表设为 is_draft 或将连线设为 planned_fk，或指定 ddl_scope=all）"
+			prefix := ""
+			if len(headerComments) > 0 {
+				prefix = strings.Join(headerComments, "\n") + "\n"
+			}
+			content = prefix + "-- 当前范围内无可导出的建表或规划外键 DDL（可将草稿表设为 is_draft 或将连线设为 planned_fk，或指定 ddl_scope=all）"
 		}
 		return ERExportResult{
 			Name:       rec.Name,
@@ -307,10 +321,16 @@ func RenderERDDL(payload SavedERPayload, dial core.DialectId, scope string) ([]s
 
 	var stmts []string
 	var warns []string
+	var skippedExternal []string
 	emittedTables := make(map[string]bool)
 
 	ordered := topoSortERNodes(payload.Nodes, payload.Edges)
 	for _, n := range ordered {
+		// 外部库只读引用表严禁混入当前主库建表 DDL，防止污染目标库脚本
+		if IsExternalRefNode(n.Entity) {
+			skippedExternal = append(skippedExternal, n.Entity.Table)
+			continue
+		}
 		if !allTables && !n.Entity.IsDraft {
 			continue
 		}
@@ -325,6 +345,11 @@ func RenderERDDL(payload SavedERPayload, dial core.DialectId, scope string) ([]s
 		bySrc := make(map[string][]SavedEREdge)
 		for _, e := range payload.Edges {
 			if e.Data.Origin == "custom" && strings.EqualFold(e.Data.RelationKind, "planned_fk") && !emittedTables[e.Source] {
+				srcEnt, ok1 := nodeByID[e.Source]
+				tgtEnt, ok2 := nodeByID[e.Target]
+				if !ok1 || !ok2 || IsExternalRefNode(srcEnt) || IsExternalRefNode(tgtEnt) {
+					continue
+				}
 				bySrc[e.Source] = append(bySrc[e.Source], e)
 			}
 		}
@@ -344,6 +369,9 @@ func RenderERDDL(payload SavedERPayload, dial core.DialectId, scope string) ([]s
 			stmts = append(stmts, plan.Statements...)
 			warns = append(warns, plan.Warnings...)
 		}
+	}
+	if len(skippedExternal) > 0 {
+		warns = append(warns, fmt.Sprintf("已跳过 %d 张外部库只读引用表（不纳入主库 DDL）: %s", len(skippedExternal), strings.Join(skippedExternal, ", ")))
 	}
 	return stmts, warns
 }
@@ -405,14 +433,6 @@ func RenderERMermaid(payload SavedERPayload) string {
 	var b strings.Builder
 	b.WriteString("erDiagram\n")
 
-	mmdID := func(id string) string {
-		s := strings.ReplaceAll(id, ".", "__")
-		s = sanitizeIdentPart(s)
-		if s == "" {
-			return "entity"
-		}
-		return s
-	}
 	cleanType := func(dt string) string {
 		t := strings.TrimSpace(dt)
 		if t == "" {
@@ -428,16 +448,70 @@ func RenderERMermaid(payload SavedERPayload) string {
 		return c
 	}
 
+	// 为全部节点预分配干净且无碰撞的 Mermaid 实体标识符（外来表优先用 <db>__<table>，碰撞时前置连接名）
+	mmdIDByNode := make(map[string]string, len(payload.Nodes))
+	usedMMD := make(map[string]int, len(payload.Nodes))
+	for _, n := range payload.Nodes {
+		var raw string
+		if IsExternalRefNode(n.Entity) {
+			parts := make([]string, 0, 3)
+			if db := strings.TrimSpace(n.Entity.SourceDatabase); db != "" {
+				parts = append(parts, db)
+			}
+			if sch := strings.TrimSpace(n.Entity.Schema); sch != "" {
+				parts = append(parts, sch)
+			}
+			parts = append(parts, n.Entity.Table)
+			raw = strings.Join(parts, "__")
+			cand := sanitizeIdentPart(raw)
+			if cand == "" {
+				cand = "entity"
+			}
+			if usedMMD[strings.ToLower(cand)] > 0 && strings.TrimSpace(n.Entity.SourceConnName) != "" {
+				cand = sanitizeIdentPart(strings.TrimSpace(n.Entity.SourceConnName) + "__" + raw)
+			}
+			low := strings.ToLower(cand)
+			usedMMD[low]++
+			if usedMMD[low] > 1 {
+				cand = fmt.Sprintf("%s_%d", cand, usedMMD[low])
+			}
+			mmdIDByNode[n.ID] = cand
+		} else {
+			cand := sanitizeIdentPart(strings.ReplaceAll(n.ID, ".", "__"))
+			if cand == "" {
+				cand = "entity"
+			}
+			low := strings.ToLower(cand)
+			usedMMD[low]++
+			if usedMMD[low] > 1 {
+				cand = fmt.Sprintf("%s_%d", cand, usedMMD[low])
+			}
+			mmdIDByNode[n.ID] = cand
+		}
+	}
+	mmdID := func(id string) string {
+		if v, ok := mmdIDByNode[id]; ok {
+			return v
+		}
+		s := sanitizeIdentPart(strings.ReplaceAll(id, ".", "__"))
+		if s == "" {
+			return "entity"
+		}
+		return s
+	}
+
 	nodeMap := make(map[string]ERNode, len(payload.Nodes))
 	for _, n := range payload.Nodes {
 		nodeMap[n.ID] = n.Entity
 		eid := mmdID(n.ID)
-		draftTag := ""
+		tag := ""
 		if n.Entity.IsDraft {
-			draftTag = " [草稿]"
+			tag = " [草稿]"
+		} else if badge := FormatNodeSourceBadge(n.Entity, ""); badge != "" {
+			tag = " [来源: " + badge + "]"
 		}
-		if n.Entity.Comment != "" || draftTag != "" {
-			fmt.Fprintf(&b, "    %%%% %s%s %s\n", n.ID, draftTag, cleanComment(n.Entity.Comment))
+		if n.Entity.Comment != "" || tag != "" {
+			fmt.Fprintf(&b, "    %%%% %s%s %s\n", n.Entity.Table, tag, cleanComment(n.Entity.Comment))
 		}
 		fmt.Fprintf(&b, "    %s {\n", eid)
 		for _, c := range n.Entity.Columns {
@@ -659,6 +733,13 @@ func RenderERDesignMarkdown(rec storage.SavedERDiagram, payload SavedERPayload) 
 				ts.Comment = "[设计草稿] " + ts.Comment
 			} else {
 				ts.Comment = "[设计草稿表]"
+			}
+		} else if badge := FormatNodeSourceBadge(n.Entity, rec.ConnID); badge != "" {
+			prefix := "[外部引用: " + badge + "]"
+			if ts.Comment != "" {
+				ts.Comment = prefix + " " + ts.Comment
+			} else {
+				ts.Comment = prefix
 			}
 		}
 		schemas = append(schemas, ts)
@@ -1047,6 +1128,8 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 			if accentBar == "" {
 				headerFill = th.draftHeaderFill
 			}
+		} else if IsExternalRefNode(n.Entity) && accentBar == "" {
+			cardStroke = "#06b6d4"
 		}
 
 		lines = append(lines,
@@ -1063,6 +1146,8 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 		}
 		if n.Entity.IsDraft {
 			title = "[草稿] " + title
+		} else if badge := FormatNodeSourceBadge(n.Entity, ""); badge != "" {
+			title = "[" + badge + "] " + title
 		}
 		lines = append(lines, fmt.Sprintf(`  <text x="12" y="20" fill="%s" font-size="12" font-weight="600" font-family="%s">%s</text>`, titleColor, svgFontSans, esc(ClipDisplayText(title, maxUnits))))
 

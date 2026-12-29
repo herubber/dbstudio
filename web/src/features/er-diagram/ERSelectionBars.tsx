@@ -51,11 +51,14 @@ import {
 } from './erEdges';
 import type { ERAlignOperation } from './erPayloadCodec';
 import type { TableFlowNode } from './ERTableEntityNode';
+import { formatEntitySourceBadge, isExternalRefEntity } from './erCrossDbUtils';
 
 const CARDINALITIES: EdgeCardinality[] = ['1:1', '1:N', 'N:1', 'N:M'];
 
 interface ERSelectionBarsProps {
   hasConn: boolean;
+  primaryConnId?: string;
+  canUsePhysicalFK: boolean;
   selectedWrappableCount: number;
   selectedTableNode: TableFlowNode | null;
   selectedAnnotation: ERAnnotationNode | null;
@@ -68,6 +71,7 @@ interface ERSelectionBarsProps {
   onEditDraftTable: (nodeId: string) => void;
   onCloneTableAsDraft: (nodeId: string) => void;
   onDeleteDraftTable: (nodeId: string) => void;
+  onRemoveTableFromCanvas: (nodeId: string) => void;
   onUpdateAnnotationData: (nodeId: string, patch: Record<string, unknown>) => void;
   onDuplicateAnnotation: () => void;
   onDeleteAnnotation: () => void;
@@ -85,6 +89,8 @@ interface ERSelectionBarsProps {
 /** 底部统一浮动属性编辑条合集（多选对齐分布 + 单表色标/草稿操作 + 标注属性 + 连线属性） */
 export function ERSelectionBars({
   hasConn,
+  primaryConnId,
+  canUsePhysicalFK,
   selectedWrappableCount,
   selectedTableNode,
   selectedAnnotation,
@@ -97,6 +103,7 @@ export function ERSelectionBars({
   onEditDraftTable,
   onCloneTableAsDraft,
   onDeleteDraftTable,
+  onRemoveTableFromCanvas,
   onUpdateAnnotationData,
   onDuplicateAnnotation,
   onDeleteAnnotation,
@@ -192,6 +199,14 @@ export function ERSelectionBars({
           {selectedTableNode.data.entity.is_draft && (
             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">草稿表</span>
           )}
+          {isExternalRefEntity(selectedTableNode.data.entity) && (
+            <span
+              className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-mono-code text-[10px]"
+              title="外部库只读引用实表（支持从库刷新与双击查数，不参与主库 DDL 落库）"
+            >
+              外部引用 · {formatEntitySourceBadge(selectedTableNode.data.entity, primaryConnId ?? '')}
+            </span>
+          )}
 
           <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
@@ -251,15 +266,26 @@ export function ERSelectionBars({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={() => onCloneTableAsDraft(selectedTableNode.id)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-300 cursor-pointer"
-              title="复制此实表为离线草稿表副本进行改表推演"
-            >
-              <CopyPlus className="w-3 h-3" />
-              克隆为草稿推演
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onCloneTableAsDraft(selectedTableNode.id)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-300 cursor-pointer"
+                title="复制此实表为离线草稿表副本进行改表推演（外来表克隆后自动归入当前主库）"
+              >
+                <CopyPlus className="w-3 h-3" />
+                克隆为草稿推演
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveTableFromCanvas(selectedTableNode.id)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/12 hover:bg-red-500/22 text-red-300 cursor-pointer"
+                title="仅从当前 ER 图画布移出该表节点与关联连线，绝不删除数据库中的真实表"
+              >
+                <Trash2 className="w-3 h-3" />
+                移出画布（不删库表）
+              </button>
+            </>
           )}
         </div>
       )}
@@ -618,12 +644,19 @@ export function ERSelectionBars({
                   ).map((rk) => {
                     const curKind: EdgeRelationKind =
                       selectedEdge.data?.relationKind === 'planned_fk' ? 'planned_fk' : 'logical';
+                    const blockedByCrossDb = rk.id === 'planned_fk' && !canUsePhysicalFK;
                     return (
                       <button
                         key={rk.id}
                         type="button"
+                        disabled={blockedByCrossDb}
+                        title={
+                          blockedByCrossDb
+                            ? '跨连接或跨库表之间不支持物理外键，仅可使用业务弱关联（紫线）'
+                            : undefined
+                        }
                         onClick={() => onUpdateEdge({ relationKind: rk.id })}
-                        className={`px-1.5 py-0.5 text-[10.5px] cursor-pointer ${
+                        className={`px-1.5 py-0.5 text-[10.5px] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ${
                           curKind === rk.id
                             ? rk.id === 'planned_fk'
                               ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
@@ -771,8 +804,14 @@ export function ERSelectionBars({
                 {selectedEdge.data?.origin === 'custom' && hasConn && (
                   <button
                     type="button"
+                    disabled={!canUsePhysicalFK}
+                    title={
+                      !canUsePhysicalFK
+                        ? '跨连接或跨库表之间不支持创建物理外键'
+                        : '通过后端 47 方言权威生成器预览并创建真实物理外键'
+                    }
                     onClick={() => onOpenApplyFK(selectedEdge)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Link2 className="w-3 h-3" />
                     创建真实外键
