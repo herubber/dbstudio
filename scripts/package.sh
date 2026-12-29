@@ -392,13 +392,19 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${APP_DIR}"
 
-# 优先加载同目录 dbstudio.env，不存在则回退到模板默认值
+# 加载顺序（兼容旧版 dbstudio.env，同时原生支持 .env + .env.secret 分离敏感配置）
 if [[ -f "${APP_DIR}/dbstudio.env" ]]; then
   # shellcheck disable=SC1091
-  source "${APP_DIR}/dbstudio.env"
+  set -a; source "${APP_DIR}/dbstudio.env"; set +a
+elif [[ -f "${APP_DIR}/.env" || -f "${APP_DIR}/.env.secret" ]]; then
+  # 优先保留外部宿主环境，并按 .env -> .env.secret 顺序加载
+  set -a
+  [[ -f "${APP_DIR}/.env" ]] && source "${APP_DIR}/.env"
+  [[ -f "${APP_DIR}/.env.secret" ]] && source "${APP_DIR}/.env.secret"
+  set +a
 elif [[ -f "${APP_DIR}/dbstudio.env.example" ]]; then
   # shellcheck disable=SC1091
-  source "${APP_DIR}/dbstudio.env.example"
+  set -a; source "${APP_DIR}/dbstudio.env.example"; set +a
 fi
 
 export DBSTUDIO_ADDR="${DBSTUDIO_ADDR:-0.0.0.0:8520}"
@@ -623,9 +629,11 @@ write_deploy_doc() {
 
 ### 方式 A：直接脚本启动（推荐先测试）
 \`\`\`bash
-# 1. 可选：复制配置模板修改监听端口、数据目录或反代前缀
-cp dbstudio.env.example dbstudio.env
-vi dbstudio.env
+# 1. 可选：使用 .env + .env.secret（或复制 dbstudio.env.example 为 dbstudio.env）
+#    dbstudio 二进制原生支持自动加载同目录 .env 与 .env.secret（后者覆盖前者，适合存放密码/哈希），
+#    也可通过 --env-file /path/to/.env 指定自定义路径（优先级：CLI > 宿主环境变量 > .env.secret > .env > YAML > 默认值）
+cp dbstudio.env.example .env
+vi .env
 
 # 2. 前台启动（观察日志，Ctrl+C 优雅停机）
 ./start.sh

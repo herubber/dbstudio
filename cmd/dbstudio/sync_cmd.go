@@ -23,8 +23,8 @@ import (
 // runSync CLI 增量同步与只读比对触发器（默认安全 Dry-Run，显式传 --apply 才执行写入；支持 Crontab 无人值守）
 func runSync(args []string) int {
 	fs := flag.NewFlagSet("sync", flag.ExitOnError)
-	defaultDataDir := storage.DefaultDataDir()
-	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	envFile := fs.String("env-file", "", "可选：指定 .env 文件路径（支持逗号分隔多个；留空自动发现 .env 与 .env.secret）")
+	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
 	profileKey := fs.String("profile", "", "已保存的 Sync Profile ID 或名称")
 	profileFile := fs.String("profile-file", "", "从本地 JSON 方案文件加载（可与加密库连接组合使用）")
 	listOnly := fs.Bool("list", false, "列出全部已保存的增量迁移方案及推荐 CLI/Crontab 命令")
@@ -35,6 +35,14 @@ func runSync(args []string) int {
 	exportDiffPath := fs.String("export-diff", "", "将全量差异复核明细导出至指定 .xlsx 或 .csv 文件")
 	reportPath := fs.String("report", "", "将只读比对报告或同步审计报告写入指定 .md 或 .json 文件")
 	_ = fs.Parse(args)
+
+	if err := loadCLIEnvFiles(*envFile); err != nil {
+		fmt.Fprintf(os.Stderr, "加载环境变量文件失败: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		*dataDir = storage.DefaultDataDir()
+	}
 
 	store, err := storage.Open(*dataDir, nil)
 	if err != nil {

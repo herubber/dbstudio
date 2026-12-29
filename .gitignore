@@ -36,6 +36,9 @@ testenv/*.local.*
 testenv/local.env
 .env
 .env.local
+.env.secret
+.env.*.local
+*.env.secret
 
 # IDE / OS
 .vscode/

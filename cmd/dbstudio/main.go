@@ -95,8 +95,8 @@ func initLogger() {
 
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	defaultConfigPath := os.Getenv("DBSTUDIO_CONFIG")
-	configPath := fs.String("config", defaultConfigPath, "可选：YAML 配置文件路径（优先级：CLI 参数 > 环境变量 > YAML 配置 > 默认值）")
+	envFile := fs.String("env-file", "", "可选：指定 .env 文件路径（支持逗号分隔多个，如 .env,.env.secret；留空自动加载当前/程序/配置目录的 .env 与 .env.secret）")
+	configPath := fs.String("config", "", "可选：YAML 配置文件路径（优先级：CLI 参数 > OS 环境变量 > .env.secret > .env > YAML 配置 > 默认值）")
 	addr := fs.String("addr", "", "HTTP 监听地址（默认 127.0.0.1:8520）")
 	basePath := fs.String("base-path", "", "反向代理虚拟路径前缀（如 /dbstudio）")
 	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
@@ -112,11 +112,29 @@ func runServe(args []string) int {
 	mcpAllowERWrite := fs.Bool("mcp-allow-er-write", true, "可选：允许 HTTP MCP 端点创建/修改/删除 ER 图本地画布（默认开启，传 --mcp-allow-er-write=false 关闭）")
 	_ = fs.Parse(args)
 
-	// 追踪用户是否显式传了 CLI Flag（以支持严格三层覆盖：CLI > Env > YAML > Default）
+	// 追踪用户是否显式传了 CLI Flag（以支持严格分层覆盖：CLI > OS Env > .env.secret > .env > YAML > Default）
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
-	fileCfg, err := config.Load(*configPath)
+	// 在读取任何 DBSTUDIO_* 环境变量与 YAML 配置前，先加载 .env / .env.secret（不覆盖宿主已有环境变量）
+	explicitEnvFile := pickStr(setFlags["env-file"], *envFile, os.Getenv("DBSTUDIO_ENV_FILE"), "", "")
+	initialCfgHint := pickStr(setFlags["config"], *configPath, os.Getenv("DBSTUDIO_CONFIG"), "", "")
+	envRes, err := config.LoadEnvFiles(config.EnvLoadOptions{
+		ExplicitFiles: explicitEnvFile,
+		ConfigPath:    initialCfgHint,
+	})
+	if err != nil {
+		slog.Error("加载环境变量文件失败", "error", err)
+		return 2
+	}
+	// 允许在 .env 中通过 DBSTUDIO_LOG_LEVEL 调整日志级别
+	initLogger()
+	if len(envRes.LoadedFiles) > 0 {
+		slog.Info("已加载环境变量文件", "files", strings.Join(envRes.LoadedFiles, ","), "applied_keys", envRes.AppliedKeys)
+	}
+
+	effConfigPath := pickStr(setFlags["config"], *configPath, os.Getenv("DBSTUDIO_CONFIG"), "", "")
+	fileCfg, err := config.Load(effConfigPath)
 	if err != nil {
 		slog.Error("加载配置文件失败", "error", err)
 		return 2
@@ -244,9 +262,9 @@ func runServe(args []string) int {
 
 	normalized := api.NormalizeBasePath(effBasePath)
 	if normalized != "" {
-		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s%s/", effAddr, normalized), "base_path", normalized, "config", *configPath)
+		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s%s/", effAddr, normalized), "base_path", normalized, "config", effConfigPath)
 	} else {
-		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s/", effAddr), "config", *configPath)
+		slog.Info("DBStudio 启动成功", "url", fmt.Sprintf("http://%s/", effAddr), "config", effConfigPath)
 	}
 
 	if authSvc.IsEnabled(ctx) {
@@ -292,13 +310,18 @@ func runOpenAPI(args []string) int {
 
 func runTaskTrigger(args []string) int {
 	fs := flag.NewFlagSet("task-trigger", flag.ExitOnError)
-	defaultDataDir := storage.DefaultDataDir()
-	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	envFile := fs.String("env-file", "", "可选：指定 .env 文件路径（支持逗号分隔多个；留空自动发现 .env 与 .env.secret）")
+	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
 	taskID := fs.String("task-id", "", "要触发执行的定期任务 ID")
 	listOnly := fs.Bool("list", false, "列出全部已配置的定期任务及对应 Crontab 命令")
 	_ = fs.Parse(args)
-	if *dataDir == "" {
-		*dataDir = defaultDataDir
+
+	if err := loadCLIEnvFiles(*envFile); err != nil {
+		fmt.Fprintf(os.Stderr, "加载环境变量文件失败: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		*dataDir = storage.DefaultDataDir()
 	}
 
 	store, err := storage.Open(*dataDir, nil)
@@ -379,14 +402,19 @@ func runMCP(args []string) int {
 
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	fs.Usage = printMCPUsage
-	defaultDataDir := storage.DefaultDataDir()
-	dataDir := fs.String("data-dir", defaultDataDir, "本地加密配置库数据目录")
+	envFile := fs.String("env-file", "", "可选：指定 .env 文件路径（支持逗号分隔多个；留空自动发现 .env 与 .env.secret）")
+	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
 	allowWrite := fs.Bool("allow-write", false, "显式允许业务库写工具（save_connection / create_database_or_schema / execute_sql / apply_er_ddl），默认只读安全模式")
 	allowERWrite := fs.Bool("allow-er-write", true, "允许创建/修改/删除 ER 图本地画布（不动业务数据库；默认开启，传 --allow-er-write=false 关闭）")
 	connsCSV := fs.String("connections", "", "可选：仅暴露逗号分隔的连接 ID 白名单（留空暴露全部）")
 	_ = fs.Parse(args)
-	if *dataDir == "" {
-		*dataDir = defaultDataDir
+
+	if err := loadCLIEnvFiles(*envFile); err != nil {
+		fmt.Fprintf(os.Stderr, "加载环境变量文件失败: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		*dataDir = storage.DefaultDataDir()
 	}
 
 	store, err := storage.Open(*dataDir, nil)
@@ -626,6 +654,21 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+func loadCLIEnvFiles(explicitFlag string) error {
+	explicit := strings.TrimSpace(explicitFlag)
+	if explicit == "" {
+		explicit = strings.TrimSpace(os.Getenv("DBSTUDIO_ENV_FILE"))
+	}
+	_, err := config.LoadEnvFiles(config.EnvLoadOptions{
+		ExplicitFiles: explicit,
+	})
+	if err != nil {
+		return err
+	}
+	initLogger()
+	return nil
 }
 
 func envOr(key, fallback string) string {
