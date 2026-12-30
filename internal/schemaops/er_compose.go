@@ -89,26 +89,27 @@ type ERRelationInput struct {
 
 // ERAnnotationInput 声明式分组框 / 文字说明 / 批注便签 / 标注图形 / 枚举字典卡入参
 type ERAnnotationInput struct {
-	ID          string             `json:"id,omitempty"`
-	Type        string             `json:"type"`                   // groupZone | textNote | shapeBadge | enumCard
-	Title       string             `json:"title,omitempty"`        // groupZone / enumCard 标题
-	Description string             `json:"description,omitempty"`  // groupZone 描述
-	Text        string             `json:"text,omitempty"`         // textNote / shapeBadge 正文
-	Variant     string             `json:"variant,omitempty"`      // textNote: note(默认) | text
-	Shape       string             `json:"shape,omitempty"`        // shapeBadge: rounded(默认) | pill | diamond | cylinder | queue
-	Icon        string             `json:"icon,omitempty"`         // shapeBadge 图标前缀: none | service | user | clock | cloud
-	ZoneStyle   string             `json:"zone_style,omitempty"`   // groupZone: box(默认) | lane(横向泳道)
-	Color       string             `json:"color,omitempty"`        // blue | emerald | purple | amber | rose | cyan | slate | none
-	BorderStyle string             `json:"border_style,omitempty"` // solid | dashed
-	FontSize    string             `json:"font_size,omitempty"`    // sm | md | lg | xl
-	Align       string             `json:"align,omitempty"`        // left | center | right
-	Members     []string           `json:"members,omitempty"`      // groupZone 成员表/标注列表（自动包裹计算宽高）
-	AttachTo    string             `json:"attach_to,omitempty"`    // 快捷附着目标表（如 orders）或字段级写法（如 orders.status）
-	EnumItems   []EREnumItem       `json:"enum_items,omitempty"`   // enumCard 枚举码值列表
-	Position    *ERPosition        `json:"position,omitempty"`
-	Place       *RelativePlacement `json:"place,omitempty"`
-	Width       int                `json:"width,omitempty"`
-	Height      int                `json:"height,omitempty"`
+	ID             string             `json:"id,omitempty"`
+	Type           string             `json:"type"`                       // groupZone | textNote | shapeBadge | enumCard
+	Title          string             `json:"title,omitempty"`            // groupZone / enumCard 标题
+	Description    string             `json:"description,omitempty"`      // groupZone 描述
+	Text           string             `json:"text,omitempty"`             // textNote / shapeBadge 正文
+	Variant        string             `json:"variant,omitempty"`          // textNote: note(默认) | text
+	Shape          string             `json:"shape,omitempty"`            // shapeBadge: rounded(默认) | pill | diamond | cylinder | queue
+	Icon           string             `json:"icon,omitempty"`             // shapeBadge 图标前缀: none | service | user | clock | cloud
+	ZoneStyle      string             `json:"zone_style,omitempty"`       // groupZone: box(默认) | lane(横向泳道)
+	Color          string             `json:"color,omitempty"`            // blue | emerald | purple | amber | rose | cyan | slate | none
+	BorderStyle    string             `json:"border_style,omitempty"`     // solid | dashed
+	FontSize       string             `json:"font_size,omitempty"`        // sm | md | lg | xl
+	Align          string             `json:"align,omitempty"`            // left | center | right
+	Members        []string           `json:"members,omitempty"`          // groupZone 成员表/标注列表（自动包裹计算宽高）
+	AttachTo       string             `json:"attach_to,omitempty"`        // 快捷附着目标表（如 orders）或字段级写法（如 orders.status）
+	EnumItems      []EREnumItem       `json:"enum_items,omitempty"`       // enumCard 枚举码值列表
+	ClearEnumItems bool               `json:"clear_enum_items,omitempty"` // 局部更新已有 enumCard 时显式设为 true 才清空 enum_items，避免仅改坐标误删码值
+	Position       *ERPosition        `json:"position,omitempty"`
+	Place          *RelativePlacement `json:"place,omitempty"`
+	Width          int                `json:"width,omitempty"`
+	Height         int                `json:"height,omitempty"`
 }
 
 // ERExternalTableSourceInput 跨库/跨连接只读外部引用表自省源（不参与主库 DDL 落库）
@@ -196,6 +197,7 @@ type PatchERRequest struct {
 	AlignLayoutFromDiagramID string                       `json:"align_layout_from_diagram_id,omitempty"` // 可选：按参考同构 ER 图对齐同名表坐标与分组色系
 	SyncMetadataFrom         *ERSyncMetadataFromInput     `json:"sync_metadata_from,omitempty"`           // 可选：按目标画布严格闭包继承参考同构图的 column_tags / enum_cards / scenarios
 	AvoidOverlaps            *bool                        `json:"avoid_overlaps,omitempty"`               // 默认 true：新增/附着标注自动执行 0 碰撞空位探测
+	AutoFixOverlaps          bool                         `json:"auto_fix_overlaps,omitempty"`            // 可选：最小扰动推开重叠表卡片与冲突标注（不打乱人工表骨架）
 	Relayout                 bool                         `json:"relayout,omitempty"`
 	LayoutMode               string                       `json:"layout_mode,omitempty"` // auto | grid | manual
 	Options                  *SavedEROptions              `json:"options,omitempty"`
@@ -1021,7 +1023,38 @@ func (s *Service) PatchERDiagram(
 			mode = "auto"
 		}
 		ComputeAutoLayout(&payload, mode, pinnedNodes)
-		changes = append(changes, "执行自动重排 ("+mode+")")
+		// 重排表骨架后同步联动全部未锁定的存量附着标注（enumCard/textNote/shapeBadge）与自由标注，防止旧坐标撞表
+		nodeSet := make(map[string]bool, len(payload.Nodes))
+		for _, n := range payload.Nodes {
+			nodeSet[n.ID] = true
+		}
+		attachedTableByAnno := make(map[string]string)
+		for _, e := range payload.Edges {
+			if e.Data.Origin != "annotation" {
+				continue
+			}
+			if nodeSet[e.Target] {
+				attachedTableByAnno[e.Source] = e.Target
+			} else if nodeSet[e.Source] {
+				attachedTableByAnno[e.Target] = e.Source
+			}
+		}
+		for i := range payload.Annotations {
+			a := &payload.Annotations[i]
+			if a.Type == "groupZone" || pinnedAnnos[a.ID] {
+				continue
+			}
+			if _, hasRel := relPlaceAnno[a.ID]; hasRel {
+				continue
+			}
+			if tgtID, ok := attachedTableByAnno[a.ID]; ok {
+				attachTargetByAnno[a.ID] = [2]string{tgtID, a.Data.TargetColumn}
+				relPlaceAnno[a.ID] = RelativePlacement{Near: tgtID, Side: "right", Gap: 44}
+			} else {
+				a.Position = ERPosition{X: 0, Y: 0}
+			}
+		}
+		changes = append(changes, "执行自动重排 ("+mode+") 并联动归位附着/自由标注")
 	} else {
 		placeNewlyAddedNodes(&payload, pinnedNodes)
 	}
@@ -1029,6 +1062,11 @@ func (s *Service) PatchERDiagram(
 	AutoFitGroupZones(&payload, pinnedAnnos)
 	PlaceAnnotationsCollisionFree(&payload, pinnedAnnos, relPlaceAnno, attachTargetByAnno, existing.Database, defaultSch, avoidOverlaps)
 	AutoFitGroupZones(&payload, pinnedAnnos)
+	if req.AutoFixOverlaps && !req.Relayout {
+		if nudged := AutoFixOverlaps(&payload, existing.Database, defaultSch); nudged > 0 {
+			changes = append(changes, fmt.Sprintf("执行最小扰动防重叠微调，自动推开 %d 个冲突元素", nudged))
+		}
+	}
 	optimizeAllEdgeHandles(&payload, edgeSides)
 
 	// 11.5 删改单模型专题子视图（Saved Lenses）
@@ -1182,15 +1220,60 @@ func ComputeERStats(payload SavedERPayload) ERDiagramStats {
 	return st
 }
 
-// SummarizeERDiagram 将已保存 ER 图转换为分级语义视图（minimal / summary / compact / full），供 MCP 与内置 AI 高效读取
+// SummarizeERDiagram 将已保存 ER 图转换为分级语义视图（none / minimal / summary / compact / full），供 MCP 与内置 AI 高效读取
 func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticView {
 	mode := strings.ToLower(strings.TrimSpace(viewMode))
-	if mode != "minimal" && mode != "summary" && mode != "full" {
+	if mode != "none" && mode != "minimal" && mode != "summary" && mode != "full" {
 		mode = "compact"
 	}
 	payload, err := ParseSavedERPayload(rec.PayloadJSON)
 	if err != nil {
 		payload = SavedERPayload{Version: 1, Nodes: []SavedERNode{}, Edges: []SavedEREdge{}}
+	}
+	if mode == "none" {
+		// 仅返回元信息、统计摘要与专题子视图清单，不拉取全图节点/边/标注，专为配合 include_lint / include_diagnostics 零噪音体检设计
+		var views []ERSemanticViewLens
+		if len(payload.Views) > 0 {
+			tableIDSet := make(map[string]bool, len(payload.Nodes))
+			for _, n := range payload.Nodes {
+				tableIDSet[n.ID] = true
+			}
+			views = make([]ERSemanticViewLens, 0, len(payload.Views))
+			for _, v := range payload.Views {
+				tCnt := 0
+				for _, id := range v.VisibleNodeIDs {
+					if tableIDSet[id] {
+						tCnt++
+					}
+				}
+				views = append(views, ERSemanticViewLens{
+					ID:             v.ID,
+					Name:           v.Name,
+					Description:    v.Description,
+					TableCount:     tCnt,
+					VisibleNodeIDs: []string{},
+					HasCustomPos:   len(v.Positions) > 0,
+				})
+			}
+		}
+		return ERSemanticView{
+			ID:             rec.ID,
+			Name:           rec.Name,
+			Description:    rec.Description,
+			ConnID:         rec.ConnID,
+			ConnName:       rec.ConnName,
+			Driver:         rec.Driver,
+			Database:       rec.Database,
+			Schema:         rec.Schema,
+			UpdatedAtMs:    rec.UpdatedAtMs,
+			ViewMode:       "none",
+			Stats:          ComputeERStats(payload),
+			Tables:         []ERSemanticNode{},
+			Relations:      []ERSemanticEdge{},
+			Annotations:    []ERSemanticAnnotation{},
+			Views:          views,
+			IsolatedTables: []string{},
+		}
 	}
 	var rectByID map[string]ERRect
 	if mode == "compact" || mode == "full" {
@@ -1410,6 +1493,36 @@ func (s *Service) introspectTablesBySpecs(
 	}
 
 	diag := BuildERDiagram(database, defaultSchema, allSchemas)
+	// 顺手利用已打开会话的快速系统目录回填各表估算行数（零全表 COUNT(*) 开销）
+	seenSch := make(map[string]bool)
+	rowEstByKey := make(map[string]int64)
+	for _, n := range diag.Nodes {
+		sch := strings.TrimSpace(n.Schema)
+		if sch == "" {
+			sch = defaultSchema
+		}
+		if seenSch[sch] {
+			continue
+		}
+		seenSch[sch] = true
+		if list, lErr := s.catalog.ListTables(ctx, openRes.SessionID, sch); lErr == nil {
+			for _, ts := range list {
+				if ts.EstimatedRows != nil {
+					rowEstByKey[strings.ToLower(makeNodeID(ts.Schema, ts.Name))] = *ts.EstimatedRows
+					rowEstByKey[strings.ToLower(ts.Name)] = *ts.EstimatedRows
+				}
+			}
+		}
+	}
+	for i := range diag.Nodes {
+		if v, ok := rowEstByKey[strings.ToLower(diag.Nodes[i].ID)]; ok {
+			cp := v
+			diag.Nodes[i].EstimatedRows = &cp
+		} else if v, ok := rowEstByKey[strings.ToLower(diag.Nodes[i].Table)]; ok {
+			cp := v
+			diag.Nodes[i].EstimatedRows = &cp
+		}
+	}
 	return diag.Nodes, diag.Edges, truncated, warnings, nil
 }
 
@@ -1501,12 +1614,39 @@ func (s *Service) refreshPayloadFromDB(
 				groupSchemas = append(groupSchemas, *ts)
 			}
 		}
+		// 顺手回填目录估算行数（pg_class.reltuples / TABLE_ROWS）供体量热力角标使用
+		seenSch := make(map[string]bool)
+		rowEstByKey := make(map[string]int64)
+		for _, ts := range groupSchemas {
+			sch := strings.TrimSpace(ts.Schema)
+			if seenSch[sch] {
+				continue
+			}
+			seenSch[sch] = true
+			if list, lErr := s.catalog.ListTables(ctx, openRes.SessionID, sch); lErr == nil {
+				for _, item := range list {
+					if item.EstimatedRows != nil {
+						rowEstByKey[strings.ToLower(makeNodeID(item.Schema, item.Name))] = *item.EstimatedRows
+						rowEstByKey[strings.ToLower(item.Name)] = *item.EstimatedRows
+					}
+				}
+			}
+		}
 		_ = s.sessions.Close(context.Background(), openRes.SessionID)
 
 		if len(groupSchemas) == 0 {
 			continue
 		}
 		diag := BuildERDiagram(sk.database, defaultSchema, groupSchemas)
+		for i := range diag.Nodes {
+			if v, ok := rowEstByKey[strings.ToLower(diag.Nodes[i].ID)]; ok {
+				cp := v
+				diag.Nodes[i].EstimatedRows = &cp
+			} else if v, ok := rowEstByKey[strings.ToLower(diag.Nodes[i].Table)]; ok {
+				cp := v
+				diag.Nodes[i].EstimatedRows = &cp
+			}
+		}
 		builtByKey := make(map[string]ERNode, len(diag.Nodes))
 		for _, dn := range diag.Nodes {
 			builtByKey[strings.ToLower(dn.ID)] = dn
@@ -1995,22 +2135,28 @@ func upsertAnnotationIntoPayload(
 	relPlaceAnno map[string]RelativePlacement,
 	attachTargetByAnno map[string][2]string,
 ) (string, bool, *ERRelationInput, []string) {
-	aType := strings.TrimSpace(in.Type)
+	rawType := strings.TrimSpace(in.Type)
+	// 先按 id 或 groupZone/enumCard 标题匹配存量标注，以便局部 Patch 继承未传字段（绝不清空 enum_items/title/text）
+	existIdx := -1
+	aid := strings.TrimSpace(in.ID)
+	for i, a := range payload.Annotations {
+		if aid != "" && a.ID == aid {
+			existIdx = i
+			break
+		}
+		if aid == "" && (rawType == "groupZone" || rawType == "enumCard") && a.Type == rawType && strings.TrimSpace(in.Title) != "" && strings.EqualFold(a.Data.Title, strings.TrimSpace(in.Title)) {
+			existIdx = i
+			aid = a.ID
+			break
+		}
+	}
+
+	aType := rawType
+	if aType == "" && existIdx >= 0 {
+		aType = payload.Annotations[existIdx].Type
+	}
 	if aType != "groupZone" && aType != "textNote" && aType != "shapeBadge" && aType != "enumCard" {
 		aType = "textNote"
-	}
-	color := strings.TrimSpace(in.Color)
-	if color == "" {
-		switch aType {
-		case "groupZone":
-			color = "blue"
-		case "shapeBadge":
-			color = "cyan"
-		case "enumCard":
-			color = "purple"
-		default:
-			color = "amber"
-		}
 	}
 
 	var warns []string
@@ -2032,21 +2178,6 @@ func upsertAnnotationIntoPayload(
 				resolvedMembers = append(resolvedMembers, tid)
 				seen[tid] = true
 			}
-		}
-	}
-
-	// 按 id 或 groupZone/enumCard 标题幂等匹配
-	existIdx := -1
-	aid := strings.TrimSpace(in.ID)
-	for i, a := range payload.Annotations {
-		if aid != "" && a.ID == aid {
-			existIdx = i
-			break
-		}
-		if aid == "" && (aType == "groupZone" || aType == "enumCard") && a.Type == aType && strings.TrimSpace(in.Title) != "" && strings.EqualFold(a.Data.Title, strings.TrimSpace(in.Title)) {
-			existIdx = i
-			aid = a.ID
-			break
 		}
 	}
 
@@ -2077,38 +2208,123 @@ func upsertAnnotationIntoPayload(
 		})
 	}
 
-	ann := SavedERAnnotation{
-		ID:     aid,
-		Type:   aType,
-		Width:  in.Width,
-		Height: in.Height,
-		Data: SavedERAnnotationData{
-			Title:       strings.TrimSpace(in.Title),
-			Description: strings.TrimSpace(in.Description),
-			Text:        in.Text,
-			Variant:     strings.TrimSpace(in.Variant),
-			Shape:       strings.TrimSpace(in.Shape),
-			Icon:        normalizeBadgeIcon(in.Icon),
-			ZoneStyle:   normalizeZoneStyle(in.ZoneStyle),
-			Color:       color,
-			BorderStyle: strings.TrimSpace(in.BorderStyle),
-			FontSize:    strings.TrimSpace(in.FontSize),
-			Align:       strings.TrimSpace(in.Align),
-			Members:     resolvedMembers,
-			EnumItems:   cleanEnums,
-		},
+	var ann SavedERAnnotation
+	contentChanged := false
+	if existIdx >= 0 {
+		// 真 Patch 合并语义：以存量标注为基底克隆，仅覆盖本次显式传入的字段，严禁仅改坐标时误清空 enum_items/title/text
+		prev := payload.Annotations[existIdx]
+		ann = prev
+		ann.ID = aid
+		if rawType != "" && (rawType == "groupZone" || rawType == "textNote" || rawType == "shapeBadge" || rawType == "enumCard") {
+			ann.Type = rawType
+		}
+		if t := strings.TrimSpace(in.Title); t != "" {
+			ann.Data.Title = t
+			contentChanged = true
+		}
+		if d := strings.TrimSpace(in.Description); d != "" {
+			ann.Data.Description = d
+		}
+		if in.Text != "" {
+			ann.Data.Text = in.Text
+			contentChanged = true
+		}
+		if v := strings.TrimSpace(in.Variant); v != "" {
+			ann.Data.Variant = v
+		}
+		if sh := strings.TrimSpace(in.Shape); sh != "" {
+			ann.Data.Shape = sh
+		}
+		if strings.TrimSpace(in.Icon) != "" {
+			ann.Data.Icon = normalizeBadgeIcon(in.Icon)
+		}
+		if strings.TrimSpace(in.ZoneStyle) != "" {
+			ann.Data.ZoneStyle = normalizeZoneStyle(in.ZoneStyle)
+		}
+		if c := strings.TrimSpace(in.Color); c != "" {
+			ann.Data.Color = c
+		}
+		if bs := strings.TrimSpace(in.BorderStyle); bs != "" {
+			ann.Data.BorderStyle = bs
+		}
+		if fs := strings.TrimSpace(in.FontSize); fs != "" {
+			ann.Data.FontSize = fs
+			contentChanged = true
+		}
+		if al := strings.TrimSpace(in.Align); al != "" {
+			ann.Data.Align = al
+		}
+		if len(in.Members) > 0 {
+			ann.Data.Members = resolvedMembers
+		}
+		if in.ClearEnumItems {
+			ann.Data.EnumItems = nil
+			contentChanged = true
+		} else if len(in.EnumItems) > 0 {
+			ann.Data.EnumItems = cleanEnums
+			contentChanged = true
+		}
+		if in.Width > 0 {
+			ann.Width = in.Width
+		} else if ann.Type == "enumCard" && (contentChanged || ann.Width <= 248) {
+			// 解锁历史默认 248px，允许根据最新码值长度自适应拓宽
+			ann.Width = 0
+		} else if len(resolvedMembers) > 0 {
+			ann.Width = 0
+		}
+		if in.Height > 0 {
+			ann.Height = in.Height
+		} else if (ann.Type == "enumCard" && contentChanged) || len(resolvedMembers) > 0 {
+			ann.Height = 0
+		}
+	} else {
+		color := strings.TrimSpace(in.Color)
+		if color == "" {
+			switch aType {
+			case "groupZone":
+				color = "blue"
+			case "shapeBadge":
+				color = "cyan"
+			case "enumCard":
+				color = "purple"
+			default:
+				color = "amber"
+			}
+		}
+		ann = SavedERAnnotation{
+			ID:     aid,
+			Type:   aType,
+			Width:  in.Width,
+			Height: in.Height,
+			Data: SavedERAnnotationData{
+				Title:       strings.TrimSpace(in.Title),
+				Description: strings.TrimSpace(in.Description),
+				Text:        in.Text,
+				Variant:     strings.TrimSpace(in.Variant),
+				Shape:       strings.TrimSpace(in.Shape),
+				Icon:        normalizeBadgeIcon(in.Icon),
+				ZoneStyle:   normalizeZoneStyle(in.ZoneStyle),
+				Color:       color,
+				BorderStyle: strings.TrimSpace(in.BorderStyle),
+				FontSize:    strings.TrimSpace(in.FontSize),
+				Align:       strings.TrimSpace(in.Align),
+				Members:     resolvedMembers,
+				EnumItems:   cleanEnums,
+			},
+		}
 	}
-	if aType == "textNote" && ann.Data.Variant == "" {
+
+	if ann.Type == "textNote" && ann.Data.Variant == "" {
 		ann.Data.Variant = "note"
 	}
-	if aType == "shapeBadge" && ann.Data.Shape == "" {
+	if ann.Type == "shapeBadge" && ann.Data.Shape == "" {
 		ann.Data.Shape = "rounded"
 	}
-	if aType == "enumCard" && ann.Data.Title == "" {
+	if ann.Type == "enumCard" && ann.Data.Title == "" {
 		ann.Data.Title = "枚举字典"
 	}
 	if ann.Data.BorderStyle == "" {
-		if aType == "groupZone" {
+		if ann.Type == "groupZone" {
 			ann.Data.BorderStyle = "dashed"
 		} else {
 			ann.Data.BorderStyle = "solid"
@@ -2120,10 +2336,6 @@ func upsertAnnotationIntoPayload(
 	if ann.Data.Align == "" {
 		ann.Data.Align = "left"
 	}
-
-	w, h := EstimateAnnotationSize(ann)
-	ann.Width = int(math.Round(w))
-	ann.Height = int(math.Round(h))
 
 	var attachEdge *ERRelationInput
 	if attach := strings.TrimSpace(in.AttachTo); attach != "" {
@@ -2163,20 +2375,12 @@ func upsertAnnotationIntoPayload(
 		relPlaceAnno[aid] = *in.Place
 	}
 
+	// 在 TargetColumn 等全部内容合并完毕后再计算规范宽高，确保自适应宽度覆盖标题+目标列+码值
+	w, h := EstimateAnnotationSize(ann)
+	ann.Width = int(math.Round(w))
+	ann.Height = int(math.Round(h))
+
 	if existIdx >= 0 {
-		prev := payload.Annotations[existIdx]
-		if in.Position == nil && in.Place == nil && strings.TrimSpace(in.AttachTo) == "" && len(resolvedMembers) == 0 {
-			ann.Position = prev.Position
-		}
-		if in.Width <= 0 && len(resolvedMembers) == 0 {
-			ann.Width = prev.Width
-		}
-		if in.Height <= 0 && len(resolvedMembers) == 0 {
-			ann.Height = prev.Height
-		}
-		if len(in.Members) == 0 && len(prev.Data.Members) > 0 {
-			ann.Data.Members = prev.Data.Members
-		}
 		payload.Annotations[existIdx] = ann
 		return aid, false, attachEdge, warns
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/herubber/dbstudio/internal/ai"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/storage"
@@ -38,48 +39,55 @@ func (s *Server) listERToolsWithCaps(allowSchemaMigrate, allowERWrite, allowDBRe
 			},
 			Tool{
 				Name:        "get_er_diagram",
-				Description: "读取指定 ER 图的分级语义视图（默认 view=compact，含关键列、连线、分组、批注、专题子视图 views[] 摘要、跨库外部表来源字段 source_conn_id/source_database 及节点包围盒 {x,y,width,height}）。可用于审阅既有画布、核对 updated_at_ms 乐观锁、排查孤立表或附带 9 项规范体检(include_lint=true)。",
+				Description: "读取指定 ER 图的分级语义视图（默认 view=compact，含关键列、连线、分组、批注、专题子视图 views[] 摘要、跨库外部表来源字段 source_conn_id/source_database 及节点包围盒 {x,y,width,height}；传 view=none 可零节点噪音直接读取元信息与 include_lint / include_diagnostics）。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"diagram_id":          map[string]any{"type": "string", "description": "ER 图 ID（来自 list_er_diagrams 或 create_er_diagram）"},
-						"view":                map[string]any{"type": "string", "enum": []string{"summary", "compact", "full"}, "description": "视图详细程度：summary（超精简拓扑）、compact（默认，含关键列与坐标包围盒）、full（全量列）"},
-						"include_diagnostics": map[string]any{"type": "boolean", "description": "可选：是否附带几何碰撞/分组溢出/孤立表体检报告（默认 false）"},
-						"include_lint":        map[string]any{"type": "boolean", "description": "可选：是否附带 9 项表设计规范体检报告（缺主键/缺注释/外键类型不兼容/外键缺索引/命名规范/冗余前缀索引等，默认 false）"},
+						"view":                map[string]any{"type": "string", "enum": []string{"none", "summary", "compact", "full"}, "description": "视图详细程度：none（仅元信息与统计，专为体检省 Token）、summary（超精简拓扑）、compact（默认，含关键列与坐标包围盒）、full（全量列）"},
+						"include_diagnostics": map[string]any{"type": "boolean", "description": "可选：是否附带几何碰撞/分组溢出/孤立表/空枚举卡体检报告（默认 false）"},
+						"include_lint":        map[string]any{"type": "boolean", "description": "可选：是否附带 9 项表设计规范体检报告（含结构/文档/索引三维子分与软删部分索引区分，默认 false）"},
+						"lint_detail":         map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "可选（include_lint=true 生效）：compact（默认，超 6 列的 MISSING_COLUMN_COMMENTS 折叠为计数+前6列样例防超64KB）或 full（展开全部缺失注释列）"},
 					},
 					"required": []string{"diagram_id"},
 				},
 			},
 			Tool{
 				Name:        "export_er_diagram",
-				Description: "将指定 ER 图导出为多格式产物（只读）：mermaid、svg（离线矢量图）、png（多模态视觉自检 + visual_audit）、ddl（47 方言权威建表/规划外键）、markdown（架构设计与全量字典）、html（100% 离线单文件交互式架构包）、xlsx（4 工作表原生交付级 Excel 数据字典）、docx（A4 横向原生 Word 架构设计说明书，含分域字段表、索引约束、枚举字典与场景用例示例数据）。",
+				Description: "将指定 ER 图导出为多格式产物（只读）：mermaid、svg、png（多模态视觉自检 + visual_audit）、ddl、markdown、html（离线交互包，内置研发/大白话秒切与自动播放）、deck_html（一键架构宣讲键盘翻页演示 Deck）、xlsx/docx（交付级数据字典）、storyboard_png / storyboard_svg（支持 step_index 单步全宽聚焦与红盾防呆拦截卡）及 storyboard_gif（循环演示动图）。支持 zoom_level=\"domain\" 导出 L0 领域鸟瞰总览图、audience_mode=\"business\" 大白话视图、show_guardrails 防呆红线提炼及 show_row_counts 真实数据体量热力角标。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"diagram_id":           map[string]any{"type": "string", "description": "ER 图 ID"},
-						"format":               map[string]any{"type": "string", "enum": []string{"mermaid", "svg", "png", "ddl", "markdown", "html", "xlsx", "docx"}, "description": "导出格式（默认 mermaid；png 用于多模态视觉自检；html 为离线交互包；xlsx/docx 为交付级 Excel/Word 数据字典）"},
+						"format":               map[string]any{"type": "string", "enum": []string{"mermaid", "svg", "png", "ddl", "markdown", "html", "deck_html", "xlsx", "docx", "storyboard_svg", "storyboard_png", "storyboard_gif"}, "description": "导出格式（默认 mermaid；png 用于视觉自检；deck_html 输出可键盘翻页的离线架构宣讲演示文稿；storyboard_png/svg/gif 输出分步业务连环画或动图；xlsx/docx 为交付级数据字典）"},
+						"zoom_level":           map[string]any{"type": "string", "enum": []string{"table", "domain"}, "description": "可选（format=svg/png 生效）：table（默认表级明细）| domain（L0 领域鸟瞰总览图：将 groupZone 折叠为业务域模块卡 + 聚合跨模块协作粗箭头）"},
 						"target_dialect":       map[string]any{"type": "string", "description": "可选（format=ddl 生效）：目标数据库方言 ID（如 postgres/mysql/sqlite/dm/kingbase/mssql/oracle），留空沿用图方言"},
 						"ddl_scope":            map[string]any{"type": "string", "enum": []string{"draft_only", "all"}, "description": "可选（format=ddl 生效）：draft_only（默认，仅导出设计态草稿表与 planned_fk）或 all（导出全部表与外键）"},
-						"theme":                map[string]any{"type": "string", "enum": []string{"dark", "light"}, "description": "可选（format=svg/png/html 生效）：dark（默认）或 light（浅色文档打印版）"},
+						"theme":                map[string]any{"type": "string", "enum": []string{"dark", "light"}, "description": "可选（format=svg/png/html/deck_html/storyboard 生效）：dark（默认）或 light（浅色文档打印版）"},
+						"audience_mode":        map[string]any{"type": "string", "enum": []string{"developer", "business"}, "description": "可选（format=svg/png/html/deck_html/storyboard 生效）：developer（默认研发视图）| business（大白话业务视图：表头主显中文注释，自动折叠通用审计列并自动防重叠下推）"},
+						"show_guardrails":      map[string]any{"type": "boolean", "description": "可选：是否在表卡片底部自动提炼展示大白话「防呆红线」（CHECK 约束、部分唯一索引与不可变/密文护栏）"},
+						"show_row_counts":      map[string]any{"type": "boolean", "description": "可选：是否在表头叠加实时系统目录估算行数与冷热角标（如 66.5万行·大表 / 1行·配置 / 只追加·审计，零全表 COUNT(*)）"},
+						"step_index":           map[string]any{"type": "integer", "description": "可选（format=storyboard_svg / storyboard_png 生效，1-based）：仅导出该单步的全宽高清聚焦大图（1080px），适合聊天逐步精讲"},
 						"include_legend":       map[string]any{"type": "boolean", "description": "可选（format=svg/png/html 生效）：是否在底部附带全语义矢量图例栏（默认 false）"},
-						"scenario_id":          map[string]any{"type": "string", "description": "可选：按指定业务场景 ID 或标题切片导出聚焦子图（与 view_id 二选一；仅保留该场景关联表、内部边、附着枚举卡与交集分组框，自动紧凑排版）"},
-						"view_id":              map[string]any{"type": "string", "description": "可选：按指定单模型专题子视图（Saved Lens）ID 或精确名称切片导出（与 scenario_id 二选一；默认保留子视图手调坐标，无专属坐标时自动紧凑排版）"},
-						"compact_slice_layout": map[string]any{"type": "boolean", "description": "可选（配合 scenario_id / view_id 生效）：是否自动紧凑重排消除大图空白带（scenario_id 默认 true；view_id 无手调坐标默认 true、有手调坐标默认 false）"},
+						"scenario_id":          map[string]any{"type": "string", "description": "可选：按指定业务场景 ID 或标题切片导出聚焦子图或分步故事板（与 view_id 二选一）"},
+						"view_id":              map[string]any{"type": "string", "description": "可选：按指定单模型专题子视图（Saved Lens）ID 或精确名称切片导出（与 scenario_id 二选一）"},
+						"compact_slice_layout": map[string]any{"type": "boolean", "description": "可选（配合 scenario_id / view_id 生效）：是否自动紧凑重排消除大图空白带"},
 						"include_visual_audit": map[string]any{"type": "boolean", "description": "可选（format=svg/png 生效）：是否返回画布宽高比、碰撞对、分组标题栏遮挡、边框跨压、分组溢出等视觉几何自检报告（format=png 时默认 true）"},
-						"max_pixel_width":      map[string]any{"type": "integer", "description": "可选（format=png 生效）：光栅化最大像素宽度（默认 1800）"},
-						"output_path":          map[string]any{"type": "string", "description": "可选：将导出产物直接保存到本机指定文件路径（本地 stdio 与 dbstudio mcp --remote 代理模式均直接落盘到客户端本机并省略大文本，大幅省 Token；原生远程 HTTP 无代理时自动转为安全下载票据）"},
-						"delivery":             map[string]any{"type": "string", "enum": []string{"auto", "inline", "ticket"}, "description": "可选投递模式：auto（默认，本地写盘后省文本、远程 HTTP 超 160KB 自动转安全临时下载票据防截断省 Token）| inline（强制内联文本，受 512KB 硬限保护）| ticket（强制生成短期高熵下载链接）"},
+						"max_pixel_width":      map[string]any{"type": "integer", "description": "可选（format=png/storyboard_png/storyboard_gif 生效）：光栅化最大像素宽度（默认 1800）"},
+						"output_path":          map[string]any{"type": "string", "description": "可选：将导出产物直接保存到本机指定文件路径（本地 stdio 与 dbstudio mcp --remote 代理模式均直接落盘到客户端本机并省略大文本，大幅省 Token）"},
+						"delivery":             map[string]any{"type": "string", "enum": []string{"auto", "inline", "ticket"}, "description": "可选投递模式：auto | inline | ticket"},
 					},
 					"required": []string{"diagram_id"},
 				},
 			},
 			Tool{
 				Name:        "list_er_scenarios",
-				Description: "列出指定 ER 图的一等业务场景用例（scenarios，含 steps[] 分步故事板）及实时防漂移校验报告（自动核查绑定表/列、步骤聚焦表/列、示例数据列与枚举码值、Markdown [[table.col]] 行内引用是否与当前画布发生漂移）。只读零副作用。",
+				Description: "列出指定 ER 图的一等业务场景用例（scenarios，含 steps[] 分步故事板）及实时防漂移校验报告。支持 scenario_ids 精准按 ID/标题筛选，避免多场景大图单次拉取超出 64KB 预算。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"diagram_id":     map[string]any{"type": "string", "description": "ER 图 ID（必填）"},
+						"scenario_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：按场景 ID 或精确标题过滤返回目标子集（多场景大图强烈推荐先 include_detail=false 拿目录，再按需单拉全文）"},
 						"include_detail": map[string]any{"type": "boolean", "description": "可选：是否包含完整 markdown 正文、steps 与 sample_datasets 数据行（默认 true；仅看目录与漂移体检报告可传 false 省 Token）"},
 					},
 					"required": []string{"diagram_id"},
@@ -159,13 +167,82 @@ func (s *Server) listERToolsWithCaps(allowSchemaMigrate, allowERWrite, allowDBRe
 			},
 			Tool{
 				Name:        "diff_er_with_db",
-				Description: "将已保存 ER 设计蓝图（草稿表、真实表快照与 planned_fk 规划外键）与绑定主库逐表比对，返回未建草稿表、可转正草稿表、结构漂移表（含 has_destructive / requires_rebuild 风险标记）、待建规划外键清单及 47 方言权威对齐 DDL，并自动跳过跨库外部只读引用表（列入 skipped_external_tables）。只读零副作用。",
+				Description: "将已保存 ER 设计蓝图（草稿表、真实表快照与 planned_fk 规划外键）与绑定主库逐表比对，返回未建草稿表、可转正草稿表、结构漂移表、待建规划外键清单及 47 方言权威对齐 DDL。支持 include_ddl=false 先看轻量漂移清单、tables 按表过滤、emit_migration_script 直出工程化增量迁移脚本（Vxxx__*.sql）以及 verify_in_sandbox 一键串联事务回滚沙盒真库验算（零提交）。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"diagram_id": map[string]any{"type": "string", "description": "已绑定数据库连接的 ER 图 ID"},
+						"diagram_id":            map[string]any{"type": "string", "description": "已绑定数据库连接的 ER 图 ID"},
+						"tables":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：仅比对指定表名或 table_id 子集"},
+						"include_ddl":           map[string]any{"type": "boolean", "description": "可选：是否返回完整对齐 DDL 语句（默认 true；大库可先设 false 仅看漂移表清单与语句计数防超 64KB）"},
+						"emit_migration_script": map[string]any{"type": "boolean", "description": "可选：是否输出工程化增量迁移脚本（含元信息头、BEGIN/COMMIT 事务护栏与标准 V<version>__<desc>.sql 文件名，底层 100% 走 DdlEmitter）"},
+						"migration_version":     map[string]any{"type": "string", "description": "可选（emit_migration_script=true 生效）：迁移脚本版本号（如 V003 或 20261230，留空自动用时间戳）"},
+						"migration_description": map[string]any{"type": "string", "description": "可选（emit_migration_script=true 生效）：迁移脚本业务描述（如 add_order_status_cols）"},
+						"safe_additive_only":    map[string]any{"type": "boolean", "description": "可选：生成迁移脚本或沙盒验算时仅包含非破坏性增量 DDL（跳过删列/重建）"},
+						"verify_in_sandbox":     map[string]any{"type": "boolean", "description": "可选：是否在独占一次性事务回滚沙盒中真库试跑生成的增量 DDL 验证零报错（强制 ROLLBACK 绝不提交）"},
 					},
 					"required": []string{"diagram_id"},
+				},
+			},
+			Tool{
+				Name:        "diff_er_diagrams",
+				Description: "【跨图 / 跨历史版本结构对比与视觉评审图导出 · db:read】毫秒级纯内存对比两张 ER 图（或同一 ER 图的两个 revision_id 历史版本）的表结构、列、索引、CHECK、外键、安全徽标与场景差异；可选 export_format 直接输出红删/绿增/黄改视觉 Diff 图（svg/png）或政企 Word 变更评审单（docx/markdown）。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"left_diagram_id":   map[string]any{"type": "string", "description": "左侧基准 ER 图 ID（必填）"},
+						"right_diagram_id":  map[string]any{"type": "string", "description": "右侧对比 ER 图 ID（同一图跨版本对比时可留空，自动复用 left_diagram_id）"},
+						"left_revision_id":  map[string]any{"type": "string", "description": "可选：左侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）"},
+						"right_revision_id": map[string]any{"type": "string", "description": "可选：右侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）"},
+						"target_dialect":    map[string]any{"type": "string", "description": "可选：生成参考对齐 DDL 的目标方言"},
+						"only_diffs":        map[string]any{"type": "boolean", "description": "可选：默认 true 仅返回有差异的表项，省 Token"},
+						"export_format":     map[string]any{"type": "string", "enum": []string{"", "svg", "png", "docx", "markdown"}, "description": "可选：直接导出红删/绿增/黄改视觉 Diff 图（svg/png）或 Word/Markdown 变更评审单"},
+						"theme":             map[string]any{"type": "string", "enum": []string{"dark", "light"}, "description": "可选（export_format=svg/png 生效）：dark（默认）或 light"},
+						"output_path":       map[string]any{"type": "string", "description": "可选（配合 export_format）：直接落盘到本机指定文件路径"},
+						"delivery":          map[string]any{"type": "string", "enum": []string{"auto", "inline", "ticket"}, "description": "可选投递模式：auto | inline | ticket"},
+					},
+					"required": []string{"left_diagram_id"},
+				},
+			},
+			Tool{
+				Name:        "audit_er_data_integrity",
+				Description: "【基于 ER 弱关联 & 枚举卡的真库数据完整性体检 · db:read】自动遍历 ER 图中的 logical/planned_fk 弱关联边执行有界 NOT EXISTS 孤儿键探针，并遍历附着到字段的 enumCard 执行 NOT IN 未登记脏枚举值探针（默认自动兼容 is_del=0 / deleted_at IS NULL 软删过滤与敏感列脱敏，内置 15s 超时与 40 探针熔断护栏）。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"diagram_id":          map[string]any{"type": "string", "description": "ER 图 ID（必填）"},
+						"conn_id":             map[string]any{"type": "string", "description": "可选：覆盖目标连接 ID（留空沿用 ER 图绑定连接）"},
+						"database":            map[string]any{"type": "string", "description": "可选数据库名"},
+						"schema":              map[string]any{"type": "string", "description": "可选默认模式名"},
+						"check_logical_edges": map[string]any{"type": "boolean", "description": "是否检测逻辑弱关联/规划外键的孤儿键（默认 true）"},
+						"check_physical_fks":  map[string]any{"type": "boolean", "description": "是否同时检测物理外键（默认 false）"},
+						"check_enum_cards":    map[string]any{"type": "boolean", "description": "是否检测附着枚举字典卡的未登记脏码值（默认 true）"},
+						"respect_soft_delete": map[string]any{"type": "boolean", "description": "是否自动识别 is_del/deleted_at 列过滤已软删行（默认 true）"},
+						"ignore_values":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：逻辑弱关联孤儿键探针中忽略的哨兵占位值列表（如 [\"0\", \"\"] 过滤系统账号或未分配占位，避免误报）"},
+						"sample_limit":        map[string]any{"type": "integer", "description": "每项探针最多返回的违例样例条数（默认 10，上限 30）"},
+					},
+					"required": []string{"diagram_id"},
+				},
+			},
+			Tool{
+				Name:        "visualize_sql_on_er",
+				Description: "【SQL 路径与 EXPLAIN 执行计划叠加 ER 图 · db:read】传入一条只读 SELECT SQL 与目标 ER 图，自动运行内核只读 EXPLAIN（可选 analyze=true）并提取扫描顺序 ①→②→③、命中索引、行数与全表扫风险，直接在 ER 切片图上高亮绘制绿边索引命中 / 红边全表扫高风险叠加图（支持 png/svg/json）。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"diagram_id":      map[string]any{"type": "string", "description": "ER 图 ID（必填）"},
+						"sql":             map[string]any{"type": "string", "description": "待可视化的只读 SELECT/WITH 查询 SQL（必填）"},
+						"conn_id":         map[string]any{"type": "string", "description": "可选：用于运行真实 EXPLAIN 的连接 ID（留空沿用 ER 图绑定连接；无连接自动降级为静态 SQL 路径叠加）"},
+						"database":        map[string]any{"type": "string", "description": "可选数据库名"},
+						"analyze":         map[string]any{"type": "boolean", "description": "可选：是否开启内核只读事务包裹的 EXPLAIN ANALYZE 真实行数采样（默认 false）"},
+						"timeout_ms":      map[string]any{"type": "integer", "description": "可选：EXPLAIN 超时毫秒数（默认 3000，上限 15000）"},
+						"format":          map[string]any{"type": "string", "enum": []string{"png", "svg", "json"}, "description": "输出格式：png（默认，多模态视觉看图）| svg | json（仅结构化路径步骤）"},
+						"theme":           map[string]any{"type": "string", "enum": []string{"dark", "light"}, "description": "主题：dark（默认）| light"},
+						"audience_mode":   map[string]any{"type": "string", "enum": []string{"developer", "business"}, "description": "受众模式：developer（默认）| business（大白话中文表/列名）"},
+						"max_pixel_width": map[string]any{"type": "integer", "description": "可选：PNG 最大像素宽（默认 1800）"},
+						"output_path":     map[string]any{"type": "string", "description": "可选：直接保存产物到本机路径"},
+						"delivery":        map[string]any{"type": "string", "enum": []string{"auto", "inline", "ticket"}, "description": "可选投递模式：auto | inline | ticket"},
+					},
+					"required": []string{"diagram_id", "sql"},
 				},
 			},
 		)
@@ -295,13 +372,14 @@ func (s *Server) listERToolsWithCaps(allowSchemaMigrate, allowERWrite, allowDBRe
 							},
 							"required": []string{"diagram_id"},
 						},
-						"avoid_overlaps": map[string]any{"type": "boolean", "description": "可选：新增/附着标注是否自动探测 0 碰撞空位（默认 true）"},
-						"relayout":       map[string]any{"type": "boolean", "description": "可选：true 时对未显式固定坐标的节点重新自动排版"},
-						"layout_mode":    map[string]any{"type": "string", "enum": []string{"auto", "grid", "manual"}, "description": "与 relayout=true 配合使用的排版模式"},
-						"options":        EROptionsSchema(),
-						"return_view":    map[string]any{"type": "string", "enum": []string{"minimal", "summary", "compact", "full"}, "description": "可选：返回 summary 视图详略级别（MCP 默认 minimal 省 Token）"},
-						"include_bounds": map[string]any{"type": "boolean", "description": "可选：0 碰撞时是否在 diagnostics 中仍附带元素包围盒（默认 false）"},
-						"dry_run":        map[string]any{"type": "boolean", "description": "可选：true 时仅预览变更与碰撞体检，不落库"},
+						"avoid_overlaps":    map[string]any{"type": "boolean", "description": "可选：新增/附着标注是否自动探测 0 碰撞空位（默认 true）"},
+						"auto_fix_overlaps": map[string]any{"type": "boolean", "description": "可选：最小扰动防重叠微调——保留人工表骨架，仅自动推开碰撞的表卡片与冲突标注并重算分组包框（非常适合补齐注释卡片变高后一键零碰撞修复）"},
+						"relayout":          map[string]any{"type": "boolean", "description": "可选：true 时对未显式固定坐标的节点重新自动排版，并自动联动归位存量附着枚举卡与自由便签"},
+						"layout_mode":       map[string]any{"type": "string", "enum": []string{"auto", "grid", "manual"}, "description": "与 relayout=true 配合使用的排版模式"},
+						"options":           EROptionsSchema(),
+						"return_view":       map[string]any{"type": "string", "enum": []string{"minimal", "summary", "compact", "full"}, "description": "可选：返回 summary 视图详略级别（MCP 默认 minimal 省 Token）"},
+						"include_bounds":    map[string]any{"type": "boolean", "description": "可选：0 碰撞时是否在 diagnostics 中仍附带元素包围盒（默认 false）"},
+						"dry_run":           map[string]any{"type": "boolean", "description": "可选：true 时仅预览变更与碰撞体检，不落库"},
 					},
 					"required": []string{"diagram_id"},
 				},
@@ -333,11 +411,12 @@ func (s *Server) listERToolsWithCaps(allowSchemaMigrate, allowERWrite, allowDBRe
 			},
 			Tool{
 				Name:        "upsert_er_scenarios",
-				Description: "【本地场景文档 · 零乐观锁冲突】批量新增或按 ID/标题幂等更新 ER 图的一等业务场景用例（scenarios，支持多对多表/聚焦列绑定、GFM Markdown + [[table.col]] 行内引用、多表联动 sample_datasets 示例数据）。底层独立表存储，绝不改动主画布 updated_at_ms 乐观锁，且每次写入自动返回防漂移体检报告。",
+				Description: "【本地场景文档 · 零乐观锁冲突】批量新增或按 ID/标题幂等更新 ER 图的一等业务场景用例。支持 patch=true 局部合并模式（仅更新传入的 steps/row_highlights/sample_datasets/bindings，未传的长篇 markdown 原样保留，省 85% Token），底层独立表存储绝不触发画布乐观锁冲突。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"diagram_id": map[string]any{"type": "string", "description": "目标 ER 图 ID（必填）"},
+						"patch":      map[string]any{"type": "boolean", "description": "可选：true 时启用局部 Patch 合并模式——匹配已有场景 ID/标题后仅覆盖本次显式非空传入的字段，保留未传的 markdown/bindings/sample_datasets，且 steps 按步骤标题增量合并 row_highlights 等字段（默认 false 全量覆盖）"},
 						"scenarios": map[string]any{
 							"type":        "array",
 							"description": "待新增或幂等更新的场景用例数组（dry_run=true 且留空时表示对库内现有全部场景执行防漂移体检）",
@@ -358,6 +437,28 @@ func (s *Server) listERToolsWithCaps(allowSchemaMigrate, allowERWrite, allowDBRe
 						"scenario_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "要删除的场景 ID 或精确标题列表"},
 					},
 					"required": []string{"diagram_id", "scenario_ids"},
+				},
+			},
+			Tool{
+				Name:        "record_scenario_diff",
+				Description: "【自动录制业务场景行级变更 Diff · workspace:write】支持双模式自动生成带 steps[].row_highlights（新增绿/修改黄/软删废弃灰）与 sample_datasets 的 ER 2.0 场景用例：① 离线快照对比模式（传入前后两次 sample_entity_graph 产出的 before_datasets + after_datasets，零写库权限）；② 回滚沙盒实操录制模式（传入 conn_id + watch_tables + dml_steps，在独立事务内逐步试跑业务 DML 并前后抓数对齐主键 Diff，退出强制 ROLLBACK 绝不污染真实库，需 db:write）。支持 save_to_diagram=true 一键写入 ER 图。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"diagram_id":      map[string]any{"type": "string", "description": "可选：目标 ER 图 ID（save_to_diagram=true 时必填）"},
+						"title":           map[string]any{"type": "string", "description": "生成场景的标题（如：用例：订单状态流转与履约闭环）"},
+						"category":        map[string]any{"type": "string", "enum": []string{"use_case", "sample_data", "design_decision", "edge_case", "migration"}, "description": "场景类别（默认 use_case）"},
+						"conn_id":         map[string]any{"type": "string", "description": "回滚沙盒模式：目标数据库连接 ID（留空则沿用 diagram_id 绑定连接）"},
+						"database":        map[string]any{"type": "string", "description": "可选数据库名"},
+						"schema":          map[string]any{"type": "string", "description": "可选默认模式名"},
+						"watch_tables":    map[string]any{"type": "array", "description": "回滚沙盒模式：监控抓数的表清单（支持 where 条件聚焦单据）", "items": map[string]any{"type": "object", "properties": map[string]any{"schema": map[string]any{"type": "string"}, "table": map[string]any{"type": "string"}, "where": map[string]any{"type": "string"}, "pk_cols": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "limit": map[string]any{"type": "integer"}}, "required": []string{"table"}}},
+						"dml_steps":       map[string]any{"type": "array", "description": "回滚沙盒模式：顺序试跑的业务 DML 步骤（自动 ROLLBACK 零污染；设 expect_error=true 可录制“反面教材被数据库物理约束拦截”的红盾故事板步骤）", "items": map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}, "note": map[string]any{"type": "string"}, "sql": map[string]any{"type": "string"}, "expect_error": map[string]any{"type": "boolean", "description": "可选：true 表示预期该违规 SQL 被数据库 CHECK/唯一索引/外键物理拒签拦截，自动记录为红盾拦截步骤"}, "guardrail_summary": map[string]any{"type": "string", "description": "可选（expect_error=true 时生效）：面向业务方的大白话防呆保护解读"}}, "required": []string{"title", "sql"}}},
+						"before_datasets": map[string]any{"type": "array", "description": "离线快照模式：变更前 sample_datasets（兼容 sample_entity_graph 输出）", "items": map[string]any{"type": "object"}},
+						"after_datasets":  map[string]any{"type": "array", "description": "离线快照模式：变更后 sample_datasets", "items": map[string]any{"type": "object"}},
+						"pk_by_table":     map[string]any{"type": "object", "description": "可选（离线快照模式）：按表名指定主键列数组，如 {\"biz_order\": [\"id\"]}"},
+						"save_to_diagram": map[string]any{"type": "boolean", "description": "可选：是否将录制出的场景直接保存进 diagram_id（默认 false）"},
+						"timeout_seconds": map[string]any{"type": "integer", "description": "可选：沙盒超时秒数（默认 20，上限 60）"},
+					},
 				},
 			},
 		)
@@ -432,8 +533,10 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 					resp["diagnostics"] = schemaops.AnalyzeERDiagnostics(payload, 0, nil, nil)
 				}
 				if wantLint {
+					lintDetail := strings.ToLower(strings.TrimSpace(argStr(args, "lint_detail")))
 					resp["lint"] = schemaops.LintERPayload(payload, schemaops.ERLintOptions{
-						Driver: core.DialectId(rec.Driver),
+						Driver:          core.DialectId(rec.Driver),
+						FoldLongColumns: lintDetail != "full",
 					})
 				}
 			}
@@ -462,10 +565,10 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 		scenarioID := strings.TrimSpace(argStr(args, "scenario_id"))
 		viewID := strings.TrimSpace(argStr(args, "view_id"))
 		var scenarios []storage.ERScenario
-		if fmtLower == "markdown" || fmtLower == "html" || fmtLower == "docx" || fmtLower == "xlsx" || scenarioID != "" || viewID != "" {
+		if fmtLower == "markdown" || fmtLower == "html" || fmtLower == "deck_html" || fmtLower == "docx" || fmtLower == "xlsx" || fmtLower == "storyboard_svg" || fmtLower == "storyboard_png" || fmtLower == "storyboard_gif" || scenarioID != "" || viewID != "" {
 			scenarios, _ = s.store.ListERScenarios(ctx, rec.ID, access, true)
 		}
-		isBinaryOffice := fmtLower == "xlsx" || fmtLower == "docx"
+		isBinaryOffice := fmtLower == "xlsx" || fmtLower == "docx" || fmtLower == "storyboard_gif"
 		allowLocalOut := IsStdioContext(ctx)
 		requestedOutPath := strings.TrimSpace(argStr(args, "output_path"))
 		delivery := strings.ToLower(strings.TrimSpace(argStr(args, "delivery")))
@@ -480,14 +583,17 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 		includeAudit := argBoolDefault(args, "include_visual_audit", fmtLower == "png")
 
 		// 远端 HTTP 模式不把 output_path 透传给服务端本地写盘（防止写服务端磁盘），而是自动转 ticket 投递；
-		// 本地 stdio 导出二进制 Office 文档且未传 output_path 时自动写入本地临时目录，绝不把大块 ZIP Base64 灌入模型上下文。
+		// 本地 stdio 导出二进制 Office / GIF 文档且未传 output_path 时自动写入本地临时目录，绝不把大块 Base64 灌入模型上下文。
 		localWritePath := ""
 		if allowLocalOut {
 			localWritePath = requestedOutPath
 			if isBinaryOffice && localWritePath == "" {
 				ext := ".xlsx"
-				if fmtLower == "docx" {
+				switch fmtLower {
+				case "docx":
 					ext = ".docx"
+				case "storyboard_gif":
+					ext = ".gif"
 				}
 				tmpDir := filepath.Join(os.TempDir(), "dbstudio-exports")
 				localWritePath = filepath.Join(tmpDir, fmt.Sprintf("%s_%d%s", rec.ID, os.Getpid(), ext))
@@ -495,11 +601,16 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 		}
 		omitLocalInline := allowLocalOut && localWritePath != "" && (delivery != "inline" || isBinaryOffice)
 
-		out, err := schemaops.ExportERDiagram(rec, schemaops.ExportERDiagramOptions{
+		exportOpts := schemaops.ExportERDiagramOptions{
 			Format:             fmtLower,
+			ZoomLevel:          argStr(args, "zoom_level"),
 			TargetDialect:      targetDialect,
 			DDLScope:           argStr(args, "ddl_scope"),
 			Theme:              argStr(args, "theme"),
+			AudienceMode:       argStr(args, "audience_mode"),
+			ShowGuardrails:     argBool(args, "show_guardrails"),
+			ShowRowCounts:      argBool(args, "show_row_counts"),
+			StepIndex:          argInt(args, "step_index", 0),
 			IncludeLegend:      argBool(args, "include_legend"),
 			Scenarios:          scenarios,
 			ScenarioID:         scenarioID,
@@ -510,94 +621,18 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 			OmitInlineContent:  omitLocalInline,
 			IncludeVisualAudit: includeAudit,
 			MaxPixelWidth:      argInt(args, "max_pixel_width", 1800),
-		})
+		}
+		var out schemaops.ERExportResult
+		if s.schemaOps != nil {
+			out, err = s.schemaOps.ExportERDiagramWithContext(ctx, rec, exportOpts, access)
+		} else {
+			out, err = schemaops.ExportERDiagram(rec, exportOpts)
+		}
 		if err != nil {
 			return s.toolDbError(ctx, err), true
 		}
 
-		// 远端 HTTP 模式（含原生 Streamable HTTP 与 --remote 代理）大产物/二进制 Office 文档/显式 ticket 自动走磁盘临时下载票据：
-		// 彻底规避 512KB JSON 转义截断与数十万上下文 Token 消耗。
-		wantTicket := false
-		if !allowLocalOut && s.downloads != nil {
-			if isBinaryOffice || delivery == "ticket" {
-				wantTicket = true
-			} else if delivery == "auto" {
-				if requestedOutPath != "" {
-					wantTicket = true
-				} else if out.Format != "png" && len(out.Content) > DefaultInlineExportThresholdBytes {
-					wantTicket = true
-				}
-			}
-		}
-
-		if wantTicket {
-			var rawPayload []byte
-			if out.Format == "png" && out.ImageBase64 != "" {
-				if dec, dErr := base64.StdEncoding.DecodeString(out.ImageBase64); dErr == nil {
-					rawPayload = dec
-				}
-			} else if out.BinaryBase64 != "" {
-				if dec, dErr := base64.StdEncoding.DecodeString(out.BinaryBase64); dErr == nil {
-					rawPayload = dec
-				}
-			}
-			if len(rawPayload) == 0 {
-				rawPayload = []byte(out.Content)
-			}
-			maxReads := 3
-			if IsRemoteClientContext(ctx) {
-				maxReads = 1
-			}
-			info, tErr := s.downloads.Put(out.Filename, out.MimeType, rawPayload, maxReads, access.UserID)
-			if tErr != nil {
-				return s.toolDbError(ctx, core.NewError(core.CodeInternal, tErr.Error(), tErr)), true
-			}
-			baseURL := ""
-			if s.resolvePublicBaseURL != nil {
-				baseURL = strings.TrimRight(strings.TrimSpace(s.resolvePublicBaseURL(ctx)), "/")
-			}
-			dlURL := "/mcp/downloads/" + info.Ticket
-			if baseURL != "" {
-				dlURL = baseURL + dlURL
-			}
-			curlFlag := "-fsSL"
-			if isLikelySelfSignedURL(dlURL) {
-				curlFlag = "-fsSLk"
-			}
-			out.Content = ""
-			out.ImageBase64 = ""
-			out.BinaryBase64 = ""
-			out.ContentOmitted = true
-			out.SizeBytes = int(info.SizeBytes)
-			out.SHA256 = info.SHA256
-			out.DownloadTicket = info.Ticket
-			out.DownloadURL = dlURL
-			out.DownloadExpiresInSeconds = info.ExpiresInSeconds
-			targetFile := out.Filename
-			if requestedOutPath != "" {
-				targetFile = requestedOutPath
-			}
-			out.DownloadCommand = fmt.Sprintf("curl %s '%s' -o '%s'", curlFlag, dlURL, targetFile)
-			if requestedOutPath != "" && !IsRemoteClientContext(ctx) {
-				out.Warnings = append(out.Warnings, fmt.Sprintf("当前为远端 HTTP 直连模式，服务端不会写入本机 %q；已生成 5 分钟有效高熵下载票据，可执行 download_command 一键落盘，或改用 dbstudio mcp --remote 自动本机直写。", requestedOutPath))
-			}
-			return toolJSON(out), true
-		}
-
-		if out.Format == "png" && out.ImageBase64 != "" {
-			imgB64 := out.ImageBase64
-			out.ImageBase64 = ""
-			metaRes := toolJSON(out)
-			blocks := make([]ContentBlock, 0, 2)
-			blocks = append(blocks, ContentBlock{
-				Type:     "image",
-				Data:     imgB64,
-				MimeType: "image/png",
-			})
-			blocks = append(blocks, metaRes.Content...)
-			return CallToolResult{Content: blocks}, true
-		}
-		return toolJSON(out), true
+		return s.deliverERExportResult(ctx, out, requestedOutPath, delivery, isBinaryOffice, access), true
 
 	case "list_er_scenarios":
 		if s.schemaOps == nil {
@@ -608,7 +643,8 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "缺少必需参数 diagram_id", nil)), true
 		}
 		includeDetail := argBoolDefault(args, "include_detail", true)
-		items, report, err := s.schemaOps.ListERScenariosWithValidation(ctx, did, includeDetail, access)
+		scenarioIDs := argStrSlice(args, "scenario_ids")
+		items, report, err := s.schemaOps.ListERScenariosFiltered(ctx, did, scenarioIDs, includeDetail, access)
 		if err != nil {
 			return s.toolDbError(ctx, err), true
 		}
@@ -631,6 +667,7 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 			DiagramID string               `json:"diagram_id"`
 			Scenarios []storage.ERScenario `json:"scenarios"`
 			DryRun    bool                 `json:"dry_run"`
+			Patch     bool                 `json:"patch"`
 		}
 		if err := decodeToolArgs(args, &req); err != nil {
 			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err)), true
@@ -638,7 +675,7 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 		if strings.TrimSpace(req.DiagramID) == "" {
 			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "缺少必需参数 diagram_id", nil)), true
 		}
-		res, err := s.schemaOps.UpsertERScenarios(ctx, req.DiagramID, req.Scenarios, req.DryRun, access)
+		res, err := s.schemaOps.UpsertERScenariosWithOptions(ctx, req.DiagramID, req.Scenarios, req.DryRun, req.Patch, access)
 		if err != nil {
 			return s.toolDbError(ctx, err), true
 		}
@@ -720,9 +757,243 @@ func (s *Server) callERTool(ctx context.Context, name string, args map[string]an
 		if did == "" {
 			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "缺少必需参数 diagram_id", nil)), true
 		}
-		res, err := s.schemaOps.DiffERWithDB(ctx, did, access)
+		var includeDDLPtr *bool
+		if _, exists := args["include_ddl"]; exists {
+			v := argBool(args, "include_ddl")
+			includeDDLPtr = &v
+		}
+		opts := schemaops.DiffERWithDBOptions{
+			Tables:               argStrSlice(args, "tables"),
+			IncludeDDL:           includeDDLPtr,
+			EmitMigrationScript:  argBool(args, "emit_migration_script"),
+			MigrationVersion:     argStr(args, "migration_version"),
+			MigrationDescription: argStr(args, "migration_description"),
+			SafeAdditiveOnly:     argBool(args, "safe_additive_only"),
+			VerifyInSandbox:      argBool(args, "verify_in_sandbox"),
+		}
+		if opts.VerifyInSandbox {
+			// 在真库事务回滚沙盒中试跑 DDL 要求至少拥有 db:write 或 schema:migrate 权限
+			if err := s.requireScope(ctx, name, storage.ScopeDBWrite, storage.ScopeSchemaMigrate); err != nil {
+				return s.toolDbError(ctx, err), true
+			}
+		}
+		res, err := s.schemaOps.DiffERWithDBWithOptions(ctx, did, opts, access)
 		if err != nil {
 			return s.toolDbError(ctx, err), true
+		}
+		return toolJSON(res), true
+
+	case "diff_er_diagrams":
+		if s.schemaOps == nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, "结构运维服务未初始化", nil)), true
+		}
+		var req schemaops.CompareERDiagramsRequest
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err)), true
+		}
+		cmp, err := s.schemaOps.DiffERDiagrams(ctx, req, access)
+		if err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		onlyDiffs := argBoolDefault(args, "only_diffs", true)
+		exportFmt := strings.ToLower(strings.TrimSpace(argStr(args, "export_format")))
+		if exportFmt != "" {
+			allowLocalOut := IsStdioContext(ctx)
+			requestedOutPath := strings.TrimSpace(argStr(args, "output_path"))
+			delivery := strings.ToLower(strings.TrimSpace(argStr(args, "delivery")))
+			if delivery == "" {
+				delivery = "auto"
+			}
+			isBin := exportFmt == "docx"
+			localWritePath := ""
+			if allowLocalOut {
+				localWritePath = requestedOutPath
+				if isBin && localWritePath == "" {
+					tmpDir := filepath.Join(os.TempDir(), "dbstudio-exports")
+					localWritePath = filepath.Join(tmpDir, fmt.Sprintf("er_diff_%d.docx", os.Getpid()))
+				}
+			}
+			omitLocalInline := allowLocalOut && localWritePath != "" && (delivery != "inline" || isBin)
+			exp, eErr := schemaops.ExportERCompareDiff(cmp, schemaops.ExportERCompareOptions{
+				Format:            exportFmt,
+				Theme:             argStr(args, "theme"),
+				OnlyDiffs:         onlyDiffs,
+				OutputPath:        localWritePath,
+				AllowLocalOutput:  allowLocalOut,
+				OmitInlineContent: omitLocalInline,
+			})
+			if eErr != nil {
+				return s.toolDbError(ctx, eErr), true
+			}
+			return s.deliverERExportResult(ctx, exp, requestedOutPath, delivery, isBin, access), true
+		}
+
+		tableDiffs := cmp.TableDiffs
+		if onlyDiffs {
+			filtered := make([]schemaops.ERDiagramTableDiff, 0, len(cmp.TableDiffs))
+			for _, td := range cmp.TableDiffs {
+				if td.Status != "identical" {
+					filtered = append(filtered, td)
+				}
+			}
+			tableDiffs = filtered
+		}
+		scenarioDiffs := cmp.ScenarioDiffs
+		if onlyDiffs {
+			filtered := make([]schemaops.ERDiagramScenarioDiff, 0, len(cmp.ScenarioDiffs))
+			for _, sd := range cmp.ScenarioDiffs {
+				if sd.Status != "identical" {
+					filtered = append(filtered, sd)
+				}
+			}
+			scenarioDiffs = filtered
+		}
+		return toolJSON(map[string]any{
+			"dialect":        cmp.Dialect,
+			"left":           cmp.Left.Diagram,
+			"right":          cmp.Right.Diagram,
+			"summary":        cmp.Summary,
+			"table_diffs":    tableDiffs,
+			"scenario_diffs": scenarioDiffs,
+		}), true
+
+	case "audit_er_data_integrity":
+		if err := s.requireScope(ctx, name, storage.ScopeDBRead); err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		if s.schemaOps == nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, "结构运维服务未初始化", nil)), true
+		}
+		var req schemaops.AuditERDataRequest
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err)), true
+		}
+		targetCID := strings.TrimSpace(req.ConnID)
+		if targetCID == "" && s.store != nil {
+			if rec, gErr := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access); gErr == nil {
+				targetCID = strings.TrimSpace(rec.ConnID)
+			}
+		}
+		maskSensitive := false
+		if targetCID != "" {
+			_, ms, cErr := s.checkConnAccess(ctx, targetCID, false)
+			if cErr != nil {
+				return s.toolDbError(ctx, cErr), true
+			}
+			maskSensitive = ms
+		}
+		req.MaskSensitive = maskSensitive
+		if maskSensitive {
+			req.Sanitize = func(colName, raw string) string {
+				return ai.SanitizeCell("masked_sample", colName, raw)
+			}
+		}
+		res, err := s.schemaOps.AuditERDataIntegrity(ctx, req, access)
+		if err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		return toolJSON(res), true
+
+	case "visualize_sql_on_er":
+		if err := s.requireScope(ctx, name, storage.ScopeDBRead); err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		if s.schemaOps == nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, "结构运维服务未初始化", nil)), true
+		}
+		var req schemaops.VisualizeSQLOnERRequest
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err)), true
+		}
+		allowLocalOut := IsStdioContext(ctx)
+		requestedOutPath := strings.TrimSpace(req.OutputPath)
+		delivery := strings.ToLower(strings.TrimSpace(argStr(args, "delivery")))
+		if delivery == "" {
+			delivery = "auto"
+		}
+		localWritePath := ""
+		if allowLocalOut {
+			localWritePath = requestedOutPath
+		}
+		req.OutputPath = localWritePath
+		req.AllowLocalOutput = allowLocalOut
+		req.OmitInlineContent = allowLocalOut && localWritePath != "" && delivery != "inline"
+
+		res, err := s.schemaOps.VisualizeSQLOnER(ctx, req, access)
+		if err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		if res.Export != nil {
+			exp := *res.Export
+			// 当需要票据下载或内联图像多模态返回时，复用统一交付通道并在元信息里保留路径分析字段
+			if !allowLocalOut && s.downloads != nil && (delivery == "ticket" || requestedOutPath != "" || (exp.Format != "png" && len(exp.Content) > DefaultInlineExportThresholdBytes)) {
+				return s.deliverERExportResult(ctx, exp, requestedOutPath, delivery, false, access), true
+			}
+			if exp.Format == "png" && exp.ImageBase64 != "" {
+				imgB64 := exp.ImageBase64
+				exp.ImageBase64 = ""
+				res.Export = &exp
+				metaRes := toolJSON(res)
+				blocks := make([]ContentBlock, 0, 2)
+				blocks = append(blocks, ContentBlock{Type: "image", Data: imgB64, MimeType: "image/png"})
+				blocks = append(blocks, metaRes.Content...)
+				return CallToolResult{Content: blocks}, true
+			}
+		}
+		return toolJSON(res), true
+
+	case "record_scenario_diff":
+		_, allowERW, _ := s.effectiveWriteCapabilities(ctx)
+		if !allowERW {
+			return s.toolDbError(ctx, core.NewError(core.CodeForbidden, "当前上下文未授予 ER 图本地写权限 (workspace:write)", nil)), true
+		}
+		if s.schemaOps == nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, "结构运维服务未初始化", nil)), true
+		}
+		var req schemaops.RecordScenarioDiffRequest
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err)), true
+		}
+		// 若使用回滚沙盒 DML 模式，额外要求 db:write 权限与目标连接写权限
+		if len(req.DMLSteps) > 0 {
+			if err := s.requireScope(ctx, name, storage.ScopeDBWrite); err != nil {
+				return s.toolDbError(ctx, err), true
+			}
+			targetCID := strings.TrimSpace(req.ConnID)
+			if targetCID == "" && s.store != nil && strings.TrimSpace(req.DiagramID) != "" {
+				if rec, gErr := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access); gErr == nil {
+					targetCID = strings.TrimSpace(rec.ConnID)
+				}
+			}
+			if targetCID != "" {
+				_, ms, cErr := s.checkConnAccess(ctx, targetCID, true)
+				if cErr != nil {
+					return s.toolDbError(ctx, cErr), true
+				}
+				req.MaskSensitive = ms
+				if ms {
+					req.Sanitize = func(colName, raw string) string {
+						return ai.SanitizeCell("masked_sample", colName, raw)
+					}
+				}
+			}
+		}
+		res, err := s.schemaOps.RecordScenarioDiff(ctx, req, access)
+		if err != nil {
+			return s.toolDbError(ctx, err), true
+		}
+		if res.SavedToDiagram && s.store != nil && strings.TrimSpace(req.DiagramID) != "" {
+			if rec, gErr := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access); gErr == nil {
+				s.notifyERChanged(ERChangeEvent{
+					Action:      "updated",
+					Scope:       "scenarios",
+					DiagramID:   rec.ID,
+					Name:        rec.Name,
+					ConnID:      rec.ConnID,
+					OwnerUserID: rec.OwnerUserID,
+					UpdatedAtMs: rec.ScenariosUpdatedAtMs,
+				})
+			}
 		}
 		return toolJSON(res), true
 
@@ -1046,6 +1317,100 @@ func decodeToolArgs(args map[string]any, dst any) error {
 		return err
 	}
 	return json.Unmarshal(b, dst)
+}
+
+// deliverERExportResult 统一处理 ER 图/视觉 Diff/故事板/SQL 叠加图的远端下载票据与多模态 PNG Image Block 投递
+func (s *Server) deliverERExportResult(
+	ctx context.Context,
+	out schemaops.ERExportResult,
+	requestedOutPath, delivery string,
+	isBinaryOffice bool,
+	access storage.ERDiagramAccessContext,
+) CallToolResult {
+	allowLocalOut := IsStdioContext(ctx)
+	isPNGFormat := out.Format == "png" || out.Format == "storyboard_png"
+
+	wantTicket := false
+	if !allowLocalOut && s.downloads != nil {
+		if isBinaryOffice || delivery == "ticket" {
+			wantTicket = true
+		} else if delivery == "auto" {
+			if requestedOutPath != "" {
+				wantTicket = true
+			} else if !isPNGFormat && len(out.Content) > DefaultInlineExportThresholdBytes {
+				wantTicket = true
+			}
+		}
+	}
+
+	if wantTicket {
+		var rawPayload []byte
+		if isPNGFormat && out.ImageBase64 != "" {
+			if dec, dErr := base64.StdEncoding.DecodeString(out.ImageBase64); dErr == nil {
+				rawPayload = dec
+			}
+		} else if out.BinaryBase64 != "" {
+			if dec, dErr := base64.StdEncoding.DecodeString(out.BinaryBase64); dErr == nil {
+				rawPayload = dec
+			}
+		}
+		if len(rawPayload) == 0 {
+			rawPayload = []byte(out.Content)
+		}
+		maxReads := 3
+		if IsRemoteClientContext(ctx) {
+			maxReads = 1
+		}
+		info, tErr := s.downloads.Put(out.Filename, out.MimeType, rawPayload, maxReads, access.UserID)
+		if tErr != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, tErr.Error(), tErr))
+		}
+		baseURL := ""
+		if s.resolvePublicBaseURL != nil {
+			baseURL = strings.TrimRight(strings.TrimSpace(s.resolvePublicBaseURL(ctx)), "/")
+		}
+		dlURL := "/mcp/downloads/" + info.Ticket
+		if baseURL != "" {
+			dlURL = baseURL + dlURL
+		}
+		curlFlag := "-fsSL"
+		if isLikelySelfSignedURL(dlURL) {
+			curlFlag = "-fsSLk"
+		}
+		out.Content = ""
+		out.ImageBase64 = ""
+		out.BinaryBase64 = ""
+		out.ContentOmitted = true
+		out.SizeBytes = int(info.SizeBytes)
+		out.SHA256 = info.SHA256
+		out.DownloadTicket = info.Ticket
+		out.DownloadURL = dlURL
+		out.DownloadExpiresInSeconds = info.ExpiresInSeconds
+		targetFile := out.Filename
+		if requestedOutPath != "" {
+			targetFile = requestedOutPath
+		}
+		out.DownloadCommand = fmt.Sprintf("curl %s '%s' -o '%s'", curlFlag, dlURL, targetFile)
+		if requestedOutPath != "" && !IsRemoteClientContext(ctx) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("当前为远端 HTTP 直连模式，服务端不会写入本机 %q；已生成 5 分钟有效高熵下载票据，可执行 download_command 一键落盘，或改用 dbstudio mcp --remote 自动本机直写。", requestedOutPath))
+		}
+		return toolJSON(out)
+	}
+
+	if isPNGFormat && out.ImageBase64 != "" {
+		imgB64 := out.ImageBase64
+		out.ImageBase64 = ""
+		metaRes := toolJSON(out)
+		blocks := make([]ContentBlock, 0, 2)
+		blocks = append(blocks, ContentBlock{
+			Type:     "image",
+			Data:     imgB64,
+			MimeType: "image/png",
+		})
+		blocks = append(blocks, metaRes.Content...)
+		return CallToolResult{Content: blocks}
+	}
+	return toolJSON(out)
 }
 
 func argBool(args map[string]any, key string) bool {

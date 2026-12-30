@@ -16,6 +16,7 @@ import (
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/pipeline"
 	"github.com/herubber/dbstudio/internal/query"
+	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -164,6 +165,33 @@ func (s *Server) listToolsForContext(ctx context.Context) []Tool {
 				},
 			},
 			Tool{
+				Name:        "run_readonly_batch",
+				Description: "【单只读事务批量巡检 · db:read】在同一个短连接只读事务内顺序执行最多 12 条命名只读 SQL（如一次拉齐多表行数、迁移历史、状态分布，彻底省掉手拼 UNION ALL 和多轮往返）；PG 系自动套用单句 SAVEPOINT 隔离单条报错，全链路只读白名单校验与敏感列自动脱敏。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"conn_id":         map[string]any{"type": "string", "description": "连接 ID"},
+						"database":        map[string]any{"type": "string", "description": "可选数据库名"},
+						"default_limit":   map[string]any{"type": "integer", "description": "可选：每条查询默认最大行数（默认 50，上限 500）"},
+						"timeout_seconds": map[string]any{"type": "integer", "description": "可选：批次总超时秒数（默认 30，上限 60）"},
+						"queries": map[string]any{
+							"type":        "array",
+							"description": "要批量执行的命名只读查询列表（1~12 条）",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"name":  map[string]any{"type": "string", "description": "查询标识名（如 order_count / migration_history）"},
+									"sql":   map[string]any{"type": "string", "description": "单条只读 SELECT/WITH/SHOW/PRAGMA 语句"},
+									"limit": map[string]any{"type": "integer", "description": "可选：覆盖本条最大行数（上限 500）"},
+								},
+								"required": []string{"name", "sql"},
+							},
+						},
+					},
+					"required": []string{"conn_id", "queries"},
+				},
+			},
+			Tool{
 				Name:        "explain_sql",
 				Description: "对只读 SQL 运行执行计划分析与反模式诊断（只读）。设 analyze=true 时在数据库内核级 READ ONLY 事务 + 强制 ROLLBACK + 超时真取消护栏下运行真实 EXPLAIN (ANALYZE, BUFFERS)，返回真实扫描行数与缓冲命中（默认超时 3000ms）。",
 				InputSchema: map[string]any{
@@ -275,6 +303,22 @@ func (s *Server) listToolsForContext(ctx context.Context) []Tool {
 						"sql":             map[string]any{"type": "string", "description": "待试跑的单条或多条 SQL 脚本（请勿包含顶层 BEGIN/COMMIT/ROLLBACK）"},
 						"assertions":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：在同一事务回滚前追加验证的只读 SELECT 断言查询列表"},
 						"timeout_seconds": map[string]any{"type": "integer", "description": "可选：总超时秒数（默认 15，上限 60）"},
+					},
+					"required": []string{"conn_id", "sql"},
+				},
+			},
+			Tool{
+				Name:        "precheck_migration_sql",
+				Description: "【迁移脚本内核级预检 · db:write / schema:migrate】针对本地待上线的 Vxxx__*.sql 迁移脚本，一次串联：① 静态方言诊断（DiagnoseSQL）；② DROP/ALTER 高危表三层依赖影响面反查（视图/触发器/外键/ER场景）；③ 对支持事务级 DDL 的方言（PG/Kingbase/openGauss/SQLite/MSSQL）在独占一次性连接的回滚事务中真跑脚本，并在同一未提交事务内直查系统目录计算前后权威 TableSchema Diff，最后强制 ROLLBACK 断连零污染（MySQL/Oracle/达梦自动安全降级为静态诊断+影响面）。",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"conn_id":         map[string]any{"type": "string", "description": "目标数据库连接 ID（必填）"},
+						"database":        map[string]any{"type": "string", "description": "可选数据库名"},
+						"schema":          map[string]any{"type": "string", "description": "可选模式名（用于目录自省前后 Diff）"},
+						"sql":             map[string]any{"type": "string", "description": "待预检的迁移 SQL 脚本全文（请勿包含顶层 COMMIT）"},
+						"check_impacts":   map[string]any{"type": "boolean", "description": "可选：对检出的高危 DROP/ALTER 表自动反查三层依赖影响面（默认 true）"},
+						"timeout_seconds": map[string]any{"type": "integer", "description": "可选：沙盒执行超时秒数（默认 20，上限 60）"},
 					},
 					"required": []string{"conn_id", "sql"},
 				},
@@ -502,6 +546,45 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			return toolJSON(resp)
 		})
 
+	case "run_readonly_batch":
+		if err := s.requireScope(ctx, name, storage.ScopeDBRead); err != nil {
+			return s.toolDbError(ctx, err)
+		}
+		var req struct {
+			ConnID         string                    `json:"conn_id"`
+			Database       string                    `json:"database"`
+			DefaultLimit   int                       `json:"default_limit"`
+			TimeoutSeconds int                       `json:"timeout_seconds"`
+			Queries        []query.ReadOnlyBatchItem `json:"queries"`
+		}
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析批量巡检参数失败: "+err.Error(), err))
+		}
+		return s.withEphemeralSessionOpts(ctx, args, false, func(sessID string, meta session.OpenResult, maskSensitive bool) CallToolResult {
+			var maskFn func(colName, raw string) string
+			if maskSensitive {
+				maskFn = func(colName, raw string) string {
+					return ai.SanitizeCell("masked_sample", colName, raw)
+				}
+			}
+			var batchRes query.ReadOnlyBatchResult
+			err := s.sessions.WithConn(ctx, sessID, func(conn driver.Conn, _ session.SessionSummary) error {
+				var bErr error
+				batchRes, bErr = query.RunReadOnlyBatch(ctx, conn, query.ReadOnlyBatchRequest{
+					Dialect:        meta.Dialect,
+					Queries:        req.Queries,
+					DefaultLimit:   req.DefaultLimit,
+					TimeoutSeconds: req.TimeoutSeconds,
+					MaskCell:       maskFn,
+				})
+				return bErr
+			})
+			if err != nil {
+				return s.toolDbError(ctx, err)
+			}
+			return toolJSON(batchRes)
+		})
+
 	case "explain_sql":
 		if err := s.requireScope(ctx, name, storage.ScopeDBRead); err != nil {
 			return s.toolDbError(ctx, err)
@@ -536,6 +619,26 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 
 	case "test_sql_in_rollback_tx":
 		return s.handleTestSQLInRollbackTx(ctx, args)
+
+	case "precheck_migration_sql":
+		if err := s.requireScope(ctx, name, storage.ScopeDBWrite, storage.ScopeSchemaMigrate); err != nil {
+			return s.toolDbError(ctx, err)
+		}
+		if s.schemaOps == nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		var req schemaops.PrecheckMigrationSQLRequest
+		if err := decodeToolArgs(args, &req); err != nil {
+			return s.toolDbError(ctx, core.NewError(core.CodeBadRequest, "解析参数失败: "+err.Error(), err))
+		}
+		if _, _, err := s.checkConnAccess(ctx, req.ConnID, true); err != nil {
+			return s.toolDbError(ctx, err)
+		}
+		res, err := s.schemaOps.PrecheckMigrationSQL(ctx, req, s.accessContext(ctx))
+		if err != nil {
+			return s.toolDbError(ctx, err)
+		}
+		return toolJSON(res)
 
 	case "export_data_dictionary":
 		return s.handleExportDataDictionary(ctx, args)

@@ -833,6 +833,11 @@ func RenderERArchitectureDOCX(rec storage.SavedERDiagram, payload SavedERPayload
 		}
 	}
 
+	return packageDocxBody(body.String())
+}
+
+// packageDocxBody 将构建好的 OOXML <w:body> 内容打包为标准 A4 横向 .docx 字节流
+func packageDocxBody(bodyXML string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 
@@ -902,7 +907,7 @@ func RenderERArchitectureDOCX(rec storage.SavedERDiagram, payload SavedERPayload
 	// A4 横向排版（16838 x 11906 twips，左右边距 840 twips，可用宽度 15158 twips）
 	docXML := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>` + body.String() + `
+  <w:body>` + bodyXML + `
     <w:sectPr>
       <w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>
       <w:pgMar w:top="840" w:right="840" w:bottom="840" w:left="840" w:header="450" w:footer="450" w:gutter="0"/>

@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/query"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -19,10 +21,22 @@ type ERTableDiffItem struct {
 	IsDraft         bool     `json:"is_draft"`
 	Status          string   `json:"status" enum:"uncreated_draft,promotable_draft,drifted,missing_in_db"`
 	Summary         string   `json:"summary"`
+	StatementCount  int      `json:"statement_count,omitempty"` // 即使 include_ddl=false 省略明细也保留语句计数
 	SyncStatements  []string `json:"sync_statements" nullable:"false"`
 	Warnings        []string `json:"warnings,omitempty"`
 	RequiresRebuild bool     `json:"requires_rebuild,omitempty"`
 	HasDestructive  bool     `json:"has_destructive,omitempty"` // 是否包含删列/改类型/删约束/整表重建等高危操作（前端据此默认不勾选）
+}
+
+// DiffERWithDBOptions 控制 ER 图 vs 实库漂移比对的过滤、DDL 开关与工程化迁移脚本/沙盒验算能力
+type DiffERWithDBOptions struct {
+	Tables               []string `json:"tables,omitempty"`                // 可选：限定参与比对的表名或 table_id 子集
+	IncludeDDL           *bool    `json:"include_ddl,omitempty"`           // 可选：默认 true；设 false 仅返回漂移清单与计数省 Token
+	EmitMigrationScript  bool     `json:"emit_migration_script,omitempty"` // 可选：生成带头注释与事务边界的标准增量迁移脚本（如 V001__sync_er.sql）
+	MigrationVersion     string   `json:"migration_version,omitempty"`     // 可选：迁移脚本版本号（默认时间戳）
+	MigrationDescription string   `json:"migration_description,omitempty"` // 可选：迁移脚本业务说明
+	VerifyInSandbox      bool     `json:"verify_in_sandbox,omitempty"`     // 可选：在独占事务回滚沙盒中真库试跑迁移 DDL 验证零报错（绝不提交）
+	SafeAdditiveOnly     bool     `json:"safe_additive_only,omitempty"`    // 可选：生成脚本或沙盒验算时仅包含非破坏性增量 DDL
 }
 
 // ERPlannedFKDiffItem 设计态规划外键的落库状态项
@@ -40,25 +54,54 @@ type ERPlannedFKDiffItem struct {
 
 // ERDBDiffResult ER 图设计蓝图 vs 线上实库漂移巡检报告（二期核心：正反向闭环）
 type ERDBDiffResult struct {
-	DiagramID             string                `json:"diagram_id"`
-	DiagramName           string                `json:"diagram_name"`
-	ConnID                string                `json:"conn_id"`
-	ConnName              string                `json:"conn_name,omitempty"`
-	Database              string                `json:"database,omitempty"`
-	Schema                string                `json:"schema,omitempty"`
-	Dialect               string                `json:"dialect"`
-	InSync                bool                  `json:"in_sync"`
-	TableDiffs            []ERTableDiffItem     `json:"table_diffs" nullable:"false"`
-	PlannedFKDiffs        []ERPlannedFKDiffItem `json:"planned_fk_diffs" nullable:"false"`
-	AllSyncStatements     []string              `json:"all_sync_statements" nullable:"false"`
-	SkippedExternalTables []string              `json:"skipped_external_tables,omitempty"`
-	SummaryText           string                `json:"summary_text"`
+	DiagramID             string                  `json:"diagram_id"`
+	DiagramName           string                  `json:"diagram_name"`
+	ConnID                string                  `json:"conn_id"`
+	ConnName              string                  `json:"conn_name,omitempty"`
+	Database              string                  `json:"database,omitempty"`
+	Schema                string                  `json:"schema,omitempty"`
+	Dialect               string                  `json:"dialect"`
+	InSync                bool                    `json:"in_sync"`
+	TableDiffs            []ERTableDiffItem       `json:"table_diffs" nullable:"false"`
+	PlannedFKDiffs        []ERPlannedFKDiffItem   `json:"planned_fk_diffs" nullable:"false"`
+	AllSyncStatements     []string                `json:"all_sync_statements" nullable:"false"`
+	TotalStatementCount   int                     `json:"total_statement_count,omitempty"`
+	DDLOmitted            bool                    `json:"ddl_omitted,omitempty"`
+	MigrationFilename     string                  `json:"migration_filename,omitempty"`
+	MigrationScript       string                  `json:"migration_script,omitempty"`
+	SandboxVerification   *ERMigrationSandboxInfo `json:"sandbox_verification,omitempty"`
+	SkippedExternalTables []string                `json:"skipped_external_tables,omitempty"`
+	SummaryText           string                  `json:"summary_text"`
+}
+
+// ERMigrationSandboxInfo 增量迁移脚本在事务回滚沙盒中的真库验算摘要
+type ERMigrationSandboxInfo struct {
+	Executed        bool     `json:"executed"`
+	Passed          bool     `json:"passed"`
+	RolledBack      bool     `json:"rolled_back"`
+	ExecutedCount   int      `json:"executed_count"`
+	TotalStatements int      `json:"total_statements"`
+	DurationMs      int64    `json:"duration_ms"`
+	FailedIndex     int      `json:"failed_index,omitempty"`
+	FailedSQL       string   `json:"failed_sql,omitempty"`
+	ErrorMessage    string   `json:"error_message,omitempty"`
+	Notes           []string `json:"notes,omitempty"`
 }
 
 // DiffERWithDB 对比已保存 ER 图（含设计草稿表与规划外键）和目标数据库连接实库现状，输出差异清单与 47 方言权威对齐 DDL
 func (s *Service) DiffERWithDB(
 	ctx context.Context,
 	diagramID string,
+	access storage.ERDiagramAccessContext,
+) (ERDBDiffResult, error) {
+	return s.DiffERWithDBWithOptions(ctx, diagramID, DiffERWithDBOptions{}, access)
+}
+
+// DiffERWithDBWithOptions 支持按表过滤、按需省略 DDL 明细、工程化增量迁移脚本输出及回滚沙盒一键验算
+func (s *Service) DiffERWithDBWithOptions(
+	ctx context.Context,
+	diagramID string,
+	opts DiffERWithDBOptions,
 	access storage.ERDiagramAccessContext,
 ) (ERDBDiffResult, error) {
 	if s.store == nil {
@@ -68,7 +111,11 @@ func (s *Service) DiffERWithDB(
 	if err != nil {
 		return ERDBDiffResult{}, err
 	}
-	return s.diffERRecordWithDB(ctx, rec, access)
+	res, err := s.diffERRecordWithDB(ctx, rec, access)
+	if err != nil {
+		return ERDBDiffResult{}, err
+	}
+	return s.applyDiffERWithDBOptions(ctx, rec, res, opts), nil
 }
 
 func (s *Service) diffERRecordWithDB(
@@ -337,6 +384,248 @@ func (s *Service) diffERRecordWithDB(
 			len(res.TableDiffs), pendingFK, len(res.AllSyncStatements), emitOpts.Dialect)
 	}
 	return res, nil
+}
+
+// FormatIncrementalMigrationScript 将 DdlEmitter 产出的增量 DDL 列表包装为工程化标准迁移脚本（含元信息头与事务护栏）
+func FormatIncrementalMigrationScript(
+	diagramName string,
+	dialect core.DialectId,
+	schema string,
+	version string,
+	description string,
+	stmts []string,
+) (filename string, script string) {
+	ver := strings.TrimSpace(version)
+	if ver == "" {
+		ver = time.Now().Format("20060102150405")
+	}
+	desc := strings.TrimSpace(description)
+	if desc == "" {
+		desc = "sync_" + sanitizeFilenamePart(diagramName)
+		if desc == "sync_" {
+			desc = "sync_er_schema"
+		}
+	}
+	safeDesc := sanitizeFilenamePart(desc)
+	if safeDesc == "" {
+		safeDesc = "sync_er_schema"
+	}
+	if !strings.HasPrefix(strings.ToUpper(ver), "V") {
+		filename = fmt.Sprintf("V%s__%s.sql", ver, safeDesc)
+	} else {
+		filename = fmt.Sprintf("%s__%s.sql", ver, safeDesc)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "-- ============================================================================\n")
+	fmt.Fprintf(&b, "-- DBStudio Incremental Migration Script (Generated via DdlEmitter)\n")
+	fmt.Fprintf(&b, "-- Diagram : %s\n", diagramName)
+	fmt.Fprintf(&b, "-- Dialect : %s\n", dialect)
+	if strings.TrimSpace(schema) != "" {
+		fmt.Fprintf(&b, "-- Schema  : %s\n", schema)
+	}
+	fmt.Fprintf(&b, "-- Version : %s\n", ver)
+	fmt.Fprintf(&b, "-- Created : %s\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(&b, "-- Statements: %d\n", len(stmts))
+	fmt.Fprintf(&b, "-- ============================================================================\n\n")
+	if len(stmts) == 0 {
+		b.WriteString("-- 当前筛选范围内无可执行的增量 DDL 语句。\n")
+		return filename, b.String()
+	}
+
+	useTx := query.SupportsTransactionalDDL(dialect)
+	if useTx {
+		if dialect.Family() == core.FamilyTSQL {
+			b.WriteString("BEGIN TRANSACTION;\n\n")
+		} else {
+			b.WriteString("BEGIN;\n\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "-- 注意：目标方言 %s 的 DDL 会隐式提交，请逐条审阅后执行。\n\n", dialect)
+	}
+
+	for i, st := range stmts {
+		clean := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(st), ";"))
+		if clean == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "-- [%d/%d]\n%s;\n\n", i+1, len(stmts), clean)
+	}
+
+	if useTx {
+		if dialect.Family() == core.FamilyTSQL {
+			b.WriteString("COMMIT TRANSACTION;\n")
+		} else {
+			b.WriteString("COMMIT;\n")
+		}
+	}
+	return filename, b.String()
+}
+
+func (s *Service) applyDiffERWithDBOptions(
+	ctx context.Context,
+	rec storage.SavedERDiagram,
+	res ERDBDiffResult,
+	opts DiffERWithDBOptions,
+) ERDBDiffResult {
+	// 1. 按可选 tables 过滤
+	if len(opts.Tables) > 0 {
+		want := make(map[string]bool, len(opts.Tables))
+		for _, raw := range opts.Tables {
+			t := strings.ToLower(strings.TrimSpace(raw))
+			if t == "" {
+				continue
+			}
+			want[t] = true
+			if dot := strings.LastIndexByte(t, '.'); dot >= 0 && dot+1 < len(t) {
+				want[t[dot+1:]] = true
+			}
+		}
+		matchTbl := func(tableID, schema, table string) bool {
+			if want[strings.ToLower(strings.TrimSpace(tableID))] || want[strings.ToLower(strings.TrimSpace(table))] {
+				return true
+			}
+			if schema != "" && want[strings.ToLower(schema+"."+table)] {
+				return true
+			}
+			return false
+		}
+		filteredTables := make([]ERTableDiffItem, 0, len(res.TableDiffs))
+		allStmts := make([]string, 0)
+		for _, td := range res.TableDiffs {
+			if matchTbl(td.TableID, td.Schema, td.Table) {
+				filteredTables = append(filteredTables, td)
+				allStmts = append(allStmts, td.SyncStatements...)
+			}
+		}
+		filteredFKs := make([]ERPlannedFKDiffItem, 0, len(res.PlannedFKDiffs))
+		for _, fk := range res.PlannedFKDiffs {
+			if want[strings.ToLower(fk.Source)] || want[strings.ToLower(fk.Target)] {
+				filteredFKs = append(filteredFKs, fk)
+			} else if dot := strings.LastIndexByte(fk.Source, '.'); dot >= 0 && want[strings.ToLower(fk.Source[dot+1:])] {
+				filteredFKs = append(filteredFKs, fk)
+			}
+		}
+		res.TableDiffs = filteredTables
+		res.PlannedFKDiffs = filteredFKs
+		res.AllSyncStatements = allStmts
+	}
+
+	// 补齐每张表与全局的语句计数
+	totalCount := 0
+	for i := range res.TableDiffs {
+		res.TableDiffs[i].StatementCount = len(res.TableDiffs[i].SyncStatements)
+		totalCount += res.TableDiffs[i].StatementCount
+	}
+	res.TotalStatementCount = len(res.AllSyncStatements)
+	if res.TotalStatementCount == 0 && totalCount > 0 {
+		res.TotalStatementCount = totalCount
+	}
+
+	// 2. 收集用于迁移脚本或沙盒验算的目标 DDL 列表
+	collectMigrationStatements := func() []string {
+		var out []string
+		for _, td := range res.TableDiffs {
+			if opts.SafeAdditiveOnly && (td.HasDestructive || td.RequiresRebuild || td.Status == "missing_in_db") {
+				continue
+			}
+			out = append(out, td.SyncStatements...)
+		}
+		for _, fk := range res.PlannedFKDiffs {
+			if fk.Status == "pending" {
+				if opts.SafeAdditiveOnly && fk.RequiresRebuild {
+					continue
+				}
+				out = append(out, fk.SyncStatements...)
+			}
+		}
+		return out
+	}
+
+	if opts.EmitMigrationScript || opts.VerifyInSandbox {
+		migStmts := collectMigrationStatements()
+		dial := core.DialectId(strings.TrimSpace(res.Dialect))
+		if !dial.IsValid() {
+			dial = core.DialectPostgres
+		}
+		if opts.EmitMigrationScript {
+			fname, script := FormatIncrementalMigrationScript(
+				res.DiagramName,
+				dial,
+				res.Schema,
+				opts.MigrationVersion,
+				opts.MigrationDescription,
+				migStmts,
+			)
+			res.MigrationFilename = fname
+			res.MigrationScript = script
+		}
+		if opts.VerifyInSandbox {
+			info := &ERMigrationSandboxInfo{
+				TotalStatements: len(migStmts),
+			}
+			if len(migStmts) == 0 {
+				info.Executed = false
+				info.Passed = true
+				info.RolledBack = true
+				info.Notes = []string{"无待验证的增量 DDL 语句，已视为通过。"}
+			} else if !query.SupportsTransactionalDDL(dial) {
+				info.Executed = false
+				info.Passed = false
+				info.Notes = []string{fmt.Sprintf("方言 %s 的 DDL 会触发隐式提交，不支持在回滚沙盒中试跑 DDL，已安全跳过执行。", dial)}
+			} else if s.drivers == nil || s.store == nil {
+				info.Executed = false
+				info.Passed = false
+				info.ErrorMessage = "驱动注册表或配置仓库未注入，无法启动回滚沙盒"
+			} else {
+				prof, pErr := s.store.GetConnectionWithSecrets(ctx, rec.ConnID)
+				if pErr != nil {
+					info.Executed = false
+					info.Passed = false
+					info.ErrorMessage = "读取目标连接凭据失败: " + pErr.Error()
+				} else {
+					if strings.TrimSpace(rec.Database) != "" {
+						prof.Database = strings.TrimSpace(rec.Database)
+					}
+					sqlScript := strings.Join(migStmts, ";\n") + ";"
+					sbRes, sbErr := query.RunRollbackSandbox(ctx, query.RollbackSandboxRequest{
+						Drivers:        s.drivers,
+						Profile:        prof,
+						SQL:            sqlScript,
+						TimeoutSeconds: 20,
+					})
+					info.Executed = true
+					info.RolledBack = sbRes.RolledBack
+					info.ExecutedCount = sbRes.ExecutedCount
+					info.DurationMs = sbRes.TotalDurationMs
+					info.Notes = sbRes.Notes
+					if sbErr != nil {
+						info.Passed = false
+						info.FailedIndex = sbRes.FailedIndex
+						info.FailedSQL = sbRes.FailedSQL
+						info.ErrorMessage = sbErr.Error()
+					} else {
+						info.Passed = true
+					}
+				}
+			}
+			res.SandboxVerification = info
+		}
+	}
+
+	// 3. 若显式指定 include_ddl=false，省略语句体以大幅压缩 64KB 预算内返回体积
+	if opts.IncludeDDL != nil && !*opts.IncludeDDL {
+		for i := range res.TableDiffs {
+			res.TableDiffs[i].SyncStatements = []string{}
+		}
+		for i := range res.PlannedFKDiffs {
+			res.PlannedFKDiffs[i].SyncStatements = nil
+		}
+		res.AllSyncStatements = []string{}
+		res.DDLOmitted = true
+	}
+
+	return res
 }
 
 func mergeFKDefs(live, desired []catalog.ForeignKeyDef) []catalog.ForeignKeyDef {

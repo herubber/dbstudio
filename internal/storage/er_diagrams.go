@@ -459,6 +459,37 @@ func (s *Store) ListERDiagramRevisions(ctx context.Context, diagramID string, ac
 	return out, rows.Err()
 }
 
+// GetERDiagramRevision 读取指定 ER 图的某条历史修订完整快照（含 payload_json，供跨版本对比与评审导出使用）
+func (s *Store) GetERDiagramRevision(ctx context.Context, diagramID, revisionID string, access ERDiagramAccessContext) (ERDiagramRevision, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	existing, err := s.getERDiagramLocked(ctx, diagramID)
+	if err != nil {
+		return ERDiagramRevision{}, err
+	}
+	if err := s.checkERAccessLocked(ctx, existing, access, false); err != nil {
+		return ERDiagramRevision{}, err
+	}
+
+	var rev ERDiagramRevision
+	err = s.db.QueryRowContext(ctx, `
+		SELECT id, diagram_id, revision_no, name, description, node_count, edge_count, payload_json, actor_username, change_summary, created_at
+		FROM er_diagram_revisions
+		WHERE diagram_id = ? AND id = ?
+	`, existing.ID, strings.TrimSpace(revisionID)).Scan(
+		&rev.ID, &rev.DiagramID, &rev.RevisionNo, &rev.Name, &rev.Description,
+		&rev.NodeCount, &rev.EdgeCount, &rev.PayloadJSON, &rev.ActorUsername, &rev.ChangeSummary, &rev.CreatedAtMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ERDiagramRevision{}, core.NewError(core.CodeNotFound, "指定的历史修订不存在: "+revisionID, nil)
+	}
+	if err != nil {
+		return ERDiagramRevision{}, core.NewError(core.CodeInternal, "读取 ER 图历史修订失败", err)
+	}
+	return rev, nil
+}
+
 // RollbackERDiagram 将指定 ER 图回滚到某个历史修订快照（回滚前会自动保留当前版本，绝不丢数据）
 func (s *Store) RollbackERDiagram(
 	ctx context.Context,

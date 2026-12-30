@@ -111,7 +111,7 @@ func interceptRemoteExportOutputPath(payload []byte) (rewritten []byte, localOut
 	if !ok {
 		return payload, ""
 	}
-	if name, _ := params["name"].(string); name != "export_er_diagram" && name != "export_data_dictionary" {
+	if name, _ := params["name"].(string); name != "export_er_diagram" && name != "export_data_dictionary" && name != "diff_er_diagrams" && name != "visualize_sql_on_er" {
 		return payload, ""
 	}
 	args, ok := params["arguments"].(map[string]any)

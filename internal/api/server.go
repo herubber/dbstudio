@@ -154,6 +154,9 @@ func NewServer(cfg ServerConfig) *Server {
 		if cfg.Store != nil {
 			opsSvc.SetStore(cfg.Store)
 		}
+		if cfg.Drivers != nil {
+			opsSvc.SetDrivers(cfg.Drivers)
+		}
 		if pipeSvc == nil && jobMgr != nil {
 			pipeSvc = pipeline.NewService(cfg.Sessions, catSvc, jobMgr, dataDir)
 		}
@@ -181,6 +184,9 @@ func NewServer(cfg ServerConfig) *Server {
 			if cmpSvc != nil {
 				dbaSvc.SetCompare(cmpSvc)
 			}
+		}
+		if opsSvc != nil && dbaSvc != nil {
+			opsSvc.SetSQLExplainer(adaptDBAExplainer(dbaSvc))
 		}
 		if aiSvc == nil {
 			aiSvc = ai.NewService(cfg.Store, cfg.Sessions, catSvc, dbaSvc)
@@ -597,4 +603,47 @@ func wrapBasePath(basePath string, inner http.Handler) http.Handler {
 		}
 		inner.ServeHTTP(w, r)
 	})
+}
+
+func convertDBAPlanNode(n dba.PlanNode) schemaops.SQLPlanNode {
+	out := schemaops.SQLPlanNode{
+		ID:            n.ID,
+		Operation:     n.Operation,
+		Relation:      n.Relation,
+		IndexName:     n.IndexName,
+		Cost:          n.Cost,
+		CostPct:       n.CostPct,
+		ActualTimeMs:  n.ActualTimeMs,
+		TimePct:       n.TimePct,
+		EstimatedRows: n.EstimatedRows,
+		ActualRows:    n.ActualRows,
+		Filter:        n.Filter,
+		Extra:         n.Extra,
+		RiskLevel:     n.RiskLevel,
+		Children:      make([]schemaops.SQLPlanNode, len(n.Children)),
+	}
+	for i, ch := range n.Children {
+		out.Children[i] = convertDBAPlanNode(ch)
+	}
+	return out
+}
+
+func adaptDBAExplainer(d *dba.Service) schemaops.SQLExplainFunc {
+	if d == nil {
+		return nil
+	}
+	return func(ctx context.Context, connID, database, sqlText string, analyze bool, timeoutMs int) (*schemaops.SQLPlanNode, string, []string, error) {
+		rep, err := d.Explain(ctx, dba.ExplainRequest{
+			ConnID:    connID,
+			Database:  database,
+			SQL:       sqlText,
+			Analyze:   analyze,
+			TimeoutMs: timeoutMs,
+		})
+		if err != nil {
+			return nil, "", nil, err
+		}
+		root := convertDBAPlanNode(rep.Root)
+		return &root, rep.Dialect, rep.Warnings, nil
+	}
 }

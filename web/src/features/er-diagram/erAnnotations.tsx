@@ -1027,13 +1027,13 @@ export const EnumCardNodeView = memo(function EnumCardNodeView({
                 className="group/row px-2.5 py-1 flex items-center gap-2 hover:bg-[var(--bg-hover)]/50"
               >
                 <span
-                  className="font-mono-code font-semibold shrink-0 max-w-[42%] truncate"
+                  className="font-mono-code font-semibold shrink-0 max-w-[40%] truncate self-start pt-0.5"
                   style={{ color: data.color === 'none' ? 'var(--text-primary)' : pal.text }}
                   title={it.code}
                 >
                   {it.code}
                 </span>
-                <span className="flex-1 text-right text-[var(--text-primary)] truncate" title={it.note ? `${it.label} · ${it.note}` : it.label}>
+                <span className="flex-1 text-right text-[var(--text-primary)] break-words whitespace-normal leading-snug" title={it.note ? `${it.label} · ${it.note}` : it.label}>
                   {it.label}
                   {it.note && <span className="text-[10px] text-[var(--text-muted)] ml-1">· {it.note}</span>}
                 </span>

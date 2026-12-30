@@ -73,6 +73,8 @@ export type TableFlowNodeData = {
   showSchemaBadge: boolean;
   collapsed: boolean;
   compactColumns: boolean;
+  /** 受众视图模式：developer(研发技术视图) | business(大白话业务视图：表头主显中文名，自动折叠审计列) */
+  audienceMode?: 'developer' | 'business';
   /** 单表纯阅读态临时覆盖：undefined 跟随全局；false 强制展开全列；true 强制仅关键列 */
   compactOverride?: boolean;
   /** 单表纯阅读态临时覆盖：undefined 跟随全局；true 强制显示注释；false 强制隐藏注释 */
@@ -115,22 +117,65 @@ export function parseHandleColumn(handleId?: string | null): string {
   return '';
 }
 
-/** 获取某张表在当前视图模式下的可见列列表（聚光灯激活时自动临时展开场景聚焦列） */
+const BOILERPLATE_AUDIT_COLUMNS = new Set([
+  'is_del', 'is_deleted', 'del_flag', 'deleted',
+  'deleted_at', 'delete_time', 'delete_by', 'deleted_by',
+  'insert_time', 'create_time', 'created_at', 'gmt_create',
+  'update_time', 'updated_at', 'gmt_modified',
+  'create_by', 'created_by', 'creator', 'creator_id',
+  'update_by', 'updated_by', 'updater', 'updater_id',
+  'operator', 'operator_id',
+  'version', 'revision', 'opt_lock',
+]);
+
+export function isBoilerplateAuditColumn(colName: string): boolean {
+  return BOILERPLATE_AUDIT_COLUMNS.has(colName.trim().toLowerCase());
+}
+
+export function getBusinessDisplayLabel(comment: string | undefined | null, fallback: string): string {
+  const c = (comment ?? '').trim();
+  if (!c) return fallback;
+  let head = c;
+  for (const sep of ['\n', '。', '；', ';']) {
+    const idx = head.indexOf(sep);
+    if (idx > 0) head = head.slice(0, idx).trim();
+  }
+  return head || fallback;
+}
+
+/** 获取某张表在当前视图模式下的可见列列表（聚光灯激活时自动临时展开场景聚焦列；business 模式自动折叠通用审计列） */
 export function getVisibleEntityColumns(
   entity: ERNode,
   compactColumns: boolean,
   linkedCols: string[],
   focusCols: string[] = EMPTY_STR_ARR,
+  audienceMode: 'developer' | 'business' = 'developer',
 ) {
-  if (!compactColumns) return entity.columns;
   const linkedSet = new Set(linkedCols.map((c) => c.toLowerCase()));
   for (const fc of focusCols) {
     if (fc) linkedSet.add(fc.toLowerCase());
   }
-  const filtered = entity.columns.filter(
-    (c) => c.is_primary_key || c.is_foreign_key || linkedSet.has(c.name.toLowerCase()),
+  let baseCols = entity.columns;
+  if (audienceMode === 'business') {
+    const nonAudit = entity.columns.filter(
+      (c) =>
+        c.is_primary_key ||
+        c.is_foreign_key ||
+        (c.semantic_tags?.length ?? 0) > 0 ||
+        linkedSet.has(c.name.toLowerCase()) ||
+        !isBoilerplateAuditColumn(c.name),
+    );
+    if (nonAudit.length > 0) baseCols = nonAudit;
+  }
+  if (!compactColumns) return baseCols;
+  const filtered = baseCols.filter(
+    (c) =>
+      c.is_primary_key ||
+      c.is_foreign_key ||
+      (audienceMode === 'business' && (c.semantic_tags?.length ?? 0) > 0) ||
+      linkedSet.has(c.name.toLowerCase()),
   );
-  return filtered.length > 0 ? filtered : entity.columns.slice(0, 4);
+  return filtered.length > 0 ? filtered : baseCols.slice(0, 4);
 }
 
 export function getNodeActualWidth(node: TableFlowNode, showComments: boolean): number {
@@ -152,6 +197,8 @@ export function getTableNodeApproxHeight(node: TableFlowNode, showComments: bool
     node.data.entity,
     effCompact,
     node.data.linkedCols,
+    EMPTY_STR_ARR,
+    node.data.audienceMode ?? 'developer',
   );
   const hiddenCount = Math.max(0, node.data.entity.columns.length - visibleCols.length);
   let h = 34;
@@ -177,6 +224,7 @@ export const TableEntityNode = memo(function TableEntityNode({
     showSchemaBadge,
     collapsed,
     compactColumns,
+    audienceMode = 'developer',
     compactOverride,
     commentsOverride,
     locked,
@@ -276,20 +324,21 @@ export const TableEntityNode = memo(function TableEntityNode({
     return focusCols;
   }, [flashingCol, focusCols]);
 
+  const isBusinessMode = audienceMode === 'business';
   const visibleCols = useMemo(
-    () => getVisibleEntityColumns(entity, effectiveCompact, linkedCols, effectiveFocusCols),
-    [entity, effectiveCompact, linkedCols, effectiveFocusCols],
+    () => getVisibleEntityColumns(entity, effectiveCompact, linkedCols, effectiveFocusCols, audienceMode),
+    [entity, effectiveCompact, linkedCols, effectiveFocusCols, audienceMode],
   );
 
   // 计算如果按仅关键列折叠会隐藏多少列（供单表临时展开时判断是否显示底部「收起普通列」条）
   const collapsibleColCount = useMemo(() => {
     if (effectiveCompact) return 0;
-    const compactList = getVisibleEntityColumns(entity, true, linkedCols, effectiveFocusCols);
+    const compactList = getVisibleEntityColumns(entity, true, linkedCols, effectiveFocusCols, audienceMode);
     return Math.max(0, entity.columns.length - compactList.length);
-  }, [effectiveCompact, effectiveFocusCols, entity, linkedCols]);
+  }, [audienceMode, effectiveCompact, effectiveFocusCols, entity, linkedCols]);
 
-  // 单表切换全列/备注或聚光灯临时展开聚焦列时，重算 React Flow 节点 Handle 偏移避免连线错位
-  const layoutSig = `${effectiveCompact ? 1 : 0}:${effectiveShowComments ? 1 : 0}:${effectiveFocusCols.join(',')}`;
+  // 单表切换全列/备注/受众模式或聚光灯临时展开聚焦列时，重算 React Flow 节点 Handle 偏移避免连线错位
+  const layoutSig = `${effectiveCompact ? 1 : 0}:${effectiveShowComments ? 1 : 0}:${isBusinessMode ? 1 : 0}:${effectiveFocusCols.join(',')}`;
   const prevLayoutSigRef = useRef(layoutSig);
   useLayoutEffect(() => {
     if (prevLayoutSigRef.current !== layoutSig) {
@@ -440,10 +489,16 @@ export const TableEntityNode = memo(function TableEntityNode({
                 : entity.table
           }
         >
-          {showSchemaBadge && entity.schema && (
-            <span className="text-[10px] font-normal text-amber-400 mr-0.5">{entity.schema}.</span>
+          {isBusinessMode ? (
+            getBusinessDisplayLabel(entity.comment, entity.table)
+          ) : (
+            <>
+              {showSchemaBadge && entity.schema && (
+                <span className="text-[10px] font-normal text-amber-400 mr-0.5">{entity.schema}.</span>
+              )}
+              {entity.table}
+            </>
           )}
-          {entity.table}
         </span>
         {locked && (
           <button
@@ -743,14 +798,23 @@ export const TableEntityNode = memo(function TableEntityNode({
         </div>
       )}
 
-      {/* 表级备注 */}
-      {!collapsed && effectiveShowComments && entity.comment && (
+      {/* 表级备注（业务视图下展示弱化物理表名副标签带） */}
+      {!collapsed && isBusinessMode ? (
         <div
-          className="er-lod-detail px-2.5 py-1 text-[10.5px] leading-snug text-[var(--text-secondary)] bg-[var(--bg-elevated)]/45 border-b border-[var(--border-subtle)]/70 break-words whitespace-normal"
-          title={entity.comment}
+          className="er-lod-detail px-2.5 py-0.5 text-[10px] font-mono-code text-[var(--text-muted)] bg-[var(--bg-elevated)]/45 border-b border-[var(--border-subtle)]/70 truncate"
+          title={entity.comment ? `${entity.table} — ${entity.comment}` : entity.table}
         >
-          {entity.comment}
+          {entity.schema ? `${entity.schema}.${entity.table}` : entity.table}
         </div>
+      ) : (
+        !collapsed && effectiveShowComments && entity.comment && (
+          <div
+            className="er-lod-detail px-2.5 py-1 text-[10.5px] leading-snug text-[var(--text-secondary)] bg-[var(--bg-elevated)]/45 border-b border-[var(--border-subtle)]/70 break-words whitespace-normal"
+            title={entity.comment}
+          >
+            {entity.comment}
+          </div>
+        )
       )}
 
       {/* 字段列表 */}
@@ -793,7 +857,7 @@ export const TableEntityNode = memo(function TableEntityNode({
                   position={Position.Right}
                   className="!w-2 !h-2 !bg-purple-400 !border-[var(--bg-surface)] opacity-35 group-hover/card:opacity-80 group-hover/col:!opacity-100 transition-opacity"
                 />
-                <div className="flex items-center gap-2 text-[11px] font-mono-code min-w-0">
+                <div className={`flex items-center gap-2 text-[11px] min-w-0 ${isBusinessMode ? '' : 'font-mono-code'}`}>
                   <span className="w-3.5 shrink-0 inline-flex justify-center">
                     {col.is_primary_key ? (
                       <KeyRound className="w-3 h-3 text-[var(--accent-warning)]" />
@@ -810,7 +874,7 @@ export const TableEntityNode = memo(function TableEntityNode({
                           : 'text-[var(--text-primary)]'
                     }`}
                   >
-                    {col.name}
+                    {isBusinessMode ? getBusinessDisplayLabel(col.comment, col.name) : col.name}
                   </span>
                   {col.semantic_tags && col.semantic_tags.length > 0 && (
                     <span className="inline-flex items-center gap-0.5 shrink-0">
@@ -883,13 +947,13 @@ export const TableEntityNode = memo(function TableEntityNode({
                     </span>
                   )}
                   <span
-                    className="text-[10px] text-[var(--text-muted)] shrink-0 max-w-[54%] truncate text-right"
-                    title={col.data_type}
+                    className="text-[10px] font-mono-code text-[var(--text-muted)] shrink-0 max-w-[48%] truncate text-right"
+                    title={isBusinessMode ? `${col.name} (${col.data_type})` : col.data_type}
                   >
-                    {formatCompactDataType(col.data_type)}
+                    {isBusinessMode ? col.name : formatCompactDataType(col.data_type)}
                   </span>
                 </div>
-                {effectiveShowComments && col.comment && (
+                {!isBusinessMode && effectiveShowComments && col.comment && (
                   <div className="pl-5 pt-0.5 text-[10px] leading-snug text-[var(--text-secondary)] break-words whitespace-normal">
                     {col.comment}
                   </div>
@@ -905,9 +969,11 @@ export const TableEntityNode = memo(function TableEntityNode({
                 handlersRef.current.onToggleNodeCompact?.(id);
               }}
               className="nodrag nopan w-full px-2.5 py-1 text-[10px] text-center text-[var(--text-muted)] hover:text-sky-300 bg-[var(--bg-elevated)]/25 hover:bg-sky-500/12 rounded-b-lg transition-colors cursor-pointer"
-              title="点击仅对本表临时展开全部普通列（纯阅读态，不影响其他表布局）"
+              title="点击仅对本表临时展开全部列（纯阅读态，不影响其他表布局）"
             >
-              已折叠 {hiddenColCount} 个普通列 · 点击展开全部
+              {isBusinessMode && !effectiveCompact
+                ? `已折叠 ${hiddenColCount} 个通用审计字段`
+                : `已折叠 ${hiddenColCount} 个普通列 · 点击展开全部`}
             </button>
           )}
           {hiddenColCount === 0 && hasCompactOverride && !effectiveCompact && collapsibleColCount > 0 && (

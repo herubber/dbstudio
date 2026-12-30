@@ -11,11 +11,13 @@ import (
 	"github.com/herubber/dbstudio/internal/storage"
 )
 
-// CompareERDiagramsRequest 双 ER 图纯快照结构化对比入参（零数据库连接开销，毫秒级返回）
+// CompareERDiagramsRequest 双 ER 图（或同一图跨历史版本）纯快照结构化对比入参（零数据库连接开销，毫秒级返回）
 type CompareERDiagramsRequest struct {
-	LeftDiagramID  string `json:"left_diagram_id" doc:"左侧基准 ER 图 ID"`
-	RightDiagramID string `json:"right_diagram_id" doc:"右侧对比 ER 图 ID"`
-	TargetDialect  string `json:"target_dialect,omitempty" doc:"可选：生成表级对齐参考 DDL 的目标方言（留空自动取右侧或左侧图方言）"`
+	LeftDiagramID   string `json:"left_diagram_id" doc:"左侧基准 ER 图 ID"`
+	RightDiagramID  string `json:"right_diagram_id,omitempty" doc:"右侧对比 ER 图 ID（同一图跨版本对比时可留空，自动复用 left_diagram_id）"`
+	LeftRevisionID  string `json:"left_revision_id,omitempty" doc:"可选：左侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）"`
+	RightRevisionID string `json:"right_revision_id,omitempty" doc:"可选：右侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）"`
+	TargetDialect   string `json:"target_dialect,omitempty" doc:"可选：生成表级对齐参考 DDL 的目标方言（留空自动取右侧或左侧图方言）"`
 }
 
 // ERDiagramCompareSideSnapshot 单侧 ER 图完整渲染快照（供 Web 双 ReactFlow 并排视口联动对比直接使用）
@@ -65,16 +67,16 @@ type ERDiagramScenarioDiff struct {
 
 // ERDiagramCompareSummary 双 ER 图结构化比对统计总览
 type ERDiagramCompareSummary struct {
-	TotalUniqueTables    int `json:"total_unique_tables"`
-	IdenticalTables      int `json:"identical_tables"`
-	DifferentTables      int `json:"different_tables"`
-	LeftOnlyTables       int `json:"left_only_tables"`
-	RightOnlyTables      int `json:"right_only_tables"`
-	ColumnTagDiffTables  int `json:"column_tag_diff_tables"`
-	SharedScenarios      int `json:"shared_scenarios"`
-	ScenarioDiffCount    int `json:"scenario_diff_count"`
-	LeftOnlyScenarios    int `json:"left_only_scenarios"`
-	RightOnlyScenarios   int `json:"right_only_scenarios"`
+	TotalUniqueTables   int `json:"total_unique_tables"`
+	IdenticalTables     int `json:"identical_tables"`
+	DifferentTables     int `json:"different_tables"`
+	LeftOnlyTables      int `json:"left_only_tables"`
+	RightOnlyTables     int `json:"right_only_tables"`
+	ColumnTagDiffTables int `json:"column_tag_diff_tables"`
+	SharedScenarios     int `json:"shared_scenarios"`
+	ScenarioDiffCount   int `json:"scenario_diff_count"`
+	LeftOnlyScenarios   int `json:"left_only_scenarios"`
+	RightOnlyScenarios  int `json:"right_only_scenarios"`
 }
 
 // ERDiagramCompareResult 双 ER 图并排结构/徽标/约束/场景全维度对比结果
@@ -89,7 +91,7 @@ type ERDiagramCompareResult struct {
 	NodeStatusRight map[string]string            `json:"node_status_right"`
 }
 
-// DiffERDiagrams 在纯内存中对比两张已保存 ER 图的表结构、索引、CHECK、外键、安全语义徽标与场景用例（毫秒级返回，零真库依赖）
+// DiffERDiagrams 在纯内存中对比两张已保存 ER 图（或同一图两个历史修订版本）的表结构、索引、CHECK、外键、安全语义徽标与场景用例（毫秒级返回，零真库依赖）
 func (s *Service) DiffERDiagrams(
 	ctx context.Context,
 	req CompareERDiagramsRequest,
@@ -100,17 +102,47 @@ func (s *Service) DiffERDiagrams(
 	}
 	leftID := strings.TrimSpace(req.LeftDiagramID)
 	rightID := strings.TrimSpace(req.RightDiagramID)
+	leftRevID := strings.TrimSpace(req.LeftRevisionID)
+	rightRevID := strings.TrimSpace(req.RightRevisionID)
+	if rightID == "" && (leftRevID != "" || rightRevID != "") {
+		rightID = leftID
+	}
 	if leftID == "" || rightID == "" {
-		return ERDiagramCompareResult{}, core.NewError(core.CodeBadRequest, "必须同时指定 left_diagram_id 与 right_diagram_id", nil)
+		return ERDiagramCompareResult{}, core.NewError(core.CodeBadRequest, "必须同时指定 left_diagram_id 与 right_diagram_id（同一图跨版本对比时传 left_diagram_id + left_revision_id 即可）", nil)
 	}
 
 	leftRec, err := s.store.GetERDiagramForAccess(ctx, leftID, access)
 	if err != nil {
 		return ERDiagramCompareResult{}, err
 	}
+	if leftRevID != "" {
+		rev, rErr := s.store.GetERDiagramRevision(ctx, leftRec.ID, leftRevID, access)
+		if rErr != nil {
+			return ERDiagramCompareResult{}, rErr
+		}
+		leftRec.Name = fmt.Sprintf("%s (v%d)", rev.Name, rev.RevisionNo)
+		leftRec.Description = rev.Description
+		leftRec.NodeCount = rev.NodeCount
+		leftRec.EdgeCount = rev.EdgeCount
+		leftRec.PayloadJSON = rev.PayloadJSON
+		leftRec.UpdatedAtMs = rev.CreatedAtMs
+	}
+
 	rightRec, err := s.store.GetERDiagramForAccess(ctx, rightID, access)
 	if err != nil {
 		return ERDiagramCompareResult{}, err
+	}
+	if rightRevID != "" {
+		rev, rErr := s.store.GetERDiagramRevision(ctx, rightRec.ID, rightRevID, access)
+		if rErr != nil {
+			return ERDiagramCompareResult{}, rErr
+		}
+		rightRec.Name = fmt.Sprintf("%s (v%d)", rev.Name, rev.RevisionNo)
+		rightRec.Description = rev.Description
+		rightRec.NodeCount = rev.NodeCount
+		rightRec.EdgeCount = rev.EdgeCount
+		rightRec.PayloadJSON = rev.PayloadJSON
+		rightRec.UpdatedAtMs = rev.CreatedAtMs
 	}
 
 	leftPayload, err := ParseSavedERPayload(leftRec.PayloadJSON)

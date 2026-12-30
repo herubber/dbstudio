@@ -1648,6 +1648,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schema/er/compare/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将双 ER 图或跨历史版本结构差异导出为视觉 Diff 图（SVG/PNG）、Markdown 或 Word 变更评审单（DOCX） */
+        post: operations["exportERCompareDiff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schema/er/compose": {
         parameters: {
             query?: never;
@@ -1803,6 +1820,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schema/er/saved/{diagram_id}/audit-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于 ER 图弱关联边与枚举字典卡对真实数据库执行只读孤儿键与脏枚举值数据体检 */
+        post: operations["auditERDataIntegrity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schema/er/saved/{diagram_id}/compose": {
         parameters: {
             query?: never;
@@ -1935,6 +1969,57 @@ export interface paths {
         post?: never;
         /** 删除指定 ER 图下的单条业务场景用例 */
         delete: operations["deleteERScenario"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/visualize-sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将只读 SQL 及执行计划（EXPLAIN / EXPLAIN ANALYZE）扫描顺序与风险直接叠加到 ER 切片图可视化 */
+        post: operations["visualizeSQLOnER"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/scenarios/record-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于前后快照对比或回滚沙盒分步试跑 DML 自动录制 ER 业务场景行级变更 Diff */
+        post: operations["recordERScenarioDiff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/migration/precheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 对迁移 SQL 脚本执行静态诊断、三层依赖影响面分析与回滚沙盒内目录自省前后 Diff 预检 */
+        post: operations["precheckMigrationSQL"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2791,6 +2876,42 @@ export interface components {
             sql: string;
             suffix_sql?: string;
         };
+        AuditERDataRequest: {
+            check_enum_cards?: boolean;
+            check_logical_edges?: boolean;
+            check_physical_fks?: boolean;
+            conn_id?: string;
+            database?: string;
+            diagram_id: string;
+            ignore_values?: string[] | null;
+            respect_soft_delete?: boolean;
+            /** Format: int64 */
+            sample_limit?: number;
+            schema?: string;
+        };
+        AuditERDataResult: {
+            conn_id: string;
+            diagram_id: string;
+            diagram_name: string;
+            dialect: string;
+            /** Format: int64 */
+            duration_ms: number;
+            edge_checks: components["schemas"]["EREdgeOrphanCheckResult"][];
+            enum_checks: components["schemas"]["EREnumDirtyCheckResult"][];
+            /** Format: int64 */
+            error_checks: number;
+            /** Format: int64 */
+            health_score: number;
+            /** Format: int64 */
+            passed_checks: number;
+            /** Format: int64 */
+            skipped_checks: number;
+            /** Format: int64 */
+            total_checks: number;
+            /** Format: int64 */
+            violated_checks: number;
+            warnings?: string[] | null;
+        };
         AuditSummary: {
             backup_artifact?: string;
             /** Format: int64 */
@@ -3134,6 +3255,24 @@ export interface components {
             suggested_tolerance_seconds?: number;
             top_reason: string;
         };
+        ColumnImpactResult: {
+            checks: components["schemas"]["CheckDef"][];
+            column?: string;
+            column_exists: boolean;
+            db_dependents: components["schemas"]["DependentDBObject"][];
+            dialect: string;
+            er_artifacts: components["schemas"]["DependentERArtifact"][];
+            generated_columns: string[];
+            incoming_fks: components["schemas"]["ForeignKeyEdge"][];
+            indexes: components["schemas"]["IndexDef"][];
+            is_primary_key?: boolean;
+            outgoing_fks: components["schemas"]["ForeignKeyDef"][];
+            risk_level: string;
+            schema?: string;
+            summary: string;
+            table: string;
+            warnings?: string[] | null;
+        };
         ColumnMapping: {
             constant_value?: string;
             /** @enum {string} */
@@ -3183,8 +3322,12 @@ export interface components {
         CompareERDiagramsRequest: {
             /** @description 左侧基准 ER 图 ID */
             left_diagram_id: string;
-            /** @description 右侧对比 ER 图 ID */
-            right_diagram_id: string;
+            /** @description 可选：左侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版） */
+            left_revision_id?: string;
+            /** @description 右侧对比 ER 图 ID（同一图跨版本对比时可留空，自动复用 left_diagram_id） */
+            right_diagram_id?: string;
+            /** @description 可选：右侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版） */
+            right_revision_id?: string;
             /** @description 可选：生成表级对齐参考 DDL 的目标方言（留空自动取右侧或左侧图方言） */
             target_dialect?: string;
         };
@@ -3860,6 +4003,21 @@ export interface components {
         DeleteSnippetResponseBody: {
             deleted: boolean;
         };
+        DependentDBObject: {
+            confidence: string;
+            kind: string;
+            name: string;
+            schema?: string;
+            snippet?: string;
+        };
+        DependentERArtifact: {
+            artifact_id?: string;
+            artifact_kind: string;
+            detail?: string;
+            diagram_id: string;
+            diagram_name: string;
+            title: string;
+        };
         DiagnoseRequest: {
             schema?: string;
             session_id: string;
@@ -3952,6 +4110,7 @@ export interface components {
             align?: string;
             attach_to?: string;
             border_style?: string;
+            clear_enum_items?: boolean;
             color?: string;
             description?: string;
             enum_items?: components["schemas"]["EREnumItem"][] | null;
@@ -4036,15 +4195,21 @@ export interface components {
             conn_id: string;
             conn_name?: string;
             database?: string;
+            ddl_omitted?: boolean;
             diagram_id: string;
             diagram_name: string;
             dialect: string;
             in_sync: boolean;
+            migration_filename?: string;
+            migration_script?: string;
             planned_fk_diffs: components["schemas"]["ERPlannedFKDiffItem"][];
+            sandbox_verification?: components["schemas"]["ERMigrationSandboxInfo"];
             schema?: string;
             skipped_external_tables?: string[] | null;
             summary_text: string;
             table_diffs: components["schemas"]["ERTableDiffItem"][];
+            /** Format: int64 */
+            total_statement_count?: number;
         };
         ERDiagnostics: {
             annotation_bounds: components["schemas"]["ERRect"][];
@@ -4251,6 +4416,40 @@ export interface components {
             target_column: string;
             target_node_id: string;
         };
+        EREdgeOrphanCheckResult: {
+            edge_id: string;
+            has_more?: boolean;
+            origin: string;
+            reason?: string;
+            /** Format: int64 */
+            sample_count: number;
+            sample_orphans?: string[] | null;
+            soft_delete_guard?: string;
+            source_column: string;
+            source_table: string;
+            /** @enum {string} */
+            status: "ok" | "violated" | "skipped" | "error";
+            target_column: string;
+            target_table: string;
+        };
+        EREnumDirtyCheckResult: {
+            allowed_codes: string[];
+            annotation_id: string;
+            column: string;
+            dirty_values?: components["schemas"]["EREnumDirtySample"][] | null;
+            has_more?: boolean;
+            reason?: string;
+            soft_delete_guard?: string;
+            /** @enum {string} */
+            status: "ok" | "violated" | "skipped" | "error";
+            table: string;
+            title: string;
+        };
+        EREnumDirtySample: {
+            /** Format: int64 */
+            count: number;
+            value: string;
+        };
         EREnumItem: {
             code: string;
             label: string;
@@ -4269,7 +4468,7 @@ export interface components {
             download_url?: string;
             filename: string;
             /** @enum {string} */
-            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "deck_html" | "xlsx" | "docx" | "storyboard_svg" | "storyboard_png" | "storyboard_gif";
             image_base64?: string;
             mime_type?: string;
             name: string;
@@ -4315,12 +4514,20 @@ export interface components {
             severity: "error" | "warning" | "info";
             suggestion?: string;
             table: string;
+            /** Format: int64 */
+            total_column_count?: number;
         };
         ERLintReport: {
             /** Format: int64 */
+            doc_score: number;
+            /** Format: int64 */
             error_count: number;
             /** Format: int64 */
+            index_score: number;
+            /** Format: int64 */
             info_count: number;
+            /** Format: int64 */
+            integrity_score: number;
             issues: components["schemas"]["ERLintIssue"][];
             /** Format: int64 */
             score: number;
@@ -4340,12 +4547,30 @@ export interface components {
             /** Format: int64 */
             total_columns: number;
         };
+        ERMigrationSandboxInfo: {
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string;
+            executed: boolean;
+            /** Format: int64 */
+            executed_count: number;
+            /** Format: int64 */
+            failed_index?: number;
+            failed_sql?: string;
+            notes?: string[] | null;
+            passed: boolean;
+            rolled_back: boolean;
+            /** Format: int64 */
+            total_statements: number;
+        };
         ERNode: {
             charset?: string;
             checks?: components["schemas"]["CheckDef"][] | null;
             columns: components["schemas"]["ERColumn"][];
             comment?: string;
             engine?: string;
+            /** Format: int64 */
+            estimated_rows?: number;
             foreign_keys?: components["schemas"]["ForeignKeyDef"][] | null;
             id: string;
             indexes?: components["schemas"]["IndexDef"][] | null;
@@ -4497,6 +4722,8 @@ export interface components {
             table: string;
         };
         ERScenarioStep: {
+            blocked_error?: string;
+            blocked_rule?: string;
             focus_columns?: {
                 [key: string]: string[] | null;
             };
@@ -4504,6 +4731,8 @@ export interface components {
             highlight_datasets?: number[] | null;
             note?: string;
             row_highlights?: components["schemas"]["ERScenarioRowHighlight"][] | null;
+            /** @enum {string} */
+            step_kind?: "normal" | "blocked";
             title: string;
         };
         ERScenarioUpsertResult: {
@@ -4615,6 +4844,8 @@ export interface components {
             is_draft: boolean;
             requires_rebuild?: boolean;
             schema?: string;
+            /** Format: int64 */
+            statement_count?: number;
             /** @enum {string} */
             status: "uncreated_draft" | "promotable_draft" | "drifted" | "missing_in_db";
             summary: string;
@@ -4861,7 +5092,24 @@ export interface components {
             /** Format: int64 */
             timeout_ms?: number;
         };
+        ExportERCompareDiffHTTPRequestBody: {
+            /** @enum {string} */
+            format: "svg" | "png" | "docx" | "markdown";
+            left_diagram_id: string;
+            left_revision_id?: string;
+            only_diffs?: boolean;
+            right_diagram_id?: string;
+            right_revision_id?: string;
+            target_dialect?: string;
+            /** @enum {string} */
+            theme?: "dark" | "light";
+        };
         ExportERDiagramHTTPRequestBody: {
+            /**
+             * @description 受众视图模式：developer(研发技术视图) | business(大白话业务视图)
+             * @enum {string}
+             */
+            audience_mode?: "developer" | "business";
             /**
              * @description DDL 导出范围
              * @enum {string}
@@ -4871,22 +5119,36 @@ export interface components {
              * @description 导出格式
              * @enum {string}
              */
-            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "deck_html" | "xlsx" | "docx" | "storyboard_svg" | "storyboard_png" | "storyboard_gif";
             /** @description 是否在底部附带全语义矢量图例 */
             include_legend?: boolean;
             /** @description 是否附带几何与视觉自检报告 */
             include_visual_audit?: boolean;
-            /** @description 可选：按指定业务场景 ID 或标题切片导出聚焦子图 */
+            /** @description 可选：按指定业务场景 ID 或标题切片导出聚焦子图或故事板 */
             scenario_id?: string;
+            /** @description 是否在表卡片中自动提炼展示数据库防呆红线（CHECK / 部分唯一索引 / 不可变列） */
+            show_guardrails?: boolean;
+            /** @description 是否在表头叠加实时估算行数与冷热分层角标（大表/配置/审计） */
+            show_row_counts?: boolean;
+            /**
+             * Format: int64
+             * @description 可选（storyboard_svg/png 生效，1-based）：导出单步全宽高清聚焦大图
+             */
+            step_index?: number;
             /** @description format=ddl 时的目标方言 ID */
             target_dialect?: string;
             /**
-             * @description SVG/PNG/HTML 导出主题
+             * @description SVG/PNG/HTML/Deck/故事板导出主题
              * @enum {string}
              */
             theme?: "dark" | "light";
             /** @description 可选：按指定单模型专题子视图 ID 或名称切片导出 */
             view_id?: string;
+            /**
+             * @description 视图层级：table(默认表级明细) | domain(L0 领域鸟瞰总览图)
+             * @enum {string}
+             */
+            zoom_level?: "table" | "domain";
         };
         ExportRequest: {
             columns?: string[] | null;
@@ -5311,6 +5573,24 @@ export interface components {
             /** @description 是否开启 Streamable HTTP /mcp 服务端点（热生效，无需重启） */
             http_enabled?: boolean;
         };
+        MigrationColumnChange: {
+            after_type?: string;
+            before_type?: string;
+            column: string;
+            differences: string[];
+            /** @enum {string} */
+            status: "added" | "removed" | "modified";
+        };
+        MigrationTableDelta: {
+            check_changes: string[];
+            column_changes: components["schemas"]["MigrationColumnChange"][];
+            fk_changes: string[];
+            index_changes: string[];
+            schema?: string;
+            /** @enum {string} */
+            status: "created" | "dropped" | "altered";
+            table: string;
+        };
         NL2SQLRequest: {
             conn_id?: string;
             database?: string;
@@ -5454,6 +5734,7 @@ export interface components {
             add_external_tables?: components["schemas"]["ERExternalTableSourceInput"][] | null;
             add_introspect_tables?: string[] | null;
             align_layout_from_diagram_id?: string;
+            auto_fix_overlaps?: boolean;
             avoid_overlaps?: boolean;
             change_summary?: string;
             column_tags?: components["schemas"]["ERColumnTagPatch"][] | null;
@@ -5575,6 +5856,42 @@ export interface components {
             sql: string;
             status: string;
         };
+        PrecheckMigrationSQLRequest: {
+            check_impacts?: boolean;
+            conn_id: string;
+            database?: string;
+            schema?: string;
+            sql: string;
+            /** Format: int64 */
+            timeout_seconds?: number;
+        };
+        PrecheckMigrationSQLResult: {
+            degraded_static_only?: boolean;
+            destructive_statements?: string[] | null;
+            diagnostics: components["schemas"]["DiagnosticItem"][];
+            dialect: string;
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string;
+            /** Format: int64 */
+            executed_count: number;
+            /** Format: int64 */
+            failed_index?: number;
+            /** Format: int64 */
+            failed_line?: number;
+            failed_sql?: string;
+            has_destructive_ops: boolean;
+            impacts?: components["schemas"]["ColumnImpactResult"][] | null;
+            notes: string[];
+            rolled_back: boolean;
+            sandbox_executed: boolean;
+            /** Format: int64 */
+            statement_count: number;
+            status: string;
+            table_deltas: components["schemas"]["MigrationTableDelta"][];
+            transactional_ddl: boolean;
+            warnings: string[];
+        };
         PreviewERForeignKeyRequest: {
             column_pairs: components["schemas"]["ERColumnPair"][] | null;
             fk_name?: string;
@@ -5674,6 +5991,56 @@ export interface components {
             title: string;
             warnings: string[];
         };
+        RecordScenarioDMLStep: {
+            expect_error?: boolean;
+            guardrail_summary?: string;
+            note?: string;
+            sql: string;
+            title: string;
+        };
+        RecordScenarioDiffRequest: {
+            after_datasets?: components["schemas"]["ERScenarioSampleDataset"][] | null;
+            before_datasets?: components["schemas"]["ERScenarioSampleDataset"][] | null;
+            category?: string;
+            conn_id?: string;
+            database?: string;
+            diagram_id?: string;
+            dml_steps?: components["schemas"]["RecordScenarioDMLStep"][] | null;
+            pk_by_table?: {
+                [key: string]: string[] | null;
+            };
+            save_to_diagram?: boolean;
+            schema?: string;
+            /** Format: int64 */
+            timeout_seconds?: number;
+            title?: string;
+            watch_tables?: components["schemas"]["RecordScenarioWatchTable"][] | null;
+        };
+        RecordScenarioDiffResult: {
+            /** Format: int64 */
+            added_row_count: number;
+            /** Format: int64 */
+            blocked_step_count?: number;
+            /** Format: int64 */
+            deprecated_row_count: number;
+            /** Format: int64 */
+            duration_ms: number;
+            mode: string;
+            /** Format: int64 */
+            modified_row_count: number;
+            notes: string[];
+            rolled_back?: boolean;
+            saved_to_diagram?: boolean;
+            scenario: components["schemas"]["ERScenario"];
+        };
+        RecordScenarioWatchTable: {
+            /** Format: int64 */
+            limit?: number;
+            pk_cols?: string[] | null;
+            schema?: string;
+            table: string;
+            where?: string;
+        };
         RelativePlacement: {
             /** Format: double */
             gap?: number;
@@ -5681,6 +6048,8 @@ export interface components {
             side: string;
         };
         RenderERPayloadRequest: {
+            /** @enum {string} */
+            audience_mode?: "developer" | "business";
             conn_name?: string;
             database?: string;
             /** @enum {string} */
@@ -5689,16 +6058,23 @@ export interface components {
             diagram_id?: string;
             driver?: string;
             /** @enum {string} */
-            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "deck_html" | "xlsx" | "docx" | "storyboard_svg" | "storyboard_png" | "storyboard_gif";
             include_legend?: boolean;
             include_visual_audit?: boolean;
             name?: string;
             payload: components["schemas"]["SavedERPayload"];
+            scenario_id?: string;
             scenarios?: components["schemas"]["ERScenario"][] | null;
             schema?: string;
+            show_guardrails?: boolean;
+            show_row_counts?: boolean;
+            /** Format: int64 */
+            step_index?: number;
             target_dialect?: string;
             /** @enum {string} */
             theme?: "dark" | "light";
+            /** @enum {string} */
+            zoom_level?: "table" | "domain";
         };
         RestoreRequest: {
             drop_if_exists?: boolean;
@@ -5825,6 +6201,24 @@ export interface components {
             };
             /** @enum {string} */
             op: "insert" | "update" | "delete";
+        };
+        SQLERPathStep: {
+            /** Format: int64 */
+            actual_rows?: number;
+            /** Format: double */
+            actual_time_ms?: number;
+            /** Format: double */
+            cost_pct?: number;
+            /** Format: int64 */
+            estimated_rows?: number;
+            filter?: string;
+            index_name?: string;
+            node_id?: string;
+            operation: string;
+            /** Format: int64 */
+            order: number;
+            risk_level: string;
+            table: string;
         };
         SQLGlotStatus: {
             available: boolean;
@@ -6050,6 +6444,7 @@ export interface components {
             width?: number;
         };
         SavedEROptions: {
+            audienceMode?: string;
             compactColumns?: boolean;
             edgeLabelMode?: string;
             hideIsolated: boolean;
@@ -6057,6 +6452,8 @@ export interface components {
             layoutLocked?: boolean;
             notation?: string;
             showComments: boolean;
+            showGuardrails?: boolean;
+            showRowCounts?: boolean;
         };
         SavedERPayload: {
             annotations?: components["schemas"]["SavedERAnnotation"][] | null;
@@ -6655,6 +7052,8 @@ export interface components {
         UpsertERScenariosHTTPRequestBody: {
             /** @description true 时仅做防漂移校验，不落盘 */
             dry_run?: boolean;
+            /** @description true 时按 ID/标题局部合并（未传的 markdown 等字段原样保留） */
+            patch?: boolean;
             /** @description 待新增或按 ID/标题幂等更新的业务场景用例列表 */
             scenarios: components["schemas"]["ERScenario"][] | null;
         };
@@ -6758,6 +7157,35 @@ export interface components {
             since_deprecated?: string;
             /** @enum {string} */
             status: "supported" | "requires_newer" | "deprecated";
+        };
+        VisualizeSQLOnERRequest: {
+            analyze?: boolean;
+            audience_mode?: string;
+            conn_id?: string;
+            database?: string;
+            diagram_id: string;
+            format?: string;
+            /** Format: int64 */
+            max_pixel_width?: number;
+            output_path?: string;
+            sql: string;
+            theme?: string;
+            /** Format: int64 */
+            timeout_ms?: number;
+        };
+        VisualizeSQLOnERResult: {
+            analyze: boolean;
+            diagram_id: string;
+            diagram_name: string;
+            dialect: string;
+            explain_executed: boolean;
+            export?: components["schemas"]["ERExportResult"];
+            /** Format: int64 */
+            high_risk_count: number;
+            matched_tables: string[];
+            path_steps: components["schemas"]["SQLERPathStep"][];
+            unmatched_tables?: string[] | null;
+            warnings?: string[] | null;
         };
     };
     responses: never;
@@ -10284,6 +10712,39 @@ export interface operations {
             };
         };
     };
+    exportERCompareDiff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportERCompareDiffHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERExportResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     composeERDiagram: {
         parameters: {
             query?: never;
@@ -10661,6 +11122,42 @@ export interface operations {
             };
         };
     };
+    auditERDataIntegrity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuditERDataRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditERDataResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     patchERDiagram: {
         parameters: {
             query?: never;
@@ -10967,6 +11464,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeleteERScenarioHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    visualizeSQLOnER: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VisualizeSQLOnERRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VisualizeSQLOnERResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    recordERScenarioDiff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordScenarioDiffRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordScenarioDiffResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    precheckMigrationSQL: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrecheckMigrationSQLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrecheckMigrationSQLResult"];
                 };
             };
             /** @description Error */

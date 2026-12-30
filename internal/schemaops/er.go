@@ -93,6 +93,7 @@ type ERNode struct {
 	SourceDatabase string                  `json:"source_database,omitempty"`  // 原始数据库名称
 	Engine         string                  `json:"engine,omitempty"`
 	Charset        string                  `json:"charset,omitempty"`
+	EstimatedRows  *int64                  `json:"estimated_rows,omitempty"` // 目录估算行数（pg_class.reltuples / TABLE_ROWS，供体量热力角标渲染）
 	Columns        []ERColumn              `json:"columns" nullable:"false"`
 	ForeignKeys    []catalog.ForeignKeyDef `json:"foreign_keys,omitempty"`
 	Indexes        []catalog.IndexDef      `json:"indexes,omitempty"`
@@ -304,10 +305,13 @@ type SavedEROptions struct {
 	ShowComments   bool   `json:"showComments"`
 	HideIsolated   bool   `json:"hideIsolated"`
 	CompactColumns bool   `json:"compactColumns,omitempty"`
-	EdgeLabelMode  string `json:"edgeLabelMode,omitempty"` // compact | full | hidden
-	Notation       string `json:"notation,omitempty"`      // arrow(默认) | crowsfoot(专业鸦足记法)
-	HideLegend     bool   `json:"hideLegend,omitempty"`    // 是否折叠画布右下角/右上角图例
-	LayoutLocked   bool   `json:"layoutLocked,omitempty"`  // 画布全局布局锁定态（防误拖只读阅览）
+	EdgeLabelMode  string `json:"edgeLabelMode,omitempty"`  // compact | full | hidden
+	Notation       string `json:"notation,omitempty"`       // arrow(默认) | crowsfoot(专业鸦足记法)
+	HideLegend     bool   `json:"hideLegend,omitempty"`     // 是否折叠画布右下角/右上角图例
+	LayoutLocked   bool   `json:"layoutLocked,omitempty"`   // 画布全局布局锁定态（防误拖只读阅览）
+	AudienceMode   string `json:"audienceMode,omitempty"`   // developer(默认，研发技术视图) | business(大白话业务视图：表头主显中文注释，自动折叠通用审计列)
+	ShowGuardrails bool   `json:"showGuardrails,omitempty"` // 是否在表卡片中提炼展示数据库防呆红线（CHECK / 部分唯一索引 / 不可变列）
+	ShowRowCounts  bool   `json:"showRowCounts,omitempty"`  // 是否在表头叠加真实数据体量与冷热角标（如 66.5万行·大表 / 1行·配置 / 只追加·审计）
 }
 
 // SavedERView 单模型多子视图（Saved Lens）：仅保存可见节点集合与专属坐标覆写，底层与全量画布 100% 共享表结构、连线与场景

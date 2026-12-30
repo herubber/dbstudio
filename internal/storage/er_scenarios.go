@@ -42,6 +42,9 @@ type ERScenarioRowHighlight struct {
 type ERScenarioStep struct {
 	Title             string                   `json:"title"`
 	Note              string                   `json:"note,omitempty"`
+	StepKind          string                   `json:"step_kind,omitempty" enum:"normal,blocked"` // normal(默认，正向数据流转) | blocked(反面教材：已被数据库物理约束拦截)
+	BlockedRule       string                   `json:"blocked_rule,omitempty"`                    // 触发物理拦截的数据库约束名/唯一索引名/规则名
+	BlockedError      string                   `json:"blocked_error,omitempty"`                   // 数据库内核真实拒签错误摘要（SQLState + 核心信息）
 	FocusTables       []string                 `json:"focus_tables,omitempty"`
 	FocusColumns      map[string][]string      `json:"focus_columns,omitempty"`
 	HighlightDatasets []int                    `json:"highlight_datasets,omitempty"`

@@ -14,20 +14,22 @@ import (
 
 // ERLintOptions 表设计规范体检参数
 type ERLintOptions struct {
-	Driver core.DialectId // 目标数据库方言（用于保留字与 MySQL UNSIGNED 规则判定）
+	Driver          core.DialectId // 目标数据库方言（用于保留字与 MySQL UNSIGNED 规则判定）
+	FoldLongColumns bool           // true 时对超 6 列的聚合告警（如 MISSING_COLUMN_COMMENTS）仅保留前 6 列样例，总列数写入 total_column_count
 }
 
 // ERLintIssue 单条表设计规范体检告警
 type ERLintIssue struct {
-	RuleID     string   `json:"rule_id"`
-	Severity   string   `json:"severity" enum:"error,warning,info"`
-	NodeID     string   `json:"node_id"`
-	Table      string   `json:"table"`
-	Column     string   `json:"column,omitempty"`
-	Columns    []string `json:"columns,omitempty"` // 按表聚合类告警（如缺失列注释）附带的受影响列名清单
-	Message    string   `json:"message"`
-	Suggestion string   `json:"suggestion,omitempty"`
-	IsExternal bool     `json:"is_external,omitempty"`
+	RuleID           string   `json:"rule_id"`
+	Severity         string   `json:"severity" enum:"error,warning,info"`
+	NodeID           string   `json:"node_id"`
+	Table            string   `json:"table"`
+	Column           string   `json:"column,omitempty"`
+	Columns          []string `json:"columns,omitempty"`            // 按表聚合类告警（如缺失列注释）附带的受影响列名清单
+	TotalColumnCount int      `json:"total_column_count,omitempty"` // 折叠展示时的原始受影响总列数
+	Message          string   `json:"message"`
+	Suggestion       string   `json:"suggestion,omitempty"`
+	IsExternal       bool     `json:"is_external,omitempty"`
 }
 
 // ERLintSummary 体检维度汇总
@@ -41,12 +43,15 @@ type ERLintSummary struct {
 
 // ERLintReport 表设计规范体检完整报告（Model Check，后端单一事实源）
 type ERLintReport struct {
-	Score        int           `json:"score"` // 0~100 健康分（外部只读引用表免扣分）
-	ErrorCount   int           `json:"error_count"`
-	WarningCount int           `json:"warning_count"`
-	InfoCount    int           `json:"info_count"`
-	Summary      ERLintSummary `json:"summary"`
-	Issues       []ERLintIssue `json:"issues" nullable:"false"`
+	Score          int           `json:"score"`           // 0~100 综合健康分（外部只读引用表免扣分）
+	IntegrityScore int           `json:"integrity_score"` // 0~100 结构健壮子分（主键、外键类型、空表/命名）
+	DocScore       int           `json:"doc_score"`       // 0~100 文档注释子分（表注释、列注释）
+	IndexScore     int           `json:"index_score"`     // 0~100 索引性能子分（外键索引、部分索引覆盖、冗余前缀索引）
+	ErrorCount     int           `json:"error_count"`
+	WarningCount   int           `json:"warning_count"`
+	InfoCount      int           `json:"info_count"`
+	Summary        ERLintSummary `json:"summary"`
+	Issues         []ERLintIssue `json:"issues" nullable:"false"`
 }
 
 var (
@@ -66,8 +71,11 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 	tableDegree := make(map[string]int, len(payload.Nodes))
 
 	report := ERLintReport{
-		Score:  100,
-		Issues: make([]ERLintIssue, 0),
+		Score:          100,
+		IntegrityScore: 100,
+		DocScore:       100,
+		IndexScore:     100,
+		Issues:         make([]ERLintIssue, 0),
 	}
 
 	for _, n := range payload.Nodes {
@@ -94,21 +102,27 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 
 	addIssue := func(iss ERLintIssue) {
 		report.Issues = append(report.Issues, iss)
+		var penalty int
 		switch iss.Severity {
 		case "error":
 			report.ErrorCount++
-			if !iss.IsExternal {
-				report.Score -= 12
-			}
+			penalty = 12
 		case "warning":
 			report.WarningCount++
-			if !iss.IsExternal {
-				report.Score -= 4
-			}
+			penalty = 4
 		default:
 			report.InfoCount++
-			if !iss.IsExternal {
-				report.Score -= 1
+			penalty = 1
+		}
+		if !iss.IsExternal {
+			report.Score -= penalty
+			switch iss.RuleID {
+			case "MISSING_TABLE_COMMENT", "MISSING_COLUMN_COMMENTS":
+				report.DocScore -= penalty * 2
+			case "UNINDEXED_FOREIGN_KEY", "UNINDEXED_FK_PARTIAL_ONLY", "REDUNDANT_PREFIX_INDEX":
+				report.IndexScore -= penalty * 2
+			default:
+				report.IntegrityScore -= penalty
 			}
 		}
 	}
@@ -207,7 +221,7 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 			})
 		}
 
-		// 规则 3：MISSING_COLUMN_COMMENTS（按表聚合防 400 列刷屏）
+		// 规则 3：MISSING_COLUMN_COMMENTS（按表聚合防 400 列刷屏；FoldLongColumns 时仅保留前 6 列样例防超 64KB）
 		if len(missingColComments) > 0 {
 			preview := missingColComments
 			suffix := ""
@@ -217,15 +231,22 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 			} else {
 				suffix = fmt.Sprintf("（共 %d/%d 列）", len(missingColComments), len(ent.Columns))
 			}
+			colsOut := missingColComments
+			totalMissing := 0
+			if opts.FoldLongColumns && len(missingColComments) > 6 {
+				colsOut = append([]string(nil), preview...)
+				totalMissing = len(missingColComments)
+			}
 			addIssue(ERLintIssue{
-				RuleID:     "MISSING_COLUMN_COMMENTS",
-				Severity:   "warning",
-				NodeID:     n.ID,
-				Table:      tblLabel,
-				Column:     missingColComments[0],
-				Columns:    missingColComments,
-				Message:    fmt.Sprintf("表 %s 存在缺失注释的字段：%s%s", tblLabel, strings.Join(preview, ", "), suffix),
-				Suggestion: "通过 COMMENT ON COLUMN 补齐字段业务含义、枚举说明或密评规则，补完后点击「从库刷新」同步画布",
+				RuleID:           "MISSING_COLUMN_COMMENTS",
+				Severity:         "warning",
+				NodeID:           n.ID,
+				Table:            tblLabel,
+				Column:           missingColComments[0],
+				Columns:          colsOut,
+				TotalColumnCount: totalMissing,
+				Message:          fmt.Sprintf("表 %s 存在缺失注释的字段：%s%s", tblLabel, strings.Join(preview, ", "), suffix),
+				Suggestion:       "通过 COMMENT ON COLUMN 补齐字段业务含义、枚举说明或密评规则，补完后点击「从库刷新」同步画布",
 			})
 		}
 
@@ -410,23 +431,41 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 		}
 
 		// 规则 5：UNINDEXED_FOREIGN_KEY（仅针对物理/规划外键且源表非外部只读引用表）
+		// 区分：1) 完整普通 B-Tree 前缀覆盖（通过）；2) 仅被带 WHERE 的部分 B-Tree 索引覆盖（降级为 UNINDEXED_FK_PARTIAL_ONLY / info，适配软删架构）；3) 完全无索引（warning）
 		if isHardFK && len(srcColsOrdered) > 0 && !IsExternalRefNode(srcNode.Entity) {
 			dedupeKey := srcNode.ID + "::" + strings.ToLower(strings.Join(srcColsOrdered, ","))
 			if !checkedUnindexedFK[dedupeKey] {
 				checkedUnindexedFK[dedupeKey] = true
 				effIndexes := collectEffectiveTableIndexes(srcNode.Entity)
-				covered := false
+				coveredFull := false
+				partialMatchName := ""
 				for _, idx := range effIndexes {
-					// 带 WHERE 条件的部分索引不能覆盖全表外键检查；非 B-Tree（如 GIN）一般不作为常规外键前缀索引
-					if idx.hasWhere || !idx.isBTree {
+					if !idx.isBTree {
 						continue
 					}
-					if isColumnPrefixOrEqual(srcColsOrdered, idx.cols) {
-						covered = true
+					if !isColumnPrefixOrEqual(srcColsOrdered, idx.cols) {
+						continue
+					}
+					if !idx.hasWhere {
+						coveredFull = true
 						break
 					}
+					if partialMatchName == "" {
+						partialMatchName = idx.name
+					}
 				}
-				if !covered {
+				if !coveredFull && partialMatchName != "" {
+					addIssue(ERLintIssue{
+						RuleID:     "UNINDEXED_FK_PARTIAL_ONLY",
+						Severity:   "info",
+						NodeID:     srcNode.ID,
+						Table:      srcTbl,
+						Column:     srcColsOrdered[0],
+						Columns:    srcColsOrdered,
+						Message:    fmt.Sprintf("表 %s 的外键列 (%s) 已有部分索引 %s (WHERE ...) 覆盖存活行查询，但若物理 DELETE/UPDATE 父表记录时数据库无法利用部分索引检查已软删子行", srcTbl, strings.Join(srcColsOrdered, ", "), partialMatchName),
+						Suggestion: fmt.Sprintf("若业务永不物理删除父表行可忽略；若存在物理删改父表场景，建议补充无 WHERE 的 %s(%s) 普通 B-Tree 索引", srcTbl, strings.Join(srcColsOrdered, ", ")),
+					})
+				} else if !coveredFull {
 					addIssue(ERLintIssue{
 						RuleID:     "UNINDEXED_FOREIGN_KEY",
 						Severity:   "warning",
@@ -444,6 +483,15 @@ func LintERPayload(payload SavedERPayload, opts ERLintOptions) ERLintReport {
 
 	if report.Score < 0 {
 		report.Score = 0
+	}
+	if report.IntegrityScore < 0 {
+		report.IntegrityScore = 0
+	}
+	if report.DocScore < 0 {
+		report.DocScore = 0
+	}
+	if report.IndexScore < 0 {
+		report.IndexScore = 0
 	}
 
 	// 按严重度（error > warning > info）→ 表名 → 规则 ID 确定性排序

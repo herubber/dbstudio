@@ -113,7 +113,8 @@ func ClipDisplayText(s string, maxUnits int) string {
 	return b.String() + "…"
 }
 
-// WrapDisplayText 按 CJK 双宽感知将多行文本按 maxUnits 软折行，确保中文横幅与便签不被生硬截断为省略号
+// WrapDisplayText 按 CJK 双宽感知与英文标识符边界优先策略将多行文本按 maxUnits 软折行，
+// 既避免中文被生硬截断，又防止把 account_org_id / authVerifier 等英文标识符从中间劈断。
 func WrapDisplayText(text string, maxUnits int) []string {
 	if maxUnits < 4 {
 		maxUnits = 4
@@ -129,29 +130,75 @@ func WrapDisplayText(text string, maxUnits int) []string {
 			out = append(out, raw)
 			continue
 		}
-		var cur strings.Builder
-		curW := 0
-		for _, r := range raw {
-			rw := 1
-			if isWideRune(r) {
-				rw = 2
+		runes := []rune(raw)
+		n := len(runes)
+		start := 0
+		for start < n {
+			curW := 0
+			end := start
+			for end < n {
+				rw := 1
+				if isWideRune(runes[end]) {
+					rw = 2
+				}
+				if curW > 0 && curW+rw > maxUnits {
+					break
+				}
+				curW += rw
+				end++
 			}
-			if curW > 0 && curW+rw > maxUnits {
-				out = append(out, cur.String())
-				cur.Reset()
-				curW = 0
+			if end >= n {
+				out = append(out, strings.TrimSpace(string(runes[start:end])))
+				break
 			}
-			cur.WriteRune(r)
-			curW += rw
-		}
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
+			// 若断行点正切在 ASCII 字母/数字/下划线单词中间，向前 14 个字符内寻找安全分隔符边界
+			splitAt := end
+			if isASCIIWordRune(runes[end-1]) && isASCIIWordRune(runes[end]) {
+				best := -1
+				backUnits := 0
+				for k := end - 1; k > start && backUnits <= 14; k-- {
+					r := runes[k]
+					if isWideRune(r) {
+						backUnits += 2
+						// CJK 与 ASCII 边界可直接安全折行
+						best = k + 1
+						break
+					}
+					backUnits++
+					if isPreferredWrapBreakRune(r) {
+						best = k + 1
+						break
+					}
+				}
+				if best > start && best < end {
+					splitAt = best
+				}
+			}
+			seg := strings.TrimRight(string(runes[start:splitAt]), " \t")
+			out = append(out, seg)
+			start = splitAt
+			for start < n && (runes[start] == ' ' || runes[start] == '\t') {
+				start++
+			}
 		}
 	}
 	if len(out) == 0 {
 		return []string{""}
 	}
 	return out
+}
+
+func isASCIIWordRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+}
+
+func isPreferredWrapBreakRune(r rune) bool {
+	switch r {
+	case ' ', '\t', '·', ',', '，', '；', ';', '、', '/', '|', '=', '(', '（', '-', ':':
+		return true
+	default:
+		return false
+	}
 }
 
 func isWideRune(r rune) bool {
@@ -163,33 +210,94 @@ func isWideRune(r rune) bool {
 		(r >= 0x3000 && r <= 0x303F)
 }
 
+var boilerplateAuditColumns = map[string]bool{
+	"is_del": true, "is_deleted": true, "del_flag": true, "deleted": true,
+	"deleted_at": true, "delete_time": true, "delete_by": true, "deleted_by": true,
+	"insert_time": true, "create_time": true, "created_at": true, "gmt_create": true,
+	"update_time": true, "updated_at": true, "gmt_modified": true,
+	"create_by": true, "created_by": true, "creator": true, "creator_id": true,
+	"update_by": true, "updated_by": true, "updater": true, "updater_id": true,
+	"operator": true, "operator_id": true,
+	"version": true, "revision": true, "opt_lock": true,
+}
+
+// IsBoilerplateAuditColumn 判断列名是否属于常规审计/软删/乐观锁模板字段（大白话业务视图中可安全折叠，主键/外键/连线列绝不折叠）
+func IsBoilerplateAuditColumn(colName string) bool {
+	return boilerplateAuditColumns[strings.ToLower(strings.TrimSpace(colName))]
+}
+
+// BusinessDisplayLabel 提取中文/业务注释的主短句用于大白话视图展示，空注释时回退到物理名
+func BusinessDisplayLabel(comment, fallback string) string {
+	c := strings.TrimSpace(comment)
+	if c == "" {
+		return fallback
+	}
+	// 取首个句号/换行/分号前的主释义，保持卡片清爽易读
+	for _, sep := range []string{"\n", "。", "；", ";"} {
+		if idx := strings.Index(c, sep); idx > 0 {
+			c = strings.TrimSpace(c[:idx])
+		}
+	}
+	if c == "" {
+		return fallback
+	}
+	return c
+}
+
 // VisibleEntityColumns 返回表卡片在当前视图模式（常规/仅关键列）下展示的列集合及被折叠列数
 func VisibleEntityColumns(entity ERNode, compactColumns bool, linkedCols map[string]bool) ([]ERColumn, int) {
-	if !compactColumns {
-		return entity.Columns, 0
+	vis, hid, _ := VisibleEntityColumnsForAudience(entity, compactColumns, "developer", linkedCols)
+	return vis, hid
+}
+
+// VisibleEntityColumnsForAudience 按受众模式（developer / business）返回可见列、总隐藏列数及隐藏审计列数
+func VisibleEntityColumnsForAudience(entity ERNode, compactColumns bool, audienceMode string, linkedCols map[string]bool) (visible []ERColumn, hiddenTotal int, hiddenAudit int) {
+	isBusiness := strings.EqualFold(strings.TrimSpace(audienceMode), "business")
+	sourceCols := entity.Columns
+	if isBusiness {
+		nonAudit := make([]ERColumn, 0, len(entity.Columns))
+		for _, c := range entity.Columns {
+			if !c.IsPrimaryKey && !c.IsForeignKey && !linkedCols[strings.ToLower(c.Name)] && IsBoilerplateAuditColumn(c.Name) {
+				hiddenAudit++
+				continue
+			}
+			nonAudit = append(nonAudit, c)
+		}
+		if len(nonAudit) > 0 {
+			sourceCols = nonAudit
+		} else {
+			hiddenAudit = 0
+		}
 	}
-	filtered := make([]ERColumn, 0, len(entity.Columns))
-	for _, c := range entity.Columns {
-		if c.IsPrimaryKey || c.IsForeignKey || linkedCols[strings.ToLower(c.Name)] {
+
+	if !compactColumns {
+		return sourceCols, hiddenAudit, hiddenAudit
+	}
+	filtered := make([]ERColumn, 0, len(sourceCols))
+	for _, c := range sourceCols {
+		// 业务大白话视图下，除 PK/FK/连线列外同步保留带安全语义徽标（密/盲/脱/定/键）的核心业务字段
+		keepSemantic := isBusiness && len(c.SemanticTags) > 0
+		if c.IsPrimaryKey || c.IsForeignKey || linkedCols[strings.ToLower(c.Name)] || keepSemantic {
 			filtered = append(filtered, c)
 		}
 	}
-	if len(filtered) == 0 && len(entity.Columns) > 0 {
-		limit := min(len(entity.Columns), 4)
-		filtered = entity.Columns[:limit]
+	if len(filtered) == 0 && len(sourceCols) > 0 {
+		limit := min(len(sourceCols), 4)
+		filtered = sourceCols[:limit]
 	}
 	hidden := len(entity.Columns) - len(filtered)
 	if hidden < 0 {
 		hidden = 0
 	}
-	return filtered, hidden
+	return filtered, hidden, hiddenAudit
 }
 
-// EstimateERCardSize 唯一权威的表卡片宽高估算函数（同时供排版引擎、碰撞检测与纯 Go SVG 共享，计入备注与紧凑折叠提示行）
+// EstimateERCardSize 唯一权威的表卡片宽高估算函数（同时供排版引擎、碰撞检测与纯 Go SVG 共享，计入备注、业务模式与紧凑折叠提示行）
 func EstimateERCardSize(node SavedERNode, opts SavedEROptions, linkedCols map[string]bool) (width float64, height float64, colY map[string]float64) {
+	isBusiness := strings.EqualFold(strings.TrimSpace(opts.AudienceMode), "business")
 	w := float64(node.Width)
 	if w < 180 {
-		if opts.ShowComments {
+		if opts.ShowComments || isBusiness {
 			w = defaultCardWidthComments
 		} else {
 			w = defaultCardWidthCompact
@@ -199,24 +307,105 @@ func EstimateERCardSize(node SavedERNode, opts SavedEROptions, linkedCols map[st
 	if node.Collapsed {
 		return w, 34, colY
 	}
-	visibleCols, hiddenCount := VisibleEntityColumns(node.Entity, opts.CompactColumns, linkedCols)
+	visibleCols, hiddenCount, _ := VisibleEntityColumnsForAudience(node.Entity, opts.CompactColumns, opts.AudienceMode, linkedCols)
 	curY := 34.0 // 卡片标题栏
-	if opts.ShowComments && strings.TrimSpace(node.Entity.Comment) != "" {
-		curY += 22.0
-	}
-	for _, c := range visibleCols {
-		rowH := 23.0
-		if opts.ShowComments && strings.TrimSpace(c.Comment) != "" {
-			rowH = 36.0
+	if isBusiness {
+		// 业务大白话视图：表头显示中文业务名，紧跟 20px 物理表名副标签带，字段单行主显中文含义（25px）
+		curY += 20.0
+		for _, c := range visibleCols {
+			colY[strings.ToLower(c.Name)] = curY + 12.5
+			curY += 25.0
 		}
-		colY[strings.ToLower(c.Name)] = curY + 12.0
-		curY += rowH
+	} else {
+		if opts.ShowComments && strings.TrimSpace(node.Entity.Comment) != "" {
+			curY += 22.0
+		}
+		for _, c := range visibleCols {
+			rowH := 23.0
+			if opts.ShowComments && strings.TrimSpace(c.Comment) != "" {
+				rowH = 36.0
+			}
+			colY[strings.ToLower(c.Name)] = curY + 12.0
+			curY += rowH
+		}
 	}
 	if hiddenCount > 0 {
-		curY += 22.0 // 「已折叠 N 个普通列」底部提示栏
+		curY += 22.0 // 「已折叠 N 个普通/审计列」底部提示栏
+	}
+	if opts.ShowGuardrails {
+		if gs := ExtractTableGuardrails(node.Entity); len(gs) > 0 {
+			shown := min(len(gs), 2)
+			curY += 18.0 + float64(shown)*15.0 + 4.0
+		}
 	}
 	h := math.Max(52.0, curY+8.0)
 	return w, h, colY
+}
+
+// computeEnumCardLayout 统一计算枚举字典卡的自适应宽度（[248, 380]）、每行最多 2 行的软折行结果与总高度，
+// 确保布局包围盒 EstimateAnnotationSize 与 SVG/PNG 渲染 100% 几何一致。
+func computeEnumCardLayout(a SavedERAnnotation) (width float64, height float64, rowLines [][]string) {
+	w := float64(a.Width)
+	// 若未显式指定宽度或仍为旧版默认 248px，根据当前标题/目标列/码值与中文说明自适应拓宽至 [248, 380]
+	if w < 236 || w == 248 {
+		estW := 248.0
+		hdrUnits := DisplayWidth(defaultIfEmpty(a.Data.Title, "枚举字典")) + DisplayWidth(a.Data.TargetColumn)
+		if hdrW := math.Ceil(float64(hdrUnits)*6.6 + 56.0); hdrW > estW {
+			estW = hdrW
+		}
+		for _, it := range a.Data.EnumItems {
+			codeU := min(DisplayWidth(it.Code), 24)
+			lbl := it.Label
+			if it.Note != "" {
+				lbl += " · " + it.Note
+			}
+			lblU := min(DisplayWidth(lbl), 42)
+			rowW := math.Ceil(float64(codeU)*6.6 + float64(lblU)*6.0 + 40.0)
+			if rowW > estW {
+				estW = rowW
+			}
+		}
+		if estW > 380 {
+			estW = 380
+		}
+		w = estW
+	}
+
+	availPx := math.Max(140.0, w-34.0)
+	maxCodeUnits := max(10, int((availPx*0.44)/6.6))
+	rowLines = make([][]string, len(a.Data.EnumItems))
+	rowsH := 0.0
+	for i, it := range a.Data.EnumItems {
+		lbl := it.Label
+		if it.Note != "" {
+			lbl += " · " + it.Note
+		}
+		codeTxt := ClipDisplayText(it.Code, maxCodeUnits)
+		usedCodePx := float64(DisplayWidth(codeTxt)) * 6.6
+		remLblPx := math.Max(64.0, availPx-usedCodePx)
+		maxLblUnits := max(8, int(remLblPx/6.0))
+		wrapped := WrapDisplayText(lbl, maxLblUnits)
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		} else if len(wrapped) > 2 {
+			wrapped = []string{wrapped[0], ClipDisplayText(strings.Join(wrapped[1:], ""), maxLblUnits)}
+		}
+		rowLines[i] = wrapped
+		if len(wrapped) >= 2 {
+			rowsH += 36.0
+		} else {
+			rowsH += 22.0
+		}
+	}
+	if len(a.Data.EnumItems) == 0 {
+		rowsH = 22.0
+	}
+	estH := 34.0 + rowsH + 10.0
+	h := float64(a.Height)
+	if h < estH {
+		h = estH
+	}
+	return w, h, rowLines
 }
 
 // EstimateAnnotationSize 返回标注节点（分组框/便签/图形/枚举字典卡）的规范宽高
@@ -242,34 +431,8 @@ func EstimateAnnotationSize(a SavedERAnnotation) (float64, float64) {
 			}
 		}
 	case "enumCard":
-		if w < 236 {
-			// 短枚举维持精确 248px（零偏移）；长枚举码+中文说明自动拓宽至 [248, 360] 避免左右列挤压
-			estW := 248.0
-			for _, it := range a.Data.EnumItems {
-				codeU := min(DisplayWidth(it.Code), 20)
-				lbl := it.Label
-				if it.Note != "" {
-					lbl += " · " + it.Note
-				}
-				lblU := min(DisplayWidth(lbl), 28)
-				rowW := math.Ceil(float64(codeU)*6.6 + float64(lblU)*6.0 + 38.0)
-				if rowW > estW {
-					estW = rowW
-				}
-			}
-			if estW > 360 {
-				estW = 360
-			}
-			w = estW
-		}
-		rowCount := len(a.Data.EnumItems)
-		if rowCount < 1 {
-			rowCount = 1
-		}
-		est := 34.0 + float64(rowCount)*22.0 + 12.0
-		if h < est {
-			h = est
-		}
+		ew, eh, _ := computeEnumCardLayout(a)
+		return ew, eh
 	default: // textNote
 		fs := 13.0
 		switch strings.ToLower(strings.TrimSpace(a.Data.FontSize)) {
@@ -1024,22 +1187,42 @@ func AnalyzeERDiagnostics(payload SavedERPayload, truncatedTables int, warnings,
 		minY = math.Min(minY, r.Y)
 		maxX = math.Max(maxX, r.X+r.Width)
 		maxY = math.Max(maxY, r.Y+r.Height)
+		if a.Type == "enumCard" && len(a.Data.EnumItems) == 0 {
+			diag.Warnings = append(diag.Warnings, fmt.Sprintf("枚举字典卡 %q (%s) 的 enum_items 为空，可能因误覆盖或尚未填写码值导致渲染为空白卡", defaultIfEmpty(a.Data.Title, a.ID), a.ID))
+		}
 		if a.Type != "groupZone" {
 			fgRects = append(fgRects, r)
-		} else if len(a.Data.Members) > 0 {
-			// 检测声明成员是否溢出分组框边界
-			for _, m := range a.Data.Members {
-				mr, ok := rectByID[m]
-				if !ok {
-					continue
+		} else {
+			if len(a.Data.Members) == 0 {
+				diag.Warnings = append(diag.Warnings, fmt.Sprintf("分组框 %q (%s) 未关联任何 members 成员表", defaultIfEmpty(a.Data.Title, a.ID), a.ID))
+			}
+			// 检测窄分组框标题栏内左标题与右描述是否拥挤
+			if strings.TrimSpace(a.Data.Description) != "" {
+				titleX := 26.0
+				if strings.EqualFold(a.Data.ZoneStyle, "lane") {
+					titleX = 16.0
 				}
-				if mr.X < r.X+4 || mr.Y < r.Y+28 || mr.X+mr.Width > r.X+r.Width-4 || mr.Y+mr.Height > r.Y+r.Height-4 {
-					diag.GroupOverflows = append(diag.GroupOverflows, ERGroupOverflowIssue{
-						GroupID:    a.ID,
-						GroupTitle: a.Data.Title,
-						MemberID:   m,
-						Suggestion: fmt.Sprintf("可增大分组 %q 尺寸或对分组启用 auto_fit（移除显式宽高覆盖）", a.Data.Title),
-					})
+				titlePx := float64(DisplayWidth(defaultIfEmpty(a.Data.Title, "业务分组"))) * 6.8
+				remPx := r.Width - titleX - 12.0 - titlePx - 14.0
+				if remPx < 72.0 {
+					diag.Warnings = append(diag.Warnings, fmt.Sprintf("分组框 %q 宽度 (%.0fpx) 较窄，标题栏剩余 %.0fpx 不足展示右侧描述，SVG/PNG 导出时将自动隐藏右侧描述防撞字", defaultIfEmpty(a.Data.Title, a.ID), r.Width, math.Max(0, remPx)))
+				}
+			}
+			if len(a.Data.Members) > 0 {
+				// 检测声明成员是否溢出分组框边界
+				for _, m := range a.Data.Members {
+					mr, ok := rectByID[m]
+					if !ok {
+						continue
+					}
+					if mr.X < r.X+4 || mr.Y < r.Y+28 || mr.X+mr.Width > r.X+r.Width-4 || mr.Y+mr.Height > r.Y+r.Height-4 {
+						diag.GroupOverflows = append(diag.GroupOverflows, ERGroupOverflowIssue{
+							GroupID:    a.ID,
+							GroupTitle: a.Data.Title,
+							MemberID:   m,
+							Suggestion: fmt.Sprintf("可增大分组 %q 尺寸或对分组启用 auto_fit（移除显式宽高覆盖）", a.Data.Title),
+						})
+					}
 				}
 			}
 		}
@@ -1439,4 +1622,315 @@ func PlaceAnnotationsCollisionFree(
 			curX = cand.X + w + 36.0
 		}
 	}
+}
+
+// AutoFixOverlaps 最小扰动局部防重叠微调：在不打乱人工排好表骨架的前提下，
+// 优先重算成员分组框、推开重叠的表卡片，并对碰撞/压标题/骑墙的标注（enumCard/textNote/shapeBadge）做局部螺旋空位归位。
+func AutoFixOverlaps(payload *SavedERPayload, primaryDatabase, defaultSchema string) int {
+	if payload == nil {
+		return 0
+	}
+	moved := 0
+	nodeIdxByID := make(map[string]int, len(payload.Nodes))
+	for i, n := range payload.Nodes {
+		nodeIdxByID[n.ID] = i
+	}
+	annoIdxByID := make(map[string]int, len(payload.Annotations))
+	for i, a := range payload.Annotations {
+		annoIdxByID[a.ID] = i
+	}
+
+	// 1. 先迭代推开彼此重叠的表卡片（含组内因大白话/防呆增高而纵向碰头的表），确保每张表落定后再算分组包框
+	for pass := 0; pass < 12; pass++ {
+		rectByID := BuildElementRectMap(*payload)
+		passMoved := false
+		for i := 0; i < len(payload.Nodes); i++ {
+			for j := i + 1; j < len(payload.Nodes); j++ {
+				ra := rectByID[payload.Nodes[i].ID]
+				rb := rectByID[payload.Nodes[j].ID]
+				ow := math.Min(ra.X+ra.Width, rb.X+rb.Width) - math.Max(ra.X, rb.X)
+				oh := math.Min(ra.Y+ra.Height, rb.Y+rb.Height) - math.Max(ra.Y, rb.Y)
+				if ow <= 2 || oh <= 2 {
+					continue
+				}
+				// 选择相对偏下或偏右的那张表做最小幅度平移
+				moverIdx := j
+				fixedRect := ra
+				moverRect := rb
+				if rb.Y < ra.Y || (math.Abs(rb.Y-ra.Y) <= 10 && rb.X < ra.X) {
+					moverIdx = i
+					fixedRect = rb
+					moverRect = ra
+				}
+				// 按较小推开距离选择向下或向右（注释/防呆增高场景优先向下推开保留列对齐）
+				dy := math.Ceil((fixedRect.Y + fixedRect.Height + 28.0) - moverRect.Y)
+				dx := math.Ceil((fixedRect.X + fixedRect.Width + 32.0) - moverRect.X)
+				if dy <= dx*1.25 {
+					payload.Nodes[moverIdx].Position.Y = math.Round(moverRect.Y + dy)
+				} else {
+					payload.Nodes[moverIdx].Position.X = math.Round(moverRect.X + dx)
+				}
+				moved++
+				passMoved = true
+				rectByID = BuildElementRectMap(*payload)
+			}
+		}
+		if !passMoved {
+			break
+		}
+	}
+
+	// 2. 重算所有分组框包框，并对发生跨组压盖（含压住下方分组 36px 标题栏）的非嵌套分组做刚性整体下推
+	AutoFitGroupZones(payload, nil)
+	moved += separateOverlappingGroupZones(payload)
+	AutoFitGroupZones(payload, nil)
+
+	// 3. 收集所有发生碰撞、压标题栏或骑墙跨压的非 groupZone 标注，仅重排这些“问题标注”，保护其余未冲突标注
+	diag := AnalyzeERDiagnostics(*payload, 0, nil, nil)
+	offendingAnnos := make(map[string]bool)
+	for _, ov := range diag.Overlaps {
+		if idx, ok := annoIdxByID[ov.NodeA]; ok && payload.Annotations[idx].Type != "groupZone" {
+			offendingAnnos[ov.NodeA] = true
+		}
+		if idx, ok := annoIdxByID[ov.NodeB]; ok && payload.Annotations[idx].Type != "groupZone" {
+			offendingAnnos[ov.NodeB] = true
+		}
+	}
+	for _, hc := range diag.GroupHeaderCollisions {
+		if idx, ok := annoIdxByID[hc.ElementID]; ok && payload.Annotations[idx].Type != "groupZone" {
+			offendingAnnos[hc.ElementID] = true
+		}
+	}
+	for _, bc := range diag.BorderCrossings {
+		if idx, ok := annoIdxByID[bc.ElementID]; ok && payload.Annotations[idx].Type != "groupZone" {
+			offendingAnnos[bc.ElementID] = true
+		}
+	}
+
+	if len(offendingAnnos) > 0 {
+		pinnedAnnos := make(map[string]bool, len(payload.Annotations))
+		relPlaceAnno := make(map[string]RelativePlacement)
+		attachTargetByAnno := make(map[string][2]string)
+
+		// 反查附着批注边
+		attachedTableByAnno := make(map[string]string)
+		for _, e := range payload.Edges {
+			if e.Data.Origin != "annotation" {
+				continue
+			}
+			if _, ok := nodeIdxByID[e.Target]; ok {
+				attachedTableByAnno[e.Source] = e.Target
+			} else if _, ok := nodeIdxByID[e.Source]; ok {
+				attachedTableByAnno[e.Target] = e.Source
+			}
+		}
+
+		for i := range payload.Annotations {
+			a := &payload.Annotations[i]
+			if a.Type == "groupZone" {
+				continue
+			}
+			if !offendingAnnos[a.ID] {
+				pinnedAnnos[a.ID] = true
+				continue
+			}
+			moved++
+			if tgtID, ok := attachedTableByAnno[a.ID]; ok {
+				attachTargetByAnno[a.ID] = [2]string{tgtID, a.Data.TargetColumn}
+				relPlaceAnno[a.ID] = RelativePlacement{Near: tgtID, Side: "right", Gap: 44}
+			} else {
+				a.Position = ERPosition{X: 0, Y: 0}
+			}
+		}
+		PlaceAnnotationsCollisionFree(payload, pinnedAnnos, relPlaceAnno, attachTargetByAnno, primaryDatabase, defaultSchema, true)
+		AutoFitGroupZones(payload, nil)
+		// 标注重新归位后若撑大所属分组，再复核一次刚性分组防压盖，确保零 header_collision
+		if extra := separateOverlappingGroupZones(payload); extra > 0 {
+			moved += extra
+			AutoFitGroupZones(payload, nil)
+		}
+	}
+
+	return moved
+}
+
+// separateOverlappingGroupZones 检测彼此重叠的非嵌套分组框，将偏下分组连同其成员表及附着标注整体下推，避免组内卡片增高后压垮下方域。
+func separateOverlappingGroupZones(payload *SavedERPayload) int {
+	if payload == nil {
+		return 0
+	}
+	var groupIdxs []int
+	for i, a := range payload.Annotations {
+		if a.Type == "groupZone" && len(a.Data.Members) > 0 {
+			groupIdxs = append(groupIdxs, i)
+		}
+	}
+	if len(groupIdxs) < 2 {
+		return 0
+	}
+
+	nodeIdxByID := make(map[string]int, len(payload.Nodes))
+	for i, n := range payload.Nodes {
+		nodeIdxByID[n.ID] = i
+	}
+	annoIdxByID := make(map[string]int, len(payload.Annotations))
+	for i, a := range payload.Annotations {
+		annoIdxByID[a.ID] = i
+	}
+	// 建立表 -> 附着标注列表索引，整体平移分组时附着枚举卡/便签同步跟随
+	attachedAnnosByTable := make(map[string][]int)
+	for _, e := range payload.Edges {
+		if e.Data.Origin != "annotation" {
+			continue
+		}
+		if _, okT := nodeIdxByID[e.Target]; okT {
+			if aIdx, okA := annoIdxByID[e.Source]; okA && payload.Annotations[aIdx].Type != "groupZone" {
+				attachedAnnosByTable[e.Target] = append(attachedAnnosByTable[e.Target], aIdx)
+			}
+		} else if _, okS := nodeIdxByID[e.Source]; okS {
+			if aIdx, okA := annoIdxByID[e.Target]; okA && payload.Annotations[aIdx].Type != "groupZone" {
+				attachedAnnosByTable[e.Source] = append(attachedAnnosByTable[e.Source], aIdx)
+			}
+		}
+	}
+
+	memberSets := make(map[int]map[string]bool, len(groupIdxs))
+	for _, gi := range groupIdxs {
+		ms := make(map[string]bool, len(payload.Annotations[gi].Data.Members))
+		for _, m := range payload.Annotations[gi].Data.Members {
+			ms[m] = true
+		}
+		memberSets[gi] = ms
+	}
+	isSubsetMembers := func(sub, sup map[string]bool) bool {
+		if len(sub) == 0 || len(sub) > len(sup) {
+			return false
+		}
+		for k := range sub {
+			if !sup[k] {
+				return false
+			}
+		}
+		return true
+	}
+
+	moved := 0
+	for pass := 0; pass < 10; pass++ {
+		AutoFitGroupZones(payload, nil)
+		// 按分组顶部 Y 升序（同 Y 按 X）扫描，确保级联下推单向收敛
+		sort.SliceStable(groupIdxs, func(i, j int) bool {
+			ai, aj := payload.Annotations[groupIdxs[i]], payload.Annotations[groupIdxs[j]]
+			if math.Abs(ai.Position.Y-aj.Position.Y) > 12 {
+				return ai.Position.Y < aj.Position.Y
+			}
+			return ai.Position.X < aj.Position.X
+		})
+		passMoved := false
+		for i := 0; i < len(groupIdxs); i++ {
+			gi := groupIdxs[i]
+			ga := payload.Annotations[gi]
+			wa, ha := EstimateAnnotationSize(ga)
+			for j := i + 1; j < len(groupIdxs); j++ {
+				gj := groupIdxs[j]
+				if isSubsetMembers(memberSets[gi], memberSets[gj]) || isSubsetMembers(memberSets[gj], memberSets[gi]) {
+					continue
+				}
+				gb := payload.Annotations[gj]
+				wb, hb := EstimateAnnotationSize(gb)
+				ow := math.Min(ga.Position.X+wa, gb.Position.X+wb) - math.Max(ga.Position.X, gb.Position.X)
+				oh := math.Min(ga.Position.Y+ha, gb.Position.Y+hb) - math.Max(ga.Position.Y, gb.Position.Y)
+				if ow <= 4 || oh <= 4 {
+					continue
+				}
+				// 预留 44px 跨组安全间距（彻底清空下方分组 36px 标题栏 + 视觉留白）
+				dy := math.Ceil((ga.Position.Y + ha + 44.0) - gb.Position.Y)
+				if dy <= 0 {
+					continue
+				}
+				// 将下方分组 gj 的所有成员表与归属附着标注同步整体下推 dy
+				shiftedNode := make(map[int]bool)
+				shiftedAnno := make(map[int]bool)
+				for _, mid := range gb.Data.Members {
+					if ni, ok := nodeIdxByID[mid]; ok && !shiftedNode[ni] {
+						payload.Nodes[ni].Position.Y = math.Round(payload.Nodes[ni].Position.Y + dy)
+						shiftedNode[ni] = true
+						for _, ai := range attachedAnnosByTable[mid] {
+							if !shiftedAnno[ai] {
+								payload.Annotations[ai].Position.Y = math.Round(payload.Annotations[ai].Position.Y + dy)
+								shiftedAnno[ai] = true
+							}
+						}
+					} else if ai, ok := annoIdxByID[mid]; ok && payload.Annotations[ai].Type != "groupZone" && !shiftedAnno[ai] {
+						payload.Annotations[ai].Position.Y = math.Round(payload.Annotations[ai].Position.Y + dy)
+						shiftedAnno[ai] = true
+					}
+				}
+				payload.Annotations[gj].Position.Y = math.Round(gb.Position.Y + dy)
+				moved++
+				passMoved = true
+				break
+			}
+			if passMoved {
+				break
+			}
+		}
+		if !passMoved {
+			break
+		}
+	}
+	return moved
+}
+
+// cloneSavedERPayloadForExport 深拷贝画布快照以供无副作用导出排版（绝不污染原持久化画布坐标）
+func cloneSavedERPayloadForExport(p SavedERPayload) SavedERPayload {
+	out := p
+	out.Nodes = make([]SavedERNode, len(p.Nodes))
+	copy(out.Nodes, p.Nodes)
+	out.Edges = make([]SavedEREdge, len(p.Edges))
+	copy(out.Edges, p.Edges)
+	out.Annotations = make([]SavedERAnnotation, len(p.Annotations))
+	for i, a := range p.Annotations {
+		cp := a
+		if len(a.Data.Members) > 0 {
+			cp.Data.Members = append([]string(nil), a.Data.Members...)
+		}
+		if len(a.Data.EnumItems) > 0 {
+			cp.Data.EnumItems = append([]EREnumItem(nil), a.Data.EnumItems...)
+		}
+		out.Annotations[i] = cp
+	}
+	return out
+}
+
+// PreparePayloadForVisualExport 将导出时的有效视图开关（audience_mode / show_guardrails / show_row_counts）同步写入临时画布副本，
+// 确保 SVG 渲染与 visual_audit 碰撞检测严格共用同一卡片高度基准；当业务视图展开安全列或防呆红线导致卡片增高发生压盖时，
+// 自动在副本上做零副作用局部下推（不改动主画布保存坐标）。
+func PreparePayloadForVisualExport(
+	payload SavedERPayload,
+	audienceMode string,
+	showGuardrails, showRowCounts bool,
+	primaryDB, defaultSch string,
+) SavedERPayload {
+	out := cloneSavedERPayloadForExport(payload)
+	effAud := strings.TrimSpace(audienceMode)
+	if effAud != "" {
+		out.Options.AudienceMode = effAud
+	}
+	if showGuardrails {
+		out.Options.ShowGuardrails = true
+	}
+	if showRowCounts {
+		out.Options.ShowRowCounts = true
+	}
+	isBusiness := strings.EqualFold(strings.TrimSpace(out.Options.AudienceMode), "business")
+	if isBusiness || out.Options.ShowGuardrails {
+		diag := AnalyzeERDiagnostics(out, 0, nil, nil)
+		if len(diag.Overlaps) > 0 || len(diag.GroupOverflows) > 0 || len(diag.GroupHeaderCollisions) > 0 || len(diag.BorderCrossings) > 0 {
+			AutoFixOverlaps(&out, primaryDB, defaultSch)
+			for i := range out.Edges {
+				OptimizeEdgeHandles(&out.Edges[i], out, "auto", "auto")
+			}
+		}
+	}
+	return out
 }

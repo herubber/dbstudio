@@ -537,8 +537,29 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
   const [lintReport, setLintReport] = useState<ERLintReport | null>(null);
   const [lintLoading, setLintLoading] = useState(false);
   const [lintSeverityFilter, setLintSeverityFilter] = useState<'all' | 'error' | 'warning' | 'info'>('all');
+  const [autoPlayingScenarioId, setAutoPlayingScenarioId] = useState<string | null>(null);
   const getActivePayloadRef = useRef(getActivePayload);
   getActivePayloadRef.current = getActivePayload;
+
+  // 故事板自动播放导览定时器（每 2.8 秒自动推进聚光灯与行级 Diff 高亮）
+  useEffect(() => {
+    if (!autoPlayingScenarioId) return;
+    if (autoPlayingScenarioId !== activeScenarioId) {
+      setAutoPlayingScenarioId(null);
+      return;
+    }
+    const sc = scenarios.find((s) => s.id === autoPlayingScenarioId);
+    const stepLen = sc?.steps?.length ?? 0;
+    if (stepLen <= 1) {
+      setAutoPlayingScenarioId(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const curIdx = useERScenarioStore.getState().tabs[tabId]?.activeStepIndex ?? -1;
+      setActiveStepIndex(tabId, (curIdx + 1) % stepLen);
+    }, 2800);
+    return () => window.clearInterval(timer);
+  }, [autoPlayingScenarioId, activeScenarioId, scenarios, tabId, setActiveStepIndex]);
 
   // 仅基于表/列/注释/索引/连线结构生成签名：拖拽节点坐标 0 触发规范体检请求，保障 60fps
   const lintStructSig = useMemo(() => {
@@ -562,6 +583,9 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
     if (payload.nodes.length === 0) {
       setLintReport({
         score: 100,
+        integrity_score: 100,
+        doc_score: 100,
+        index_score: 100,
         error_count: 0,
         warning_count: 0,
         info_count: 0,
@@ -1451,23 +1475,55 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                               </div>
                             )}
 
-                            {/* 分步演练故事板步进条（若该用例配有 steps[]） */}
+                            {/* 分步演练故事板步进条（若该用例配有 steps[]，支持自动播放与红盾物理拦截凭证卡） */}
                             {(sc.steps?.length ?? 0) > 0 && (() => {
                               const steps = sc.steps!;
                               const inStepMode = activeStepIndex !== null && activeStepIndex >= 0 && activeStepIndex < steps.length;
                               const curStep = inStepMode ? steps[activeStepIndex!] : null;
+                              const isCurBlocked = curStep?.step_kind === 'blocked';
+                              const isAutoPlaying = autoPlayingScenarioId === sc.id;
                               return (
-                                <div className="p-2.5 rounded-lg border border-sky-400/45 bg-sky-500/[0.08] space-y-2">
+                                <div
+                                  className={`p-2.5 rounded-lg border space-y-2 ${
+                                    isCurBlocked
+                                      ? 'border-rose-400/60 bg-rose-500/[0.10]'
+                                      : 'border-sky-400/45 bg-sky-500/[0.08]'
+                                  }`}
+                                >
                                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                                    <span className="font-semibold text-sky-200 inline-flex items-center gap-1">
-                                      <ListOrdered className="w-3.5 h-3.5 text-sky-400" />
+                                    <span className={`font-semibold inline-flex items-center gap-1 ${isCurBlocked ? 'text-rose-200' : 'text-sky-200'}`}>
+                                      <ListOrdered className={`w-3.5 h-3.5 ${isCurBlocked ? 'text-rose-400' : 'text-sky-400'}`} />
                                       分步演练故事板 ({inStepMode ? `${activeStepIndex! + 1}/${steps.length}` : `${steps.length} 步`})
                                     </span>
                                     <div className="flex items-center gap-1">
+                                      {steps.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isAutoPlaying) {
+                                              setAutoPlayingScenarioId(null);
+                                            } else {
+                                              if (!inStepMode) setActiveStepIndex(tabId, 0);
+                                              setAutoPlayingScenarioId(sc.id);
+                                            }
+                                          }}
+                                          className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                                            isAutoPlaying
+                                              ? 'border-amber-400/60 bg-amber-500/25 text-amber-200'
+                                              : 'border-sky-400/35 text-sky-200 hover:bg-sky-500/20'
+                                          }`}
+                                          title="每 2.8 秒自动切换下一步聚光灯与数据行 Diff"
+                                        >
+                                          {isAutoPlaying ? '暂停' : '自动播放'}
+                                        </button>
+                                      )}
                                       {inStepMode && (
                                         <button
                                           type="button"
-                                          onClick={() => setActiveStepIndex(tabId, null)}
+                                          onClick={() => {
+                                            setAutoPlayingScenarioId(null);
+                                            setActiveStepIndex(tabId, null);
+                                          }}
                                           className="px-1.5 py-0.5 rounded border border-sky-400/35 text-[10px] text-sky-200 hover:bg-sky-500/20 cursor-pointer"
                                         >
                                           全览
@@ -1476,7 +1532,10 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                                       <button
                                         type="button"
                                         disabled={!inStepMode || activeStepIndex! <= 0}
-                                        onClick={() => setActiveStepIndex(tabId, Math.max(0, (activeStepIndex ?? 0) - 1))}
+                                        onClick={() => {
+                                          setAutoPlayingScenarioId(null);
+                                          setActiveStepIndex(tabId, Math.max(0, (activeStepIndex ?? 0) - 1));
+                                        }}
                                         className="p-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
                                         title="上一步"
                                       >
@@ -1484,12 +1543,13 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          setAutoPlayingScenarioId(null);
                                           setActiveStepIndex(
                                             tabId,
                                             inStepMode ? Math.min(steps.length - 1, activeStepIndex! + 1) : 0,
-                                          )
-                                        }
+                                          );
+                                        }}
                                         disabled={inStepMode && activeStepIndex! >= steps.length - 1}
                                         className="px-1.5 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 text-sky-100 text-[10px] inline-flex items-center gap-0.5 disabled:opacity-35 cursor-pointer"
                                       >
@@ -1502,18 +1562,27 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                                   <div className="flex flex-wrap gap-1">
                                     {steps.map((st, sIdx) => {
                                       const isCur = inStepMode && activeStepIndex === sIdx;
+                                      const isBlk = st.step_kind === 'blocked';
                                       return (
                                         <button
                                           key={sIdx}
                                           type="button"
-                                          onClick={() => setActiveStepIndex(tabId, isCur ? null : sIdx)}
+                                          onClick={() => {
+                                            setAutoPlayingScenarioId(null);
+                                            setActiveStepIndex(tabId, isCur ? null : sIdx);
+                                          }}
                                           title={st.title}
                                           className={`px-2 py-0.5 rounded-full text-[10px] font-medium border cursor-pointer transition-colors ${
                                             isCur
-                                              ? 'bg-sky-500 border-sky-400 text-white'
-                                              : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-sky-400/60'
+                                              ? isBlk
+                                                ? 'bg-rose-500 border-rose-400 text-white'
+                                                : 'bg-sky-500 border-sky-400 text-white'
+                                              : isBlk
+                                                ? 'bg-rose-500/10 border-rose-400/45 text-rose-300 hover:border-rose-400'
+                                                : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-sky-400/60'
                                           }`}
                                         >
+                                          {isBlk ? '[拦截] ' : ''}
                                           {sIdx + 1}. {st.title.length > 16 ? `${st.title.slice(0, 16)}…` : st.title}
                                         </button>
                                       );
@@ -1521,10 +1590,22 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                                   </div>
 
                                   {curStep && (
-                                    <div className="pt-1 border-t border-sky-400/25 space-y-1 text-[11px]">
+                                    <div className={`pt-1 border-t space-y-1.5 text-[11px] ${isCurBlocked ? 'border-rose-400/30' : 'border-sky-400/25'}`}>
                                       <div className="font-semibold text-[var(--text-primary)]">{curStep.title}</div>
                                       {curStep.note && (
                                         <div className="text-[var(--text-secondary)] leading-relaxed">{curStep.note}</div>
+                                      )}
+                                      {isCurBlocked && (
+                                        <div className="p-2 rounded-md border border-rose-400/50 bg-rose-950/35 space-y-1">
+                                          <div className="text-[10.5px] font-semibold text-rose-300">
+                                            已被数据库物理拦截 · 规则：{curStep.blocked_rule || '物理约束'}
+                                          </div>
+                                          {curStep.blocked_error && (
+                                            <div className="text-[10px] font-mono-code text-rose-200/80 break-all">
+                                              {curStep.blocked_error}
+                                            </div>
+                                          )}
+                                        </div>
                                       )}
                                       {(curStep.focus_tables?.length ?? 0) > 0 && (
                                         <div className="flex flex-wrap gap-1 pt-0.5">
@@ -2171,7 +2252,8 @@ export const ERInspectorDrawer = memo(function ERInspectorDrawer({
                   <div>模型规范健康分（9 项规则）</div>
                   {lintReport && (
                     <div className="text-[10px] text-[var(--text-muted)]">
-                      表注释 {lintReport.summary.commented_tables}/{lintReport.summary.checked_tables} · 列注释{' '}
+                      结构 {lintReport.integrity_score} · 文档 {lintReport.doc_score} · 索引 {lintReport.index_score} | 表注释{' '}
+                      {lintReport.summary.commented_tables}/{lintReport.summary.checked_tables} · 列注释{' '}
                       {lintReport.summary.commented_columns}/{lintReport.summary.total_columns}
                     </div>
                   )}

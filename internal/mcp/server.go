@@ -39,15 +39,15 @@ type ERChangeEvent struct {
 
 // Options MCP Server 运行策略配置
 type Options struct {
-	AllowWrite          bool                           // 是否显式放行数据库/连接写工具（save_connection / create_database_or_schema / execute_sql / apply_er_ddl），默认 false（业务库只读安全模式）
-	DisableERWrite      bool                           // 是否显式关闭 ER 图本地画布写工具（默认 false = 默认允许创建/修改/删除/回滚 ER 图，不动业务库）
-	AllowLocalPaths     bool                           // 是否允许普通成员在多账号模式下使用服务端本地 SQLite/PEM 文件路径（默认 false）
-	AllowedConnections  []string                       // 可选：仅暴露指定的 conn_id 白名单（为空表示允许全部可见连接）
-	Drivers             *driver.Registry               // 可选：数据库驱动注册表（用于 test_connection 与 save_connection 测活，为空时自动创建默认注册表）
-	Jobs                *job.Manager                   // 可选：共享外部注入的后台任务中心（备份/恢复/传输/数据同步统一调度）
-	Pipeline            *pipeline.Service              // 可选：共享外部注入的 7 合 1 数据搬运与受管备份服务
-	SchemaOps           *schemaops.Service             // 可选：共享外部注入的 SchemaOps 领域服务（为空时自动基于 sessions/catalog/store 构造）
-	Compare             *compare.Service               // 可选：共享外部注入的结构与数据比对服务（为空时自动基于 sessions/catalog 构造）
+	AllowWrite           bool                             // 是否显式放行数据库/连接写工具（save_connection / create_database_or_schema / execute_sql / apply_er_ddl），默认 false（业务库只读安全模式）
+	DisableERWrite       bool                             // 是否显式关闭 ER 图本地画布写工具（默认 false = 默认允许创建/修改/删除/回滚 ER 图，不动业务库）
+	AllowLocalPaths      bool                             // 是否允许普通成员在多账号模式下使用服务端本地 SQLite/PEM 文件路径（默认 false）
+	AllowedConnections   []string                         // 可选：仅暴露指定的 conn_id 白名单（为空表示允许全部可见连接）
+	Drivers              *driver.Registry                 // 可选：数据库驱动注册表（用于 test_connection 与 save_connection 测活，为空时自动创建默认注册表）
+	Jobs                 *job.Manager                     // 可选：共享外部注入的后台任务中心（备份/恢复/传输/数据同步统一调度）
+	Pipeline             *pipeline.Service                // 可选：共享外部注入的 7 合 1 数据搬运与受管备份服务
+	SchemaOps            *schemaops.Service               // 可选：共享外部注入的 SchemaOps 领域服务（为空时自动基于 sessions/catalog/store 构造）
+	Compare              *compare.Service                 // 可选：共享外部注入的结构与数据比对服务（为空时自动基于 sessions/catalog 构造）
 	EnforceMultiUser     func(ctx context.Context) bool   // 可选：返回当前是否启用多账号认证（供 HTTP /mcp 精准隔离成员私有连接与 ER 图）
 	DynamicAllowWrite    func(ctx context.Context) bool   // 可选：运行时动态读取全局默认数据库写开关
 	DynamicAllowERWrite  func(ctx context.Context) bool   // 可选：运行时动态读取全局默认 ER 画布写开关
@@ -98,10 +98,20 @@ func NewServer(
 			}
 		}
 	}
+	drvReg := opts.Drivers
+	if drvReg == nil {
+		drvReg = driver.NewDefaultRegistry()
+	}
 	opsSvc := opts.SchemaOps
 	if opsSvc == nil && (sessions != nil || store != nil) {
 		opsSvc = schemaops.NewService(sessions, cat, nil)
 		opsSvc.SetStore(store)
+	}
+	if opsSvc != nil {
+		opsSvc.SetDrivers(drvReg)
+		if dbaSvc != nil {
+			opsSvc.SetSQLExplainer(adaptDBAExplainer(dbaSvc))
+		}
 	}
 	cmpSvc := opts.Compare
 	if cmpSvc == nil && sessions != nil && cat != nil {
@@ -113,20 +123,16 @@ func NewServer(
 			cmpSvc.SetStore(store)
 		}
 	}
-	drvReg := opts.Drivers
-	if drvReg == nil {
-		drvReg = driver.NewDefaultRegistry()
-	}
 	allowER := opts.AllowWrite || !opts.DisableERWrite
 	return &Server{
-		store:               store,
-		drivers:             drvReg,
-		sessions:            sessions,
-		catalog:             cat,
-		dba:                 dbaSvc,
-		routines:            rtSvc,
-		jobs:                opts.Jobs,
-		pipeline:            opts.Pipeline,
+		store:                store,
+		drivers:              drvReg,
+		sessions:             sessions,
+		catalog:              cat,
+		dba:                  dbaSvc,
+		routines:             rtSvc,
+		jobs:                 opts.Jobs,
+		pipeline:             opts.Pipeline,
 		schemaOps:            opsSvc,
 		compare:              cmpSvc,
 		downloads:            NewDownloadTicketStore(opts.DataDir),
@@ -485,8 +491,8 @@ func (s *Server) HandleMessage(ctx context.Context, raw []byte) ([]byte, bool) {
 			res := s.callTool(ctx, tName, p.Arguments)
 			s.recordMCPToolAudit(ctx, tName, p.Arguments, res, time.Since(callStart).Milliseconds())
 			budget := maxMCPToolResponseBytes
-			if tName == "export_er_diagram" || tName == "export_data_dictionary" {
-				// 矢量 SVG、离线交互式 HTML 与完整 Markdown/数据字典允许最大 512KB；超 160KB 在 HTTP 模式下会自动切换票据下载，若仍超硬限绝不硬砍半截文件
+			if tName == "export_er_diagram" || tName == "export_data_dictionary" || tName == "diff_er_diagrams" || tName == "visualize_sql_on_er" {
+				// 矢量 SVG、离线交互式 HTML 与完整 Markdown/数据字典/视觉 Diff/SQL 叠加图允许最大 512KB；超 160KB 在 HTTP 模式下会自动切换票据下载，若仍超硬限绝不硬砍半截文件
 				budget = 512 * 1024
 			}
 			result = enforceToolResultBudgetForTool(tName, res, budget)
@@ -731,4 +737,47 @@ func marshalRPC(resp JSONRPCResponse) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(resp)
 	return bytes.TrimRight(buf.Bytes(), "\n")
+}
+
+func convertDBAPlanNode(n dba.PlanNode) schemaops.SQLPlanNode {
+	out := schemaops.SQLPlanNode{
+		ID:            n.ID,
+		Operation:     n.Operation,
+		Relation:      n.Relation,
+		IndexName:     n.IndexName,
+		Cost:          n.Cost,
+		CostPct:       n.CostPct,
+		ActualTimeMs:  n.ActualTimeMs,
+		TimePct:       n.TimePct,
+		EstimatedRows: n.EstimatedRows,
+		ActualRows:    n.ActualRows,
+		Filter:        n.Filter,
+		Extra:         n.Extra,
+		RiskLevel:     n.RiskLevel,
+		Children:      make([]schemaops.SQLPlanNode, len(n.Children)),
+	}
+	for i, ch := range n.Children {
+		out.Children[i] = convertDBAPlanNode(ch)
+	}
+	return out
+}
+
+func adaptDBAExplainer(d *dba.Service) schemaops.SQLExplainFunc {
+	if d == nil {
+		return nil
+	}
+	return func(ctx context.Context, connID, database, sqlText string, analyze bool, timeoutMs int) (*schemaops.SQLPlanNode, string, []string, error) {
+		rep, err := d.Explain(ctx, dba.ExplainRequest{
+			ConnID:    connID,
+			Database:  database,
+			SQL:       sqlText,
+			Analyze:   analyze,
+			TimeoutMs: timeoutMs,
+		})
+		if err != nil {
+			return nil, "", nil, err
+		}
+		root := convertDBAPlanNode(rep.Root)
+		return &root, rep.Dialect, rep.Warnings, nil
+	}
 }

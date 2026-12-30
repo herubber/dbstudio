@@ -185,10 +185,11 @@ func ERAnnotationItemSchema() map[string]any {
 					"required": []string{"code", "label"},
 				},
 			},
-			"position": ERPositionSchema(),
-			"place":    ERRelativePlaceSchema(),
-			"width":    map[string]any{"type": "integer"},
-			"height":   map[string]any{"type": "integer"},
+			"clear_enum_items": map[string]any{"type": "boolean", "description": "局部更新已有 enumCard 时，仅在显式设为 true 时清空 enum_items（未传 enum_items 时默认保留原码值）"},
+			"position":         ERPositionSchema(),
+			"place":            ERRelativePlaceSchema(),
+			"width":            map[string]any{"type": "integer"},
+			"height":           map[string]any{"type": "integer"},
 		},
 		"required": []string{"type"},
 	}
@@ -204,6 +205,9 @@ func EROptionsSchema() map[string]any {
 			"edgeLabelMode":  map[string]any{"type": "string", "enum": []string{"compact", "full", "hidden"}},
 			"notation":       map[string]any{"type": "string", "enum": []string{"arrow", "crowsfoot"}},
 			"hideLegend":     map[string]any{"type": "boolean"},
+			"audienceMode":   map[string]any{"type": "string", "enum": []string{"developer", "business"}, "description": "视图受众模式：developer（默认研发视图）| business（大白话业务视图：中文表/列注释为主标题，自动折叠 is_del/insert_time 等通用审计列）"},
+			"showGuardrails": map[string]any{"type": "boolean", "description": "可选：是否在表卡片底部自动提炼展示数据库防呆红线（CHECK 约束、部分唯一索引与不可变/密文护栏）"},
+			"showRowCounts":  map[string]any{"type": "boolean", "description": "可选：是否在表头叠加目录估算体量与冷热分层角标（如 66.5万行·大表 / 1行·配置 / 只追加·审计）"},
 		},
 	}
 }

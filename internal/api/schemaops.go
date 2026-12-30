@@ -153,13 +153,18 @@ type ApplyERDDLHTTPResponse struct {
 type ExportERDiagramHTTPRequest struct {
 	DiagramID string `path:"diagram_id" doc:"要导出的已保存 ER 图 ID"`
 	Body      struct {
-		Format             string `json:"format" enum:"mermaid,svg,png,ddl,markdown,html,xlsx,docx" doc:"导出格式"`
+		Format             string `json:"format" enum:"mermaid,svg,png,ddl,markdown,html,deck_html,xlsx,docx,storyboard_svg,storyboard_png,storyboard_gif" doc:"导出格式"`
+		ZoomLevel          string `json:"zoom_level,omitempty" enum:"table,domain" doc:"视图层级：table(默认表级明细) | domain(L0 领域鸟瞰总览图)"`
 		TargetDialect      string `json:"target_dialect,omitempty" doc:"format=ddl 时的目标方言 ID"`
 		DDLScope           string `json:"ddl_scope,omitempty" enum:"draft_only,all" doc:"DDL 导出范围"`
-		Theme              string `json:"theme,omitempty" enum:"dark,light" doc:"SVG/PNG/HTML 导出主题"`
+		Theme              string `json:"theme,omitempty" enum:"dark,light" doc:"SVG/PNG/HTML/Deck/故事板导出主题"`
+		AudienceMode       string `json:"audience_mode,omitempty" enum:"developer,business" doc:"受众视图模式：developer(研发技术视图) | business(大白话业务视图)"`
+		ShowGuardrails     bool   `json:"show_guardrails,omitempty" doc:"是否在表卡片中自动提炼展示数据库防呆红线（CHECK / 部分唯一索引 / 不可变列）"`
+		ShowRowCounts      bool   `json:"show_row_counts,omitempty" doc:"是否在表头叠加实时估算行数与冷热分层角标（大表/配置/审计）"`
+		StepIndex          int    `json:"step_index,omitempty" doc:"可选（storyboard_svg/png 生效，1-based）：导出单步全宽高清聚焦大图"`
 		IncludeLegend      bool   `json:"include_legend,omitempty" doc:"是否在底部附带全语义矢量图例"`
 		IncludeVisualAudit bool   `json:"include_visual_audit,omitempty" doc:"是否附带几何与视觉自检报告"`
-		ScenarioID         string `json:"scenario_id,omitempty" doc:"可选：按指定业务场景 ID 或标题切片导出聚焦子图"`
+		ScenarioID         string `json:"scenario_id,omitempty" doc:"可选：按指定业务场景 ID 或标题切片导出聚焦子图或故事板"`
 		ViewID             string `json:"view_id,omitempty" doc:"可选：按指定单模型专题子视图 ID 或名称切片导出"`
 	}
 }
@@ -211,6 +216,7 @@ type UpsertERScenariosHTTPRequest struct {
 	Body      struct {
 		Scenarios []storage.ERScenario `json:"scenarios" doc:"待新增或按 ID/标题幂等更新的业务场景用例列表"`
 		DryRun    bool                 `json:"dry_run,omitempty" doc:"true 时仅做防漂移校验，不落盘"`
+		Patch     bool                 `json:"patch,omitempty" doc:"true 时按 ID/标题局部合并（未传的 markdown 等字段原样保留）"`
 	}
 }
 
@@ -311,6 +317,53 @@ type CompareERDiagramsHTTPRequest struct {
 
 type CompareERDiagramsHTTPResponse struct {
 	Body schemaops.ERDiagramCompareResult
+}
+
+type ExportERCompareDiffHTTPRequest struct {
+	Body struct {
+		LeftDiagramID   string `json:"left_diagram_id"`
+		RightDiagramID  string `json:"right_diagram_id,omitempty"`
+		LeftRevisionID  string `json:"left_revision_id,omitempty"`
+		RightRevisionID string `json:"right_revision_id,omitempty"`
+		TargetDialect   string `json:"target_dialect,omitempty"`
+		Format          string `json:"format" enum:"svg,png,docx,markdown"`
+		Theme           string `json:"theme,omitempty" enum:"dark,light"`
+		OnlyDiffs       bool   `json:"only_diffs,omitempty"`
+	}
+}
+
+type AuditERDataHTTPRequest struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图 ID"`
+	Body      schemaops.AuditERDataRequest
+}
+
+type AuditERDataHTTPResponse struct {
+	Body schemaops.AuditERDataResult
+}
+
+type VisualizeSQLOnERHTTPRequest struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图 ID"`
+	Body      schemaops.VisualizeSQLOnERRequest
+}
+
+type VisualizeSQLOnERHTTPResponse struct {
+	Body schemaops.VisualizeSQLOnERResult
+}
+
+type RecordScenarioDiffHTTPRequest struct {
+	Body schemaops.RecordScenarioDiffRequest
+}
+
+type RecordScenarioDiffHTTPResponse struct {
+	Body schemaops.RecordScenarioDiffResult
+}
+
+type PrecheckMigrationSQLHTTPRequest struct {
+	Body schemaops.PrecheckMigrationSQLRequest
+}
+
+type PrecheckMigrationSQLHTTPResponse struct {
+	Body schemaops.PrecheckMigrationSQLResult
 }
 
 func (s *Server) registerSchemaOpsRoutes() {
@@ -621,17 +674,28 @@ func (s *Server) registerSchemaOpsRoutes() {
 			return nil, mapHumaError(err)
 		}
 		scenarios, _ := s.store.ListERScenarios(ctx, rec.ID, access, true)
-		out, err := schemaops.ExportERDiagram(rec, schemaops.ExportERDiagramOptions{
+		exportOpts := schemaops.ExportERDiagramOptions{
 			Format:             req.Body.Format,
+			ZoomLevel:          req.Body.ZoomLevel,
 			TargetDialect:      core.DialectId(req.Body.TargetDialect),
 			DDLScope:           req.Body.DDLScope,
 			Theme:              req.Body.Theme,
+			AudienceMode:       req.Body.AudienceMode,
+			ShowGuardrails:     req.Body.ShowGuardrails,
+			ShowRowCounts:      req.Body.ShowRowCounts,
+			StepIndex:          req.Body.StepIndex,
 			IncludeLegend:      req.Body.IncludeLegend,
 			IncludeVisualAudit: req.Body.IncludeVisualAudit,
 			ScenarioID:         req.Body.ScenarioID,
 			ViewID:             req.Body.ViewID,
 			Scenarios:          scenarios,
-		})
+		}
+		var out schemaops.ERExportResult
+		if s.schemaOps != nil {
+			out, err = s.schemaOps.ExportERDiagramWithContext(ctx, rec, exportOpts, access)
+		} else {
+			out, err = schemaops.ExportERDiagram(rec, exportOpts)
+		}
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -669,7 +733,7 @@ func (s *Server) registerSchemaOpsRoutes() {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
 		}
 		access := s.erAccessContext(ctx)
-		res, err := s.schemaOps.UpsertERScenarios(ctx, req.DiagramID, req.Body.Scenarios, req.Body.DryRun, access)
+		res, err := s.schemaOps.UpsertERScenariosWithOptions(ctx, req.DiagramID, req.Body.Scenarios, req.Body.DryRun, req.Body.Patch, access)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -1015,5 +1079,110 @@ func (s *Server) registerSchemaOpsRoutes() {
 			return nil, mapHumaError(err)
 		}
 		return &DictionaryExportResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "exportERCompareDiff",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/compare/export",
+		Summary:     "将双 ER 图或跨历史版本结构差异导出为视觉 Diff 图（SVG/PNG）、Markdown 或 Word 变更评审单（DOCX）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *ExportERCompareDiffHTTPRequest) (*ExportERDiagramHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		cmp, err := s.schemaOps.DiffERDiagrams(ctx, schemaops.CompareERDiagramsRequest{
+			LeftDiagramID:   req.Body.LeftDiagramID,
+			RightDiagramID:  req.Body.RightDiagramID,
+			LeftRevisionID:  req.Body.LeftRevisionID,
+			RightRevisionID: req.Body.RightRevisionID,
+			TargetDialect:   req.Body.TargetDialect,
+		}, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		out, err := schemaops.ExportERCompareDiff(cmp, schemaops.ExportERCompareOptions{
+			Format:    req.Body.Format,
+			Theme:     req.Body.Theme,
+			OnlyDiffs: req.Body.OnlyDiffs,
+		})
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &ExportERDiagramHTTPResponse{Body: out}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auditERDataIntegrity",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/audit-data",
+		Summary:     "基于 ER 图弱关联边与枚举字典卡对真实数据库执行只读孤儿键与脏枚举值数据体检",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *AuditERDataHTTPRequest) (*AuditERDataHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		body := req.Body
+		body.DiagramID = req.DiagramID
+		res, err := s.schemaOps.AuditERDataIntegrity(ctx, body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &AuditERDataHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "visualizeSQLOnER",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/visualize-sql",
+		Summary:     "将只读 SQL 及执行计划（EXPLAIN / EXPLAIN ANALYZE）扫描顺序与风险直接叠加到 ER 切片图可视化",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *VisualizeSQLOnERHTTPRequest) (*VisualizeSQLOnERHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		body := req.Body
+		body.DiagramID = req.DiagramID
+		body.AllowLocalOutput = false
+		body.OutputPath = ""
+		res, err := s.schemaOps.VisualizeSQLOnER(ctx, body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &VisualizeSQLOnERHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "recordERScenarioDiff",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/scenarios/record-diff",
+		Summary:     "基于前后快照对比或回滚沙盒分步试跑 DML 自动录制 ER 业务场景行级变更 Diff",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *RecordScenarioDiffHTTPRequest) (*RecordScenarioDiffHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		res, err := s.schemaOps.RecordScenarioDiff(ctx, req.Body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &RecordScenarioDiffHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "precheckMigrationSQL",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/migration/precheck",
+		Summary:     "对迁移 SQL 脚本执行静态诊断、三层依赖影响面分析与回滚沙盒内目录自省前后 Diff 预检",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *PrecheckMigrationSQLHTTPRequest) (*PrecheckMigrationSQLHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		res, err := s.schemaOps.PrecheckMigrationSQL(ctx, req.Body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &PrecheckMigrationSQLHTTPResponse{Body: res}, nil
 	})
 }

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,18 +61,69 @@ func enforceToolResultBudgetForTool(toolName string, res CallToolResult, maxByte
 		return res
 	}
 
-	// 对结构化大产物导出（HTML/SVG/Markdown/DDL/数据字典），严禁直接按字节硬截断破坏闭合标签（如砍断 </html> 或非法 JSON）；
+	// 对结构化大产物导出（HTML/SVG/Markdown/DDL/数据字典/视觉对比/SQL叠加图），严禁直接按字节硬截断破坏闭合标签（如砍断 </html> 或非法 JSON）；
 	// 改为返回合法闭合的结构化错误 JSON，明确引导通过 output_path / delivery="ticket" / scenario_id / view_id 获取完整产物。
-	if toolName == "export_er_diagram" || toolName == "export_data_dictionary" {
+	if toolName == "export_er_diagram" || toolName == "export_data_dictionary" || toolName == "diff_er_diagrams" || toolName == "visualize_sql_on_er" {
 		errOut := toolJSON(map[string]any{
 			"error": map[string]any{
 				"code":    "EXPORT_TOO_LARGE_FOR_INLINE",
 				"message": fmt.Sprintf("%s 内联返回体（%d 字节）超出上下文硬上限（%s），为防止截断损坏文件结构已拒绝半截输出", toolName, total, formatBudgetLabel(maxBytes)),
-				"hint":    "请改用：1) 传入 output_path 直接落盘（本地 stdio 与 dbstudio mcp --remote 均支持本机直写，零 Token 消耗）；2) 远端原生 HTTP 模式传入 delivery=\"ticket\" 获取短期下载链接；3) 通过 tables / scenario_id / view_id 缩小范围。",
+				"hint":    "请改用：1) 传入 output_path 直接落盘（本地 stdio 与 dbstudio mcp --remote 均支持本机直写，零 Token 消耗）；2) 远端原生 HTTP 模式传入 delivery=\"ticket\" 获取短期下载链接；3) 通过 tables / scenario_id / view_id / include_ddl=false 缩小范围。",
 			},
 		})
 		errOut.IsError = true
 		return errOut
+	}
+
+	// 若文本主体本身是 JSON，绝不可按字节硬切腰斩为非法 JSON，改为返回 100% 合法闭合的结构化 JSON 截断信封，
+	// 携带原始字节数、按工具定制的缩小范围提示与前 4KB 预览片段。
+	label := formatBudgetLabel(maxBytes)
+	for _, b := range res.Content {
+		if b.Type != "text" {
+			continue
+		}
+		trimmed := strings.TrimSpace(b.Text)
+		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+			previewLimit := 3072
+			if previewLimit > len(b.Text) {
+				previewLimit = len(b.Text)
+			}
+			for previewLimit > 0 && !utf8.RuneStart(b.Text[previewLimit]) {
+				previewLimit--
+			}
+			hint := buildBudgetNarrowHint(toolName)
+			env := map[string]any{
+				"truncated":    true,
+				"error_code":   "RESPONSE_TOO_LARGE_FOR_INLINE",
+				"tool":         toolName,
+				"total_bytes":  total,
+				"limit_bytes":  maxBytes,
+				"budget_label": label,
+				"hint":         hint,
+				"preview":      b.Text[:previewLimit],
+			}
+			// 尝试提取顶层关键统计摘要键（如 count / summary / stats / validation / score），方便 Agent 无需重查即可规划分批参数
+			var top map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &top); err == nil {
+				meta := map[string]any{}
+				for _, k := range []string{"diagram_id", "count", "in_sync", "total_statement_count", "summary_text", "stats", "validation", "summary"} {
+					if v, ok := top[k]; ok {
+						meta[k] = v
+					}
+				}
+				if len(meta) > 0 {
+					env["metadata"] = meta
+				}
+			}
+			wrapped := toolJSON(env)
+			// 保留原有非文本块（如 image）
+			for _, orig := range res.Content {
+				if orig.Type != "text" {
+					wrapped.Content = append([]ContentBlock{orig}, wrapped.Content...)
+				}
+			}
+			return wrapped
+		}
 	}
 
 	budget := maxBytes
@@ -93,7 +145,6 @@ func enforceToolResultBudgetForTool(toolName string, res CallToolResult, maxByte
 		for cut > 0 && !utf8.RuneStart(b.Text[cut]) {
 			cut--
 		}
-		label := formatBudgetLabel(maxBytes)
 		suffix := fmt.Sprintf("\n\n...[truncated_by_%s_budget: 原始输出 %d 字节已超出 %s 上下文保护阈值，请通过 tables / search / limit / where 缩小查询范围]", strings.ToLower(label), len(b.Text), label)
 		clipped = append(clipped, ContentBlock{
 			Type: "text",
@@ -103,6 +154,23 @@ func enforceToolResultBudgetForTool(toolName string, res CallToolResult, maxByte
 	}
 	res.Content = clipped
 	return res
+}
+
+func buildBudgetNarrowHint(toolName string) string {
+	switch toolName {
+	case "list_er_scenarios":
+		return "请先设 include_detail=false 获取场景 ID 目录，再通过 scenario_ids=[\"scn-...\"] 按单/少数场景精准拉取全文。"
+	case "get_er_diagram":
+		return "请改用 view=\"summary\" 或 view=\"none\"（仅看 include_lint / include_diagnostics，且默认 lint_detail=\"compact\" 已折叠长缺注释列）。"
+	case "diff_er_with_db":
+		return "请先传 include_ddl=false 查看全部漂移表清单与语句计数，再通过 tables=[\"表名\"] 分批拉取具体 DDL。"
+	case "describe_table":
+		return "请改用 mode=\"compact\" 或通过 tables=[\"表1\",\"表2\"] 分批自省。"
+	case "run_readonly_sql", "run_readonly_batch":
+		return "请减小 limit、仅选择必要字段或增加 WHERE 条件分批查询。"
+	default:
+		return "请通过 tables / scenario_ids / view / include_detail=false / include_ddl=false / limit / search 等过滤参数缩小单次返回体积。"
+	}
 }
 
 func (s *Server) listPlatformReadToolsWithCaps(caps effectiveCapabilities) []Tool {
@@ -148,10 +216,10 @@ func (s *Server) listPlatformReadToolsWithCaps(caps effectiveCapabilities) []Too
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"conn_id":         map[string]any{"type": "string", "description": "连接 ID（必填）"},
-						"database":        map[string]any{"type": "string", "description": "可选数据库名"},
-						"schema":          map[string]any{"type": "string", "description": "可选模式名"},
-						"diagram_id":      map[string]any{"type": "string", "description": "可选：关联 ER 图 ID（自动叠加画布中的 logical 业务弱关联边与 column_tags 安全脱敏徽标）"},
+						"conn_id":           map[string]any{"type": "string", "description": "连接 ID（必填）"},
+						"database":          map[string]any{"type": "string", "description": "可选数据库名"},
+						"schema":            map[string]any{"type": "string", "description": "可选模式名"},
+						"diagram_id":        map[string]any{"type": "string", "description": "可选：关联 ER 图 ID（自动叠加画布中的 logical 业务弱关联边与 column_tags 安全脱敏徽标）"},
 						"anchor_table":      map[string]any{"type": "string", "description": "锚点起始表名（必填，支持 schema.table）"},
 						"anchor_key":        map[string]any{"type": "object", "description": "锚点记录主键/业务键映射（必填，支持复合键，如 {\"id\": \"925563146779615234\"}；注意：超出 JS 安全整数 2^53-1 的 64 位雪花 ID 强烈建议传字符串防止客户端浮点截断）"},
 						"max_hops":          map[string]any{"type": "integer", "description": "最大关联跳数（默认 1，硬上限 2）"},

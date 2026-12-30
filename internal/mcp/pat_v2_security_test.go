@@ -130,8 +130,13 @@ func TestPATV2_V1CompatEnvRulesAndReadOnlyReplicaBackup(t *testing.T) {
 	})
 	analystTools := h.srv.listToolsForContext(analystCtx)
 	fullTools := h.srv.listTools()
-	if len(analystTools) >= len(fullTools)/2+5 {
-		t.Fatalf("期望纯只读分析师工具集被显著裁剪（远低于全量 %d），实际暴露 %d", len(fullTools), len(analystTools))
+	if len(analystTools) >= len(fullTools)-15 {
+		t.Fatalf("期望纯只读分析师工具集被显著裁剪（全量 %d 应裁掉全部写/建模/运维/管理类工具），实际暴露 %d", len(fullTools), len(analystTools))
+	}
+	for _, tl := range analystTools {
+		if meta, ok := mcpToolAuditMeta[tl.Name]; ok && meta.Scope != storage.ScopeDBRead {
+			t.Fatalf("纯只读分析师不应看到非 db:read 工具: %s (scope=%s)", tl.Name, meta.Scope)
+		}
 	}
 	// EnvRules 将 prod 连接置 denied 后，list_connections 不应返回 prodConn
 	listRes := h.srv.callTool(analystCtx, "list_connections", map[string]any{})

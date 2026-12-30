@@ -94,6 +94,9 @@ func ERScenarioItemSchema() map[string]any {
 					"properties": map[string]any{
 						"title":              map[string]any{"type": "string", "description": "步骤标题（如：1. 创建待支付订单并冻结库存）"},
 						"note":               map[string]any{"type": "string", "description": "该步骤的演进要点说明"},
+						"step_kind":          map[string]any{"type": "string", "enum": []string{"normal", "blocked"}, "description": "可选：normal（默认正向流转）| blocked（反面教材步骤：已被数据库物理约束拦截，渲染为红盾拦截卡）"},
+						"blocked_rule":       map[string]any{"type": "string", "description": "可选（step_kind=blocked 时生效）：触发拦截的数据库约束名/唯一索引名"},
+						"blocked_error":      map[string]any{"type": "string", "description": "可选（step_kind=blocked 时生效）：数据库内核真实拒签错误摘要（SQLState + 简述）"},
 						"focus_tables":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "该步骤聚光灯高亮的表名或跨库自然键列表"},
 						"focus_columns":      map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "description": "可选：该步骤按表高亮展开的字段映射（如 {\"biz_order\": [\"order_no\", \"status\"]}）"},
 						"highlight_datasets": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：该步骤重点关联的 sample_datasets 下标（0-based）"},
@@ -646,6 +649,18 @@ func (s *Service) ListERScenariosWithValidation(
 	includeDetail bool,
 	access storage.ERDiagramAccessContext,
 ) ([]storage.ERScenario, ERScenarioValidationReport, error) {
+	return s.ListERScenariosFiltered(ctx, diagramID, nil, includeDetail, access)
+}
+
+// ListERScenariosFiltered 按可选 scenarioIDs（支持场景 ID 或忽略大小写精确标题）过滤列出场景用例与防漂移校验报告，
+// 避免多场景大图单次拉取突破 64KB 预算。
+func (s *Service) ListERScenariosFiltered(
+	ctx context.Context,
+	diagramID string,
+	scenarioIDs []string,
+	includeDetail bool,
+	access storage.ERDiagramAccessContext,
+) ([]storage.ERScenario, ERScenarioValidationReport, error) {
 	if s.store == nil {
 		return nil, ERScenarioValidationReport{}, core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
 	}
@@ -661,12 +676,32 @@ func (s *Service) ListERScenariosWithValidation(
 	if pErr != nil {
 		return nil, ERScenarioValidationReport{}, core.NewError(core.CodeInternal, pErr.Error(), pErr)
 	}
-	valReport := ValidateERScenarios(payload, rec.Database, rec.Schema, fullList)
+
+	targetList := fullList
+	if len(scenarioIDs) > 0 {
+		want := make(map[string]bool, len(scenarioIDs))
+		for _, raw := range scenarioIDs {
+			if k := strings.ToLower(strings.TrimSpace(raw)); k != "" {
+				want[k] = true
+			}
+		}
+		if len(want) > 0 {
+			filtered := make([]storage.ERScenario, 0, len(want))
+			for _, it := range fullList {
+				if want[strings.ToLower(strings.TrimSpace(it.ID))] || want[strings.ToLower(strings.TrimSpace(it.Title))] {
+					filtered = append(filtered, it)
+				}
+			}
+			targetList = filtered
+		}
+	}
+
+	valReport := ValidateERScenarios(payload, rec.Database, rec.Schema, targetList)
 	valReport.DiagramID = rec.ID
 
 	if !includeDetail {
-		slim := make([]storage.ERScenario, len(fullList))
-		for i, it := range fullList {
+		slim := make([]storage.ERScenario, len(targetList))
+		for i, it := range targetList {
 			it.Markdown = ""
 			it.SampleDatasets = []storage.ERScenarioSampleDataset{}
 			it.Steps = nil
@@ -674,7 +709,7 @@ func (s *Service) ListERScenariosWithValidation(
 		}
 		return slim, valReport, nil
 	}
-	return fullList, valReport, nil
+	return targetList, valReport, nil
 }
 
 // UpsertERScenarios 批量新增/更新场景用例（dryRun=true 时仅执行全量防漂移校验，零写库副作用）
@@ -683,6 +718,18 @@ func (s *Service) UpsertERScenarios(
 	diagramID string,
 	items []storage.ERScenario,
 	dryRun bool,
+	access storage.ERDiagramAccessContext,
+) (ERScenarioUpsertResult, error) {
+	return s.UpsertERScenariosWithOptions(ctx, diagramID, items, dryRun, false, access)
+}
+
+// UpsertERScenariosWithOptions 批量新增/更新场景用例，支持 patch=true 按 ID/标题局部合并（未传的 markdown/bindings/sample_datasets 原样保留，steps 按标题增量修补 row_highlights 等字段）
+func (s *Service) UpsertERScenariosWithOptions(
+	ctx context.Context,
+	diagramID string,
+	items []storage.ERScenario,
+	dryRun bool,
+	patch bool,
 	access storage.ERDiagramAccessContext,
 ) (ERScenarioUpsertResult, error) {
 	if s.store == nil {
@@ -697,8 +744,72 @@ func (s *Service) UpsertERScenarios(
 		return ERScenarioUpsertResult{}, core.NewError(core.CodeInternal, pErr.Error(), pErr)
 	}
 
+	effectiveItems := items
+	if patch && len(items) > 0 {
+		existingList, lErr := s.store.ListERScenarios(ctx, rec.ID, access, true)
+		if lErr != nil {
+			return ERScenarioUpsertResult{}, lErr
+		}
+		byID := make(map[string]storage.ERScenario, len(existingList))
+		byTitle := make(map[string]storage.ERScenario, len(existingList))
+		for _, ex := range existingList {
+			byID[strings.TrimSpace(ex.ID)] = ex
+			byTitle[strings.ToLower(strings.TrimSpace(ex.Title))] = ex
+		}
+		merged := make([]storage.ERScenario, 0, len(items))
+		for _, in := range items {
+			var prev storage.ERScenario
+			found := false
+			if idKey := strings.TrimSpace(in.ID); idKey != "" {
+				if p, ok := byID[idKey]; ok {
+					prev = p
+					found = true
+				}
+			}
+			if !found {
+				if tKey := strings.ToLower(strings.TrimSpace(in.Title)); tKey != "" {
+					if p, ok := byTitle[tKey]; ok {
+						prev = p
+						found = true
+					}
+				}
+			}
+			if !found {
+				merged = append(merged, in)
+				continue
+			}
+			out := prev
+			if t := strings.TrimSpace(in.Title); t != "" {
+				out.Title = t
+			}
+			if c := strings.TrimSpace(in.Category); c != "" {
+				out.Category = c
+			}
+			if in.SortOrder != 0 {
+				out.SortOrder = in.SortOrder
+			}
+			if len(in.Tags) > 0 {
+				out.Tags = in.Tags
+			}
+			if len(in.Bindings) > 0 {
+				out.Bindings = in.Bindings
+			}
+			if in.Markdown != "" {
+				out.Markdown = in.Markdown
+			}
+			if len(in.SampleDatasets) > 0 {
+				out.SampleDatasets = in.SampleDatasets
+			}
+			if len(in.Steps) > 0 {
+				out.Steps = mergeScenarioStepsPatch(prev.Steps, in.Steps)
+			}
+			merged = append(merged, out)
+		}
+		effectiveItems = merged
+	}
+
 	if dryRun {
-		targetList := items
+		targetList := effectiveItems
 		if len(targetList) == 0 {
 			// dry_run 且未传新场景时，直接对库内现有全部场景执行防漂移体检
 			targetList, err = s.store.ListERScenarios(ctx, rec.ID, access, true)
@@ -717,10 +828,10 @@ func (s *Service) UpsertERScenarios(
 		}, nil
 	}
 
-	if len(items) == 0 {
+	if len(effectiveItems) == 0 {
 		return ERScenarioUpsertResult{}, core.NewError(core.CodeBadRequest, "scenarios 列表不能为空", nil)
 	}
-	saved, updatedTs, err := s.store.UpsertERScenarios(ctx, rec.ID, items, access)
+	saved, updatedTs, err := s.store.UpsertERScenarios(ctx, rec.ID, effectiveItems, access)
 	if err != nil {
 		return ERScenarioUpsertResult{}, err
 	}
@@ -735,6 +846,44 @@ func (s *Service) UpsertERScenarios(
 		Scenarios:            saved,
 		Validation:           report,
 	}, nil
+}
+
+// mergeScenarioStepsPatch 按步骤标题增量修补分步故事板（例如仅追加 row_highlights 而不重发旧 note / focus_tables）
+func mergeScenarioStepsPatch(prevSteps, patchSteps []storage.ERScenarioStep) []storage.ERScenarioStep {
+	if len(prevSteps) == 0 {
+		return patchSteps
+	}
+	out := append([]storage.ERScenarioStep(nil), prevSteps...)
+	idxByTitle := make(map[string]int, len(out))
+	for i, st := range out {
+		idxByTitle[strings.ToLower(strings.TrimSpace(st.Title))] = i
+	}
+	for _, ps := range patchSteps {
+		key := strings.ToLower(strings.TrimSpace(ps.Title))
+		if idx, ok := idxByTitle[key]; ok {
+			cur := out[idx]
+			if strings.TrimSpace(ps.Note) != "" {
+				cur.Note = ps.Note
+			}
+			if len(ps.FocusTables) > 0 {
+				cur.FocusTables = ps.FocusTables
+			}
+			if len(ps.FocusColumns) > 0 {
+				cur.FocusColumns = ps.FocusColumns
+			}
+			if len(ps.HighlightDatasets) > 0 {
+				cur.HighlightDatasets = ps.HighlightDatasets
+			}
+			if len(ps.RowHighlights) > 0 {
+				cur.RowHighlights = ps.RowHighlights
+			}
+			out[idx] = cur
+		} else {
+			idxByTitle[key] = len(out)
+			out = append(out, ps)
+		}
+	}
+	return out
 }
 
 // DeleteERScenarios 批量删除指定 ER 图的场景用例

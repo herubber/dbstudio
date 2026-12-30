@@ -631,6 +631,134 @@
         ],
         "type": "object"
       },
+      "AuditERDataRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "check_enum_cards": {
+            "type": "boolean"
+          },
+          "check_logical_edges": {
+            "type": "boolean"
+          },
+          "check_physical_fks": {
+            "type": "boolean"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "ignore_values": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "respect_soft_delete": {
+            "type": "boolean"
+          },
+          "sample_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "diagram_id"
+        ],
+        "type": "object"
+      },
+      "AuditERDataResult": {
+        "additionalProperties": false,
+        "properties": {
+          "conn_id": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "diagram_name": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "edge_checks": {
+            "items": {
+              "$ref": "#/components/schemas/EREdgeOrphanCheckResult"
+            },
+            "type": "array"
+          },
+          "enum_checks": {
+            "items": {
+              "$ref": "#/components/schemas/EREnumDirtyCheckResult"
+            },
+            "type": "array"
+          },
+          "error_checks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "health_score": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "passed_checks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skipped_checks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_checks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "violated_checks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "diagram_id",
+          "diagram_name",
+          "conn_id",
+          "dialect",
+          "health_score",
+          "total_checks",
+          "passed_checks",
+          "violated_checks",
+          "skipped_checks",
+          "error_checks",
+          "edge_checks",
+          "enum_checks",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "AuditSummary": {
         "additionalProperties": false,
         "properties": {
@@ -1787,6 +1915,101 @@
         ],
         "type": "object"
       },
+      "ColumnImpactResult": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckDef"
+            },
+            "type": "array"
+          },
+          "column": {
+            "type": "string"
+          },
+          "column_exists": {
+            "type": "boolean"
+          },
+          "db_dependents": {
+            "items": {
+              "$ref": "#/components/schemas/DependentDBObject"
+            },
+            "type": "array"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "er_artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DependentERArtifact"
+            },
+            "type": "array"
+          },
+          "generated_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "incoming_fks": {
+            "items": {
+              "$ref": "#/components/schemas/ForeignKeyEdge"
+            },
+            "type": "array"
+          },
+          "indexes": {
+            "items": {
+              "$ref": "#/components/schemas/IndexDef"
+            },
+            "type": "array"
+          },
+          "is_primary_key": {
+            "type": "boolean"
+          },
+          "outgoing_fks": {
+            "items": {
+              "$ref": "#/components/schemas/ForeignKeyDef"
+            },
+            "type": "array"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dialect",
+          "table",
+          "column_exists",
+          "risk_level",
+          "summary",
+          "indexes",
+          "checks",
+          "generated_columns",
+          "outgoing_fks",
+          "incoming_fks",
+          "db_dependents",
+          "er_artifacts"
+        ],
+        "type": "object"
+      },
       "ColumnMapping": {
         "additionalProperties": false,
         "properties": {
@@ -1940,8 +2163,16 @@
             "description": "左侧基准 ER 图 ID",
             "type": "string"
           },
+          "left_revision_id": {
+            "description": "可选：左侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）",
+            "type": "string"
+          },
           "right_diagram_id": {
-            "description": "右侧对比 ER 图 ID",
+            "description": "右侧对比 ER 图 ID（同一图跨版本对比时可留空，自动复用 left_diagram_id）",
+            "type": "string"
+          },
+          "right_revision_id": {
+            "description": "可选：右侧指定历史修订 ID（来自 list_er_revisions；留空取当前最新版）",
             "type": "string"
           },
           "target_dialect": {
@@ -1950,8 +2181,7 @@
           }
         },
         "required": [
-          "left_diagram_id",
-          "right_diagram_id"
+          "left_diagram_id"
         ],
         "type": "object"
       },
@@ -4154,6 +4384,62 @@
         ],
         "type": "object"
       },
+      "DependentDBObject": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "confidence"
+        ],
+        "type": "object"
+      },
+      "DependentERArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "artifact_kind": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "diagram_name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "diagram_id",
+          "diagram_name",
+          "artifact_kind",
+          "title"
+        ],
+        "type": "object"
+      },
       "DiagnoseRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4449,6 +4735,9 @@
           },
           "border_style": {
             "type": "string"
+          },
+          "clear_enum_items": {
+            "type": "boolean"
           },
           "color": {
             "type": "string"
@@ -4772,6 +5061,9 @@
           "database": {
             "type": "string"
           },
+          "ddl_omitted": {
+            "type": "boolean"
+          },
           "diagram_id": {
             "type": "string"
           },
@@ -4784,11 +5076,20 @@
           "in_sync": {
             "type": "boolean"
           },
+          "migration_filename": {
+            "type": "string"
+          },
+          "migration_script": {
+            "type": "string"
+          },
           "planned_fk_diffs": {
             "items": {
               "$ref": "#/components/schemas/ERPlannedFKDiffItem"
             },
             "type": "array"
+          },
+          "sandbox_verification": {
+            "$ref": "#/components/schemas/ERMigrationSandboxInfo"
           },
           "schema": {
             "type": "string"
@@ -4810,6 +5111,10 @@
               "$ref": "#/components/schemas/ERTableDiffItem"
             },
             "type": "array"
+          },
+          "total_statement_count": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -5615,6 +5920,147 @@
         ],
         "type": "object"
       },
+      "EREdgeOrphanCheckResult": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sample_orphans": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "soft_delete_guard": {
+            "type": "string"
+          },
+          "source_column": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "violated",
+              "skipped",
+              "error"
+            ],
+            "type": "string"
+          },
+          "target_column": {
+            "type": "string"
+          },
+          "target_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "origin",
+          "source_table",
+          "source_column",
+          "target_table",
+          "target_column",
+          "status",
+          "sample_count"
+        ],
+        "type": "object"
+      },
+      "EREnumDirtyCheckResult": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "annotation_id": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string"
+          },
+          "dirty_values": {
+            "items": {
+              "$ref": "#/components/schemas/EREnumDirtySample"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "soft_delete_guard": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "violated",
+              "skipped",
+              "error"
+            ],
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotation_id",
+          "title",
+          "table",
+          "column",
+          "allowed_codes",
+          "status"
+        ],
+        "type": "object"
+      },
+      "EREnumDirtySample": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "count"
+        ],
+        "type": "object"
+      },
       "EREnumItem": {
         "additionalProperties": false,
         "properties": {
@@ -5676,8 +6122,12 @@
               "ddl",
               "markdown",
               "html",
+              "deck_html",
               "xlsx",
-              "docx"
+              "docx",
+              "storyboard_svg",
+              "storyboard_png",
+              "storyboard_gif"
             ],
             "type": "string"
           },
@@ -5858,6 +6308,10 @@
           },
           "table": {
             "type": "string"
+          },
+          "total_column_count": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -5872,11 +6326,23 @@
       "ERLintReport": {
         "additionalProperties": false,
         "properties": {
+          "doc_score": {
+            "format": "int64",
+            "type": "integer"
+          },
           "error_count": {
             "format": "int64",
             "type": "integer"
           },
+          "index_score": {
+            "format": "int64",
+            "type": "integer"
+          },
           "info_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "integrity_score": {
             "format": "int64",
             "type": "integer"
           },
@@ -5900,6 +6366,9 @@
         },
         "required": [
           "score",
+          "integrity_score",
+          "doc_score",
+          "index_score",
           "error_count",
           "warning_count",
           "info_count",
@@ -5941,6 +6410,60 @@
         ],
         "type": "object"
       },
+      "ERMigrationSandboxInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "executed": {
+            "type": "boolean"
+          },
+          "executed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_sql": {
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
+          "total_statements": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "executed",
+          "passed",
+          "rolled_back",
+          "executed_count",
+          "total_statements",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "ERNode": {
         "additionalProperties": false,
         "properties": {
@@ -5967,6 +6490,10 @@
           },
           "engine": {
             "type": "string"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
           },
           "foreign_keys": {
             "items": {
@@ -6492,6 +7019,12 @@
       "ERScenarioStep": {
         "additionalProperties": false,
         "properties": {
+          "blocked_error": {
+            "type": "string"
+          },
+          "blocked_rule": {
+            "type": "string"
+          },
           "focus_columns": {
             "additionalProperties": {
               "items": {
@@ -6534,6 +7067,13 @@
               "array",
               "null"
             ]
+          },
+          "step_kind": {
+            "enum": [
+              "normal",
+              "blocked"
+            ],
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -6957,6 +7497,10 @@
           },
           "schema": {
             "type": "string"
+          },
+          "statement_count": {
+            "format": "int64",
+            "type": "integer"
           },
           "status": {
             "enum": [
@@ -7848,9 +8392,61 @@
         ],
         "type": "object"
       },
+      "ExportERCompareDiffHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "svg",
+              "png",
+              "docx",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "left_diagram_id": {
+            "type": "string"
+          },
+          "left_revision_id": {
+            "type": "string"
+          },
+          "only_diffs": {
+            "type": "boolean"
+          },
+          "right_diagram_id": {
+            "type": "string"
+          },
+          "right_revision_id": {
+            "type": "string"
+          },
+          "target_dialect": {
+            "type": "string"
+          },
+          "theme": {
+            "enum": [
+              "dark",
+              "light"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "left_diagram_id",
+          "format"
+        ],
+        "type": "object"
+      },
       "ExportERDiagramHTTPRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "audience_mode": {
+            "description": "受众视图模式：developer(研发技术视图) | business(大白话业务视图)",
+            "enum": [
+              "developer",
+              "business"
+            ],
+            "type": "string"
+          },
           "ddl_scope": {
             "description": "DDL 导出范围",
             "enum": [
@@ -7868,8 +8464,12 @@
               "ddl",
               "markdown",
               "html",
+              "deck_html",
               "xlsx",
-              "docx"
+              "docx",
+              "storyboard_svg",
+              "storyboard_png",
+              "storyboard_gif"
             ],
             "type": "string"
           },
@@ -7882,15 +8482,28 @@
             "type": "boolean"
           },
           "scenario_id": {
-            "description": "可选：按指定业务场景 ID 或标题切片导出聚焦子图",
+            "description": "可选：按指定业务场景 ID 或标题切片导出聚焦子图或故事板",
             "type": "string"
+          },
+          "show_guardrails": {
+            "description": "是否在表卡片中自动提炼展示数据库防呆红线（CHECK / 部分唯一索引 / 不可变列）",
+            "type": "boolean"
+          },
+          "show_row_counts": {
+            "description": "是否在表头叠加实时估算行数与冷热分层角标（大表/配置/审计）",
+            "type": "boolean"
+          },
+          "step_index": {
+            "description": "可选（storyboard_svg/png 生效，1-based）：导出单步全宽高清聚焦大图",
+            "format": "int64",
+            "type": "integer"
           },
           "target_dialect": {
             "description": "format=ddl 时的目标方言 ID",
             "type": "string"
           },
           "theme": {
-            "description": "SVG/PNG/HTML 导出主题",
+            "description": "SVG/PNG/HTML/Deck/故事板导出主题",
             "enum": [
               "dark",
               "light"
@@ -7899,6 +8512,14 @@
           },
           "view_id": {
             "description": "可选：按指定单模型专题子视图 ID 或名称切片导出",
+            "type": "string"
+          },
+          "zoom_level": {
+            "description": "视图层级：table(默认表级明细) | domain(L0 领域鸟瞰总览图)",
+            "enum": [
+              "table",
+              "domain"
+            ],
             "type": "string"
           }
         },
@@ -9527,6 +10148,92 @@
         },
         "type": "object"
       },
+      "MigrationColumnChange": {
+        "additionalProperties": false,
+        "properties": {
+          "after_type": {
+            "type": "string"
+          },
+          "before_type": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string"
+          },
+          "differences": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "added",
+              "removed",
+              "modified"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "status",
+          "differences"
+        ],
+        "type": "object"
+      },
+      "MigrationTableDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "check_changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "column_changes": {
+            "items": {
+              "$ref": "#/components/schemas/MigrationColumnChange"
+            },
+            "type": "array"
+          },
+          "fk_changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "index_changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "dropped",
+              "altered"
+            ],
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "status",
+          "column_changes",
+          "index_changes",
+          "fk_changes",
+          "check_changes"
+        ],
+        "type": "object"
+      },
       "NL2SQLRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10010,6 +10717,9 @@
           "align_layout_from_diagram_id": {
             "type": "string"
           },
+          "auto_fix_overlaps": {
+            "type": "boolean"
+          },
           "avoid_overlaps": {
             "type": "boolean"
           },
@@ -10484,6 +11194,145 @@
         ],
         "type": "object"
       },
+      "PrecheckMigrationSQLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "check_impacts": {
+            "type": "boolean"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conn_id",
+          "sql"
+        ],
+        "type": "object"
+      },
+      "PrecheckMigrationSQLResult": {
+        "additionalProperties": false,
+        "properties": {
+          "degraded_static_only": {
+            "type": "boolean"
+          },
+          "destructive_statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticItem"
+            },
+            "type": "array"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "executed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_sql": {
+            "type": "string"
+          },
+          "has_destructive_ops": {
+            "type": "boolean"
+          },
+          "impacts": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnImpactResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
+          "sandbox_executed": {
+            "type": "boolean"
+          },
+          "statement_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "table_deltas": {
+            "items": {
+              "$ref": "#/components/schemas/MigrationTableDelta"
+            },
+            "type": "array"
+          },
+          "transactional_ddl": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "dialect",
+          "transactional_ddl",
+          "sandbox_executed",
+          "rolled_back",
+          "statement_count",
+          "executed_count",
+          "has_destructive_ops",
+          "diagnostics",
+          "table_deltas",
+          "warnings",
+          "notes",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "PreviewERForeignKeyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10844,6 +11693,194 @@
         ],
         "type": "object"
       },
+      "RecordScenarioDMLStep": {
+        "additionalProperties": false,
+        "properties": {
+          "expect_error": {
+            "type": "boolean"
+          },
+          "guardrail_summary": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "sql"
+        ],
+        "type": "object"
+      },
+      "RecordScenarioDiffRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after_datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioSampleDataset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "before_datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioSampleDataset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "dml_steps": {
+            "items": {
+              "$ref": "#/components/schemas/RecordScenarioDMLStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pk_by_table": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "object"
+          },
+          "save_to_diagram": {
+            "type": "boolean"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "watch_tables": {
+            "items": {
+              "$ref": "#/components/schemas/RecordScenarioWatchTable"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RecordScenarioDiffResult": {
+        "additionalProperties": false,
+        "properties": {
+          "added_row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "blocked_step_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "deprecated_row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "modified_row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
+          "saved_to_diagram": {
+            "type": "boolean"
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/ERScenario"
+          }
+        },
+        "required": [
+          "mode",
+          "added_row_count",
+          "modified_row_count",
+          "deprecated_row_count",
+          "scenario",
+          "notes",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "RecordScenarioWatchTable": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pk_cols": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
       "RelativePlacement": {
         "additionalProperties": false,
         "properties": {
@@ -10867,6 +11904,13 @@
       "RenderERPayloadRequest": {
         "additionalProperties": false,
         "properties": {
+          "audience_mode": {
+            "enum": [
+              "developer",
+              "business"
+            ],
+            "type": "string"
+          },
           "conn_name": {
             "type": "string"
           },
@@ -10897,8 +11941,12 @@
               "ddl",
               "markdown",
               "html",
+              "deck_html",
               "xlsx",
-              "docx"
+              "docx",
+              "storyboard_svg",
+              "storyboard_png",
+              "storyboard_gif"
             ],
             "type": "string"
           },
@@ -10914,6 +11962,9 @@
           "payload": {
             "$ref": "#/components/schemas/SavedERPayload"
           },
+          "scenario_id": {
+            "type": "string"
+          },
           "scenarios": {
             "items": {
               "$ref": "#/components/schemas/ERScenario"
@@ -10926,6 +11977,16 @@
           "schema": {
             "type": "string"
           },
+          "show_guardrails": {
+            "type": "boolean"
+          },
+          "show_row_counts": {
+            "type": "boolean"
+          },
+          "step_index": {
+            "format": "int64",
+            "type": "integer"
+          },
           "target_dialect": {
             "type": "string"
           },
@@ -10933,6 +11994,13 @@
             "enum": [
               "dark",
               "light"
+            ],
+            "type": "string"
+          },
+          "zoom_level": {
+            "enum": [
+              "table",
+              "domain"
             ],
             "type": "string"
           }
@@ -11309,6 +12377,56 @@
         },
         "required": [
           "op"
+        ],
+        "type": "object"
+      },
+      "SQLERPathStep": {
+        "additionalProperties": false,
+        "properties": {
+          "actual_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "actual_time_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "index_name": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "order",
+          "table",
+          "operation",
+          "risk_level"
         ],
         "type": "object"
       },
@@ -11942,6 +13060,9 @@
       "SavedEROptions": {
         "additionalProperties": false,
         "properties": {
+          "audienceMode": {
+            "type": "string"
+          },
           "compactColumns": {
             "type": "boolean"
           },
@@ -11961,6 +13082,12 @@
             "type": "string"
           },
           "showComments": {
+            "type": "boolean"
+          },
+          "showGuardrails": {
+            "type": "boolean"
+          },
+          "showRowCounts": {
             "type": "boolean"
           }
         },
@@ -14085,6 +15212,10 @@
             "description": "true 时仅做防漂移校验，不落盘",
             "type": "boolean"
           },
+          "patch": {
+            "description": "true 时按 ID/标题局部合并（未传的 markdown 等字段原样保留）",
+            "type": "boolean"
+          },
           "scenarios": {
             "description": "待新增或按 ID/标题幂等更新的业务场景用例列表",
             "items": {
@@ -14452,6 +15583,119 @@
         },
         "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "VisualizeSQLOnERRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "analyze": {
+            "type": "boolean"
+          },
+          "audience_mode": {
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "max_pixel_width": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "diagram_id",
+          "sql"
+        ],
+        "type": "object"
+      },
+      "VisualizeSQLOnERResult": {
+        "additionalProperties": false,
+        "properties": {
+          "analyze": {
+            "type": "boolean"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "diagram_name": {
+            "type": "string"
+          },
+          "dialect": {
+            "type": "string"
+          },
+          "explain_executed": {
+            "type": "boolean"
+          },
+          "export": {
+            "$ref": "#/components/schemas/ERExportResult"
+          },
+          "high_risk_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "matched_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path_steps": {
+            "items": {
+              "$ref": "#/components/schemas/SQLERPathStep"
+            },
+            "type": "array"
+          },
+          "unmatched_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "diagram_id",
+          "diagram_name",
+          "dialect",
+          "explain_executed",
+          "analyze",
+          "matched_tables",
+          "high_risk_count",
+          "path_steps"
         ],
         "type": "object"
       }
@@ -18960,6 +20204,47 @@
         ]
       }
     },
+    "/api/v1/schema/er/compare/export": {
+      "post": {
+        "operationId": "exportERCompareDiff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportERCompareDiffHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERExportResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将双 ER 图或跨历史版本结构差异导出为视觉 Diff 图（SVG/PNG）、Markdown 或 Word 变更评审单（DOCX）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
     "/api/v1/schema/er/compose": {
       "post": {
         "operationId": "composeERDiagram",
@@ -19487,6 +20772,59 @@
         ]
       }
     },
+    "/api/v1/schema/er/saved/{diagram_id}/audit-data": {
+      "post": {
+        "operationId": "auditERDataIntegrity",
+        "parameters": [
+          {
+            "description": "已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditERDataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditERDataResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "基于 ER 图弱关联边与枚举字典卡对真实数据库执行只读孤儿键与脏枚举值数据体检",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
     "/api/v1/schema/er/saved/{diagram_id}/compose": {
       "patch": {
         "operationId": "patchERDiagram",
@@ -19961,6 +21299,141 @@
           }
         },
         "summary": "删除指定 ER 图下的单条业务场景用例",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/visualize-sql": {
+      "post": {
+        "operationId": "visualizeSQLOnER",
+        "parameters": [
+          {
+            "description": "已保存 ER 图 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisualizeSQLOnERRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisualizeSQLOnERResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "将只读 SQL 及执行计划（EXPLAIN / EXPLAIN ANALYZE）扫描顺序与风险直接叠加到 ER 切片图可视化",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/scenarios/record-diff": {
+      "post": {
+        "operationId": "recordERScenarioDiff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordScenarioDiffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordScenarioDiffResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "基于前后快照对比或回滚沙盒分步试跑 DML 自动录制 ER 业务场景行级变更 Diff",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/migration/precheck": {
+      "post": {
+        "operationId": "precheckMigrationSQL",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrecheckMigrationSQLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrecheckMigrationSQLResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "对迁移 SQL 脚本执行静态诊断、三层依赖影响面分析与回滚沙盒内目录自省前后 Diff 预检",
         "tags": [
           "SchemaOps"
         ]

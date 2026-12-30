@@ -179,7 +179,11 @@ func TestLintERPayload_AllRulesAndAntiFalsePositive(t *testing.T) {
 		{"类型不兼容外键 error", "FK_TYPE_MISMATCH", "public.order_item", "org_id", "error"},
 		{"数组与标量外键不兼容 error", "FK_TYPE_MISMATCH", "public.order_item", "tags_ref", "error"},
 		{"子表窄位宽 warning", "FK_TYPE_MISMATCH", "public.order_item", "org_code_ref", "warning"},
-		{"仅带 WHERE 部分索引的外键仍判缺索引 warning", "UNINDEXED_FOREIGN_KEY", "public.order_item", "org_code_ref", "warning"},
+		{"仅带 WHERE 部分索引的外键降级为 info 提示", "UNINDEXED_FK_PARTIAL_ONLY", "public.order_item", "org_code_ref", "info"},
+		{"完全无索引的外键报 warning", "UNINDEXED_FOREIGN_KEY", "public.order_item", "tags_ref", "warning"},
+	}
+	if report.IntegrityScore < 0 || report.IntegrityScore > 100 || report.DocScore < 0 || report.DocScore > 100 || report.IndexScore < 0 || report.IndexScore > 100 {
+		t.Errorf("sub-scores out of [0,100]: integrity=%d doc=%d index=%d", report.IntegrityScore, report.DocScore, report.IndexScore)
 	}
 	for _, ck := range checks {
 		if !hasIssue(ck.ruleID, ck.table, ck.col, ck.severity) {

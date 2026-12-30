@@ -92,6 +92,7 @@ export interface SavedERPayload {
     notation?: ERNotationMode;
     hideLegend?: boolean;
     layoutLocked?: boolean;
+    audienceMode?: 'developer' | 'business';
   };
 }
 
@@ -147,6 +148,7 @@ export function serializeCanvasToPayload(
     notation: ERNotationMode;
     hideLegend: boolean;
     layoutLocked?: boolean;
+    audienceMode?: 'developer' | 'business';
   },
   extra?: {
     overridePositions?: Record<string, { x: number; y: number }>;
@@ -282,6 +284,7 @@ export function serializeCanvasToPayload(
       notation: options.notation,
       hideLegend: options.hideLegend,
       ...(options.layoutLocked ? { layoutLocked: true } : {}),
+      ...(options.audienceMode && options.audienceMode !== 'developer' ? { audienceMode: options.audienceMode } : {}),
     },
   };
 }

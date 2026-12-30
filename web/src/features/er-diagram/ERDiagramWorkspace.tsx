@@ -343,6 +343,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const [hideIsolated, setHideIsolated] = useState(false);
   const [showComments, setShowComments] = useState(true);
   const [compactColumns, setCompactColumns] = useState(false);
+  const [audienceMode, setAudienceMode] = useState<'developer' | 'business'>('developer');
   const [edgeLabelMode, setEdgeLabelMode] = useState<EdgeLabelMode>('compact');
   const [notation, setNotation] = useState<ERNotationMode>('arrow');
   const [hideLegend, setHideLegend] = useState(false);
@@ -2013,6 +2014,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const nextNotation: ERNotationMode = payload.options?.notation === 'crowsfoot' ? 'crowsfoot' : 'arrow';
       const nextHideLegend = Boolean(payload.options?.hideLegend);
       const nextLayoutLocked = Boolean(payload.options?.layoutLocked);
+      const nextAudienceMode: 'developer' | 'business' =
+        payload.options?.audienceMode === 'business' ? 'business' : 'developer';
       const multiSchema = computeMultiSchema(payload.nodes);
       const defaultW = nextShowComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 
@@ -2039,6 +2042,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             showSchemaBadge: multiSchema,
             collapsed: Boolean(n.collapsed),
             compactColumns: nextCompactColumns,
+            audienceMode: nextAudienceMode,
             locked: nodeLocked || undefined,
             layoutLocked: nextLayoutLocked || undefined,
             bundleId: n.bundleId || undefined,
@@ -2059,6 +2063,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setShowComments(nextShowComments);
       setHideIsolated(nextHideIsolated);
       setCompactColumns(nextCompactColumns);
+      setAudienceMode(nextAudienceMode);
       setEdgeLabelMode(nextEdgeLabelMode);
       setNotation(nextNotation);
       setHideLegend(nextHideLegend);
@@ -2481,6 +2486,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           n.data.showComments === showComments &&
           n.data.showSchemaBadge === multiSchema &&
           n.data.compactColumns === compactColumns &&
+          (n.data.audienceMode ?? 'developer') === audienceMode &&
           n.data.primaryConnId === tab.connId &&
           n.data.canQuickOpen === nextCanQuickOpen &&
           Boolean(n.data.layoutLocked) === layoutLocked &&
@@ -2506,6 +2512,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             showComments,
             showSchemaBadge: multiSchema,
             compactColumns,
+            audienceMode,
             layoutLocked,
             bundleHighlighted: nextBundleHl,
             primaryConnId: tab.connId,
@@ -2517,7 +2524,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       });
       return changed ? next : prev;
     });
-  }, [search, showComments, hideIsolated, compactColumns, layoutLocked, activeViewId, savedViews, selectedEdgeId, selectedAnnotationId, currentConn, connById, tab.connId, tab.database, tab.schema, tab.driver, tab.id, scenariosInTab, edges, nodes.length, setNodes]);
+  }, [search, showComments, hideIsolated, compactColumns, audienceMode, layoutLocked, activeViewId, savedViews, selectedEdgeId, selectedAnnotationId, currentConn, connById, tab.connId, tab.database, tab.schema, tab.driver, tab.id, scenariosInTab, edges, nodes.length, setNodes]);
 
   /** 选中节点变化时同步同组合 (bundleId) 共振高亮 */
   const selectionBundleSig = useMemo(
@@ -4171,13 +4178,14 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         notation,
         hideLegend,
         layoutLocked,
+        audienceMode,
       },
       {
         overridePositions: curViewId ? masterPos : undefined,
         views: syncedViews,
       },
     );
-  }, [compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
+  }, [audienceMode, compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
 
   /**
    * 导出 / 自动排布 / 实时规范体检专用序列化：
@@ -4201,10 +4209,11 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         notation,
         hideLegend,
         layoutLocked,
+        audienceMode,
       },
       { onlyVisibleIds },
     );
-  }, [compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
+  }, [audienceMode, compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
 
   /** 离线新建 / 编辑 / 克隆草稿表确认回调 */
   const handleConfirmDraftTable = (result: DraftTableEditorResult) => {
@@ -4832,9 +4841,23 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
   /** 调用后端唯一无状态渲染端点（POST /api/v1/schema/er/render），未保存、编辑中与子视图画布均可实时导出最新产物 */
   const renderViaBackend = async (opts: {
-    format: 'svg' | 'mermaid' | 'ddl' | 'markdown' | 'html' | 'xlsx' | 'docx';
+    format:
+      | 'svg'
+      | 'mermaid'
+      | 'ddl'
+      | 'markdown'
+      | 'html'
+      | 'deck_html'
+      | 'xlsx'
+      | 'docx'
+      | 'storyboard_svg'
+      | 'storyboard_png';
+    zoomLevel?: 'table' | 'domain';
     theme?: 'dark' | 'light';
     includeLegend?: boolean;
+    scenarioId?: string;
+    showGuardrails?: boolean;
+    showRowCounts?: boolean;
   }) => {
     const activeView = activeViewIdRef.current
       ? savedViewsRef.current.find((v) => v.id === activeViewIdRef.current)
@@ -4853,9 +4876,14 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         schema: tab.schema || undefined,
         driver: tab.driver || undefined,
         format: opts.format,
+        zoom_level: opts.zoomLevel,
         target_dialect: tab.driver || undefined,
         ddl_scope: 'draft_only',
         theme: opts.theme,
+        audience_mode: audienceMode,
+        show_guardrails: opts.showGuardrails,
+        show_row_counts: opts.showRowCounts,
+        scenario_id: opts.scenarioId,
         include_legend: opts.includeLegend,
         scenarios: curScenarios.length > 0 ? curScenarios : undefined,
         payload: payload as never,
@@ -4925,15 +4953,77 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
-  /** 调用后端统一多格式导出引擎（Mermaid / 47 方言权威 DDL / Markdown / 离线交互式 HTML / 原生 Excel .xlsx / Word .docx） */
-  const handleBackendExport = async (format: 'mermaid' | 'ddl' | 'markdown' | 'html' | 'xlsx' | 'docx') => {
+  /** 导出当前激活场景（或首个场景）的分步故事板连环画 PNG（纯离线 2x 栅格化） */
+  const handleExportStoryboardPNG = async () => {
+    setExportMenuOpen(false);
+    const tabState = useERScenarioStore.getState().tabs[tab.id];
+    const scList = tabState?.scenarios ?? [];
+    if (scList.length === 0) {
+      toast.info('当前 ER 图暂无业务场景用例，无法生成故事板连环画');
+      return;
+    }
+    const targetSc =
+      (tabState?.activeScenarioId
+        ? scList.find((s) => s.id === tabState.activeScenarioId)
+        : null) ?? scList[0];
+    setExportingFormat('storyboard_png');
+    try {
+      const sbTheme = theme === 'light' ? 'light' : 'dark';
+      const data = await renderViaBackend({
+        format: 'storyboard_svg',
+        theme: sbTheme,
+        scenarioId: targetSc?.id,
+      });
+      const bgFill = sbTheme === 'light' ? '#f8fafc' : '#0d1117';
+      const raster = await rasterizeSVGToPNG(data.content, 2, bgFill);
+      const filename = data.filename.replace(/\.svg$/i, '') + '.png';
+      triggerBlobDownload(raster.blob, filename);
+      toast.success(`已导出业务场景故事板连环画 (${filename})`);
+    } catch (err) {
+      toast.error('导出故事板连环画失败', err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  /** 导出 L0 领域鸟瞰总览图 PNG（将业务分组框折叠为模块卡片 + 聚合跨模块协作粗箭头） */
+  const handleExportDomainOverviewPNG = async () => {
+    setExportMenuOpen(false);
+    setExportingFormat('domain-png');
+    try {
+      const domTheme = theme === 'light' ? 'light' : 'dark';
+      const data = await renderViaBackend({
+        format: 'svg',
+        zoomLevel: 'domain',
+        theme: domTheme,
+        showGuardrails: true,
+        showRowCounts: true,
+      });
+      const bgFill = domTheme === 'light' ? '#f8fafc' : '#0d1117';
+      const raster = await rasterizeSVGToPNG(data.content, 2, bgFill);
+      const filename = data.filename.replace(/\.svg$/i, '') + '.png';
+      triggerBlobDownload(raster.blob, filename);
+      toast.success(`已导出 L0 领域鸟瞰总览图 (${filename})`);
+    } catch (err) {
+      toast.error('导出 L0 领域鸟瞰图失败', err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  /** 调用后端统一多格式导出引擎（Mermaid / 47 方言权威 DDL / Markdown / 离线交互式 HTML / 宣讲 Deck / 原生 Excel .xlsx / Word .docx） */
+  const handleBackendExport = async (
+    format: 'mermaid' | 'ddl' | 'markdown' | 'html' | 'deck_html' | 'xlsx' | 'docx',
+  ) => {
     setExportMenuOpen(false);
     setExportingFormat(format);
     try {
       const data = await renderViaBackend({
         format,
-        theme: format === 'html' ? (theme === 'light' ? 'light' : 'dark') : undefined,
+        theme: format === 'html' || format === 'deck_html' ? (theme === 'light' ? 'light' : 'dark') : undefined,
         includeLegend: format === 'html' ? exportIncludeLegend : undefined,
+        showGuardrails: format === 'deck_html' ? true : undefined,
+        showRowCounts: format === 'deck_html' ? true : undefined,
       });
       if (format === 'xlsx' || format === 'docx') {
         const b64 = data.binary_base64 ?? '';
@@ -4958,9 +5048,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         );
         return;
       }
-      if (format === 'html') {
+      if (format === 'html' || format === 'deck_html') {
         downloadTextFile(data.filename, data.content, 'text/html;charset=utf-8');
-        toast.success(`已导出 100% 离线交互式 ER 架构手册 (${data.filename})`);
+        toast.success(
+          format === 'deck_html'
+            ? `已导出可键盘翻页的离线架构宣讲 Deck (${data.filename})`
+            : `已导出 100% 离线交互式 ER 架构手册 (${data.filename})`,
+        );
         return;
       }
       const tabFmt = format === 'ddl' ? 'sql' : 'md';
@@ -5432,6 +5526,23 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             仅关键列
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              setAudienceMode((m) => (m === 'business' ? 'developer' : 'business'));
+              setDirty(true);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+              audienceMode === 'business'
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="一键切换大白话业务视图：表头与字段主显中文注释、弱化物理类型、自动折叠 is_del/insert_time/version 等通用审计列（PNG/SVG/HTML 导出同步生效）"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            {audienceMode === 'business' ? '业务视图' : '研发视图'}
+          </button>
+
           {singleOverrideCount > 0 && (
             <button
               type="button"
@@ -5762,6 +5873,26 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                       <Download className="w-3.5 h-3.5 text-sky-400" />
                       <span>导出矢量 SVG（暗色版）</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportDomainOverviewPNG()}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                      title="将所有分组域折叠为高层模块卡片并聚合跨模块协作关系，30 秒看懂全局架构"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-amber-400" />
+                      <span>导出 L0 领域鸟瞰总览图 (.png)</span>
+                    </button>
+                    {scenariosInTab.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleExportStoryboardPNG()}
+                        className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                        title="将当前激活（或首个）业务场景的 steps[] 与行级变更高亮渲染为分步故事板连环画 PNG"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>导出场景故事板连环画 (.png)</span>
+                      </button>
+                    )}
 
                     <div className="my-1 border-t border-[var(--border-subtle)]" />
                     <div className="px-3 pt-0.5 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
@@ -5790,6 +5921,15 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                     >
                       <FileCode2 className="w-3.5 h-3.5 text-emerald-400" />
                       <span>导出 47 方言权威 DDL (.sql)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('deck_html')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                      title="串联 L0 领域总览、大白话专题子图、分步可自动播放故事板与质量防呆成绩单，键盘 ←/→ 翻页演示"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                      <span>导出架构宣讲演示 Deck (.html)</span>
                     </button>
                     <button
                       type="button"

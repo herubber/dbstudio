@@ -22,12 +22,35 @@ type ApplyDDLResult struct {
 	Tx            *session.TxSnapshot `json:"tx,omitempty"`
 }
 
+// SQLPlanNode 归一化执行计划节点（与 internal/dba.PlanNode 对齐，通过函数注入解耦循环依赖）
+type SQLPlanNode struct {
+	ID            string        `json:"id"`
+	Operation     string        `json:"operation"`
+	Relation      string        `json:"relation,omitempty"`
+	IndexName     string        `json:"index_name,omitempty"`
+	Cost          float64       `json:"cost"`
+	CostPct       float64       `json:"cost_pct"`
+	ActualTimeMs  float64       `json:"actual_time_ms"`
+	TimePct       float64       `json:"time_pct"`
+	EstimatedRows int64         `json:"estimated_rows"`
+	ActualRows    int64         `json:"actual_rows"`
+	Filter        string        `json:"filter,omitempty"`
+	Extra         string        `json:"extra,omitempty"`
+	RiskLevel     string        `json:"risk_level,omitempty"`
+	Children      []SQLPlanNode `json:"children" nullable:"false"`
+}
+
+// SQLExplainFunc 执行计划回调函数（返回归一化执行计划根节点、方言标识、告警及错误）
+type SQLExplainFunc func(ctx context.Context, connID, database, sqlText string, analyze bool, timeoutMs int) (root *SQLPlanNode, dialect string, warnings []string, err error)
+
 // Service 统一表设计、对象运维、ER 图与数据字典编排服务
 type Service struct {
 	sessions  *session.Manager
 	catalog   *catalog.Service
 	completer *query.Completer
 	store     *storage.Store
+	drivers   *driver.Registry
+	explainer SQLExplainFunc
 }
 
 func NewService(sessions *session.Manager, cat *catalog.Service, completer *query.Completer) *Service {
@@ -41,6 +64,16 @@ func NewService(sessions *session.Manager, cat *catalog.Service, completer *quer
 // SetStore 注入本地加密配置仓库，供语义 ER 图编排、修订历史与漂移巡检复用
 func (s *Service) SetStore(st *storage.Store) {
 	s.store = st
+}
+
+// SetDrivers 注入驱动注册表，供事务回滚沙盒验算、迁移 SQL 预检与场景行级 Diff 录制复用
+func (s *Service) SetDrivers(reg *driver.Registry) {
+	s.drivers = reg
+}
+
+// SetSQLExplainer 注入只读执行计划适配器，供 SQL 路径叠加 ER 图可视化复用
+func (s *Service) SetSQLExplainer(fn SQLExplainFunc) {
+	s.explainer = fn
 }
 
 func (s *Service) resolveEmitOptions(ctx context.Context, sessionID string, quoteMode core.QuoteMode) (EmitOptions, string, error) {

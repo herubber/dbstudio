@@ -11,16 +11,19 @@ import (
 )
 
 type htmlExportNodeDetail struct {
-	ID          string                  `json:"id"`
-	Schema      string                  `json:"schema,omitempty"`
-	Table       string                  `json:"table"`
-	Comment     string                  `json:"comment,omitempty"`
-	IsDraft     bool                    `json:"is_draft,omitempty"`
-	SourceBadge string                  `json:"source_badge,omitempty"`
-	Columns     []ERColumn              `json:"columns"`
-	Indexes     []htmlExportIndexDetail `json:"indexes,omitempty"`
-	Checks      []htmlExportCheckDetail `json:"checks,omitempty"`
-	PrimaryKey  []string                `json:"primary_key,omitempty"`
+	ID            string                  `json:"id"`
+	Schema        string                  `json:"schema,omitempty"`
+	Table         string                  `json:"table"`
+	Comment       string                  `json:"comment,omitempty"`
+	IsDraft       bool                    `json:"is_draft,omitempty"`
+	SourceBadge   string                  `json:"source_badge,omitempty"`
+	EstimatedRows *int64                  `json:"estimated_rows,omitempty"`
+	HeatBadge     *ERTableHeatBadge       `json:"heat_badge,omitempty"`
+	Guardrails    []ERTableGuardrail      `json:"guardrails,omitempty"`
+	Columns       []ERColumn              `json:"columns"`
+	Indexes       []htmlExportIndexDetail `json:"indexes,omitempty"`
+	Checks        []htmlExportCheckDetail `json:"checks,omitempty"`
+	PrimaryKey    []string                `json:"primary_key,omitempty"`
 }
 
 type htmlExportIndexDetail struct {
@@ -60,6 +63,9 @@ type htmlExportBinding struct {
 type htmlExportStep struct {
 	Title             string                           `json:"title"`
 	Note              string                           `json:"note,omitempty"`
+	StepKind          string                           `json:"step_kind,omitempty"`
+	BlockedRule       string                           `json:"blocked_rule,omitempty"`
+	BlockedError      string                           `json:"blocked_error,omitempty"`
 	FocusTables       []string                         `json:"focus_tables,omitempty"`
 	FocusNodeIDs      []string                         `json:"focus_node_ids,omitempty"`
 	FocusColumns      map[string][]string              `json:"focus_columns,omitempty"`
@@ -68,16 +74,17 @@ type htmlExportStep struct {
 }
 
 type htmlExportPayload struct {
-	Title        string                    `json:"title"`
-	Description  string                    `json:"description,omitempty"`
-	Database     string                    `json:"database,omitempty"`
-	Schema       string                    `json:"schema,omitempty"`
-	Driver       string                    `json:"driver,omitempty"`
-	InitialTheme string                    `json:"initial_theme"`
-	Stats        ERDiagramStats            `json:"stats"`
-	SemanticMeta []ERColumnSemanticTagInfo `json:"semantic_meta"`
-	Nodes        []htmlExportNodeDetail    `json:"nodes"`
-	Scenarios    []htmlExportScenario      `json:"scenarios"`
+	Title           string                    `json:"title"`
+	Description     string                    `json:"description,omitempty"`
+	Database        string                    `json:"database,omitempty"`
+	Schema          string                    `json:"schema,omitempty"`
+	Driver          string                    `json:"driver,omitempty"`
+	InitialTheme    string                    `json:"initial_theme"`
+	InitialAudience string                    `json:"initial_audience"`
+	Stats           ERDiagramStats            `json:"stats"`
+	SemanticMeta    []ERColumnSemanticTagInfo `json:"semantic_meta"`
+	Nodes           []htmlExportNodeDetail    `json:"nodes"`
+	Scenarios       []htmlExportScenario      `json:"scenarios"`
 }
 
 // safeInlineJSON 将结构体编码为可安全内嵌进 HTML <script type="application/json"> 的纯 JSON 文本，
@@ -102,12 +109,52 @@ func RenderERInteractiveHTML(
 	theme string,
 	includeLegend bool,
 ) string {
+	return RenderERInteractiveHTMLWithOptions(rec, payload, scenarios, theme, "", includeLegend)
+}
+
+// RenderERInteractiveHTMLWithOptions 支持指定 audience_mode（developer / business）的离线交互式 HTML 导出
+func RenderERInteractiveHTMLWithOptions(
+	rec storage.SavedERDiagram,
+	payload SavedERPayload,
+	scenarios []storage.ERScenario,
+	theme string,
+	audienceMode string,
+	includeLegend bool,
+) string {
+	return RenderERInteractiveHTMLFull(rec, payload, scenarios, ExportERDiagramOptions{
+		Theme:         theme,
+		AudienceMode:  audienceMode,
+		IncludeLegend: includeLegend,
+	})
+}
+
+// RenderERInteractiveHTMLFull 生成带「研发视图 ⇄ 大白话视图」秒切、「▶ 自动播放故事板导览」、防呆红线与体量角标的 100% 离线交互式 HTML 手册
+func RenderERInteractiveHTMLFull(
+	rec storage.SavedERDiagram,
+	payload SavedERPayload,
+	scenarios []storage.ERScenario,
+	opts ExportERDiagramOptions,
+) string {
 	initTheme := "dark"
-	if strings.EqualFold(strings.TrimSpace(theme), "light") {
+	if strings.EqualFold(strings.TrimSpace(opts.Theme), "light") {
 		initTheme = "light"
 	}
-	svgDark := RenderERSVGWithOptions(payload, SVGRenderOptions{Theme: "dark", IncludeLegend: includeLegend})
-	svgLight := RenderERSVGWithOptions(payload, SVGRenderOptions{Theme: "light", IncludeLegend: includeLegend})
+	initAudience := "developer"
+	effAud := strings.TrimSpace(opts.AudienceMode)
+	if effAud == "" {
+		effAud = strings.TrimSpace(payload.Options.AudienceMode)
+	}
+	if strings.EqualFold(effAud, "business") {
+		initAudience = "business"
+	}
+
+	// 双视图（研发版 / 大白话业务版）分别做零重叠临时排版后预渲染矢量 SVG，浏览器端一键秒切且 100% 零压盖
+	devPayload := PreparePayloadForVisualExport(payload, "developer", opts.ShowGuardrails, opts.ShowRowCounts, rec.Database, rec.Schema)
+	bizPayload := PreparePayloadForVisualExport(payload, "business", opts.ShowGuardrails, opts.ShowRowCounts, rec.Database, rec.Schema)
+	svgDevDark := RenderERSVGWithOptions(devPayload, SVGRenderOptions{Theme: "dark", AudienceMode: "developer", ShowGuardrails: opts.ShowGuardrails, ShowRowCounts: opts.ShowRowCounts, IncludeLegend: opts.IncludeLegend})
+	svgDevLight := RenderERSVGWithOptions(devPayload, SVGRenderOptions{Theme: "light", AudienceMode: "developer", ShowGuardrails: opts.ShowGuardrails, ShowRowCounts: opts.ShowRowCounts, IncludeLegend: opts.IncludeLegend})
+	svgBizDark := RenderERSVGWithOptions(bizPayload, SVGRenderOptions{Theme: "dark", AudienceMode: "business", ShowGuardrails: opts.ShowGuardrails, ShowRowCounts: opts.ShowRowCounts, IncludeLegend: opts.IncludeLegend})
+	svgBizLight := RenderERSVGWithOptions(bizPayload, SVGRenderOptions{Theme: "light", AudienceMode: "business", ShowGuardrails: opts.ShowGuardrails, ShowRowCounts: opts.ShowRowCounts, IncludeLegend: opts.IncludeLegend})
 
 	nodes := make([]htmlExportNodeDetail, 0, len(payload.Nodes))
 	for _, n := range payload.Nodes {
@@ -137,16 +184,19 @@ func RenderERInteractiveHTML(
 			})
 		}
 		nodes = append(nodes, htmlExportNodeDetail{
-			ID:          n.ID,
-			Schema:      n.Entity.Schema,
-			Table:       n.Entity.Table,
-			Comment:     n.Entity.Comment,
-			IsDraft:     n.Entity.IsDraft,
-			SourceBadge: FormatNodeSourceBadge(n.Entity, rec.ConnID),
-			Columns:     n.Entity.Columns,
-			Indexes:     idxs,
-			Checks:      chks,
-			PrimaryKey:  pks,
+			ID:            n.ID,
+			Schema:        n.Entity.Schema,
+			Table:         n.Entity.Table,
+			Comment:       n.Entity.Comment,
+			IsDraft:       n.Entity.IsDraft,
+			SourceBadge:   FormatNodeSourceBadge(n.Entity, rec.ConnID),
+			EstimatedRows: n.Entity.EstimatedRows,
+			HeatBadge:     ComputeTableHeatBadge(n.Entity),
+			Guardrails:    ExtractTableGuardrails(n.Entity),
+			Columns:       n.Entity.Columns,
+			Indexes:       idxs,
+			Checks:        chks,
+			PrimaryKey:    pks,
 		})
 	}
 
@@ -175,6 +225,9 @@ func RenderERInteractiveHTML(
 			steps = append(steps, htmlExportStep{
 				Title:             st.Title,
 				Note:              st.Note,
+				StepKind:          st.StepKind,
+				BlockedRule:       st.BlockedRule,
+				BlockedError:      st.BlockedError,
 				FocusTables:       st.FocusTables,
 				FocusNodeIDs:      focusIDs,
 				FocusColumns:      st.FocusColumns,
@@ -196,16 +249,17 @@ func RenderERInteractiveHTML(
 	}
 
 	meta := htmlExportPayload{
-		Title:        defaultIfEmpty(rec.Name, "DBStudio ER 架构文档"),
-		Description:  rec.Description,
-		Database:     rec.Database,
-		Schema:       rec.Schema,
-		Driver:       rec.Driver,
-		InitialTheme: initTheme,
-		Stats:        ComputeERStats(payload),
-		SemanticMeta: AllowedColumnSemanticTags,
-		Nodes:        nodes,
-		Scenarios:    outScenarios,
+		Title:           defaultIfEmpty(rec.Name, "DBStudio ER 架构文档"),
+		Description:     rec.Description,
+		Database:        rec.Database,
+		Schema:          rec.Schema,
+		Driver:          rec.Driver,
+		InitialTheme:    initTheme,
+		InitialAudience: initAudience,
+		Stats:           ComputeERStats(payload),
+		SemanticMeta:    AllowedColumnSemanticTags,
+		Nodes:           nodes,
+		Scenarios:       outScenarios,
 	}
 
 	escTitle := html.EscapeString(meta.Title)
@@ -213,7 +267,7 @@ func RenderERInteractiveHTML(
 	dataJSON := safeInlineJSON(meta)
 
 	var b strings.Builder
-	b.Grow(len(svgDark) + len(svgLight) + len(dataJSON) + 16384)
+	b.Grow(len(svgDevDark) + len(svgDevLight) + len(svgBizDark) + len(svgBizLight) + len(dataJSON) + 16384)
 	fmt.Fprintf(&b, `<!DOCTYPE html>
 <html lang="zh-CN" data-theme="%s">
 <head>
@@ -268,6 +322,10 @@ html,body{margin:0;padding:0;height:100%%;background:var(--bg);color:var(--text)
 .badge-draft{border-color:var(--amber);color:var(--amber)}
 .badge-cat{border-color:var(--accent);color:var(--accent)}
 .step-box{border:1px solid var(--accent);border-radius:8px;padding:10px;background:var(--accent-soft);margin:10px 0}
+.step-box.blocked{border-color:#ef4444;background:rgba(239,68,68,.12)}
+.blocked-alert{margin-top:8px;padding:8px 10px;border-radius:6px;border:1px solid rgba(239,68,68,.55);background:rgba(239,68,68,.10);font-size:11.5px;line-height:1.5}
+.blocked-alert .rule-tag{display:inline-block;padding:1px 6px;border-radius:4px;background:rgba(239,68,68,.22);color:#ef4444;font-weight:700;font-family:ui-monospace,Consolas,monospace;font-size:11px;margin-bottom:4px}
+.guardrail-pill{border-color:rgba(245,158,11,.55);color:var(--amber);background:rgba(245,158,11,.10)}
 .step-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
 .step-dots{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
 .step-dot{cursor:pointer;min-width:22px;height:22px;padding:0 6px;border-radius:999px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:11px;font-weight:600}
@@ -317,6 +375,7 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
     <span class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px" title="%s">%s</span>
     <div class="spacer"></div>
     <input class="search-box" id="searchInput" type="search" placeholder="搜索表名 / 注释 / 场景..." autocomplete="off">
+    <button class="btn" id="btnAudience" type="button" title="在研发技术视图与大白话业务视图间一键切换">研发视图 ⇄ 大白话</button>
     <button class="btn" id="btnFit" type="button">适应画布</button>
     <button class="btn" id="btnTheme" type="button">切换明暗</button>
     <button class="btn" id="btnDrawer" type="button">侧边栏</button>
@@ -329,8 +388,10 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
         <button class="btn" id="btnClearSpot" type="button">退出聚光</button>
       </div>
       <div class="stage-inner" id="stageInner">
-        <div class="svg-slot" id="svgDark">%s</div>
-        <div class="svg-slot" id="svgLight">%s</div>
+        <div class="svg-slot" id="svgDevDark">%s</div>
+        <div class="svg-slot" id="svgDevLight">%s</div>
+        <div class="svg-slot" id="svgBizDark">%s</div>
+        <div class="svg-slot" id="svgBizLight">%s</div>
       </div>
       <div class="zoom-hud">
         <button class="btn" id="btnZoomOut" type="button">-</button>
@@ -353,8 +414,13 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
   const DATA = JSON.parse(document.getElementById('er-data').textContent || '{}');
   const stageWrap = document.getElementById('stageWrap');
   const stageInner = document.getElementById('stageInner');
-  const svgDarkEl = document.getElementById('svgDark');
-  const svgLightEl = document.getElementById('svgLight');
+  const svgSlots = {
+    'developer:dark': document.getElementById('svgDevDark'),
+    'developer:light': document.getElementById('svgDevLight'),
+    'business:dark': document.getElementById('svgBizDark'),
+    'business:light': document.getElementById('svgBizLight')
+  };
+  const btnAudience = document.getElementById('btnAudience');
   const drawer = document.getElementById('drawer');
   const drawerBody = document.getElementById('drawerBody');
   const searchInput = document.getElementById('searchInput');
@@ -376,9 +442,11 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
 
   const state = {
     theme: DATA.initial_theme === 'light' ? 'light' : 'dark',
+    audience: DATA.initial_audience === 'business' ? 'business' : 'developer',
     tab: (DATA.scenarios && DATA.scenarios.length > 0) ? 'scenarios' : 'tables',
     selectedScenarioID: null,
     activeStepIndex: null,
+    autoPlayTimer: null,
     selectedNodeID: null,
     isolate: false,
     highlightValue: null,
@@ -388,14 +456,27 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
     ty: 24
   };
 
+  function stopAutoPlay() {
+    if (state.autoPlayTimer) {
+      clearInterval(state.autoPlayTimer);
+      state.autoPlayTimer = null;
+    }
+  }
+
   function activeSVG() {
-    return (state.theme === 'light' ? svgLightEl : svgDarkEl).querySelector('svg');
+    const slot = svgSlots[state.audience + ':' + state.theme] || svgSlots['developer:dark'];
+    return slot ? slot.querySelector('svg') : null;
   }
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', state.theme);
-    svgDarkEl.classList.toggle('active', state.theme === 'dark');
-    svgLightEl.classList.toggle('active', state.theme === 'light');
+    Object.keys(svgSlots).forEach(k => {
+      if (svgSlots[k]) svgSlots[k].classList.toggle('active', k === (state.audience + ':' + state.theme));
+    });
+    if (btnAudience) {
+      btnAudience.textContent = state.audience === 'business' ? '大白话视图 ⇄ 切研发' : '研发视图 ⇄ 切大白话';
+      btnAudience.classList.toggle('active', state.audience === 'business');
+    }
     applySpotlight();
   }
 
@@ -669,6 +750,7 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
         style: { marginBottom: '10px' },
         text: '← 返回全部场景 (' + list.length + ')',
         onClick: () => {
+          stopAutoPlay();
           state.selectedScenarioID = null;
           state.activeStepIndex = null;
           state.highlightValue = null;
@@ -741,14 +823,37 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
           });
         });
       }
-      const box = el('div', { className: 'step-box' });
+      const isBlockedStep = (curStep.step_kind || '').toLowerCase() === 'blocked';
+      const box = el('div', { className: 'step-box' + (isBlockedStep ? ' blocked' : '') });
       const head = el('div', { className: 'step-head' }, [
         el('strong', { text: '分步演练 (' + (curIdx + 1) + '/' + sc.steps.length + ')' }),
         el('div', { style: { display: 'flex', gap: '4px' } }, [
+          sc.steps.length > 1 ? el('button', {
+            className: 'btn' + (state.autoPlayTimer ? ' active' : ''),
+            text: state.autoPlayTimer ? '⏸ 暂停' : '▶ 自动播放',
+            onClick: () => {
+              if (state.autoPlayTimer) {
+                stopAutoPlay();
+                renderDrawer();
+                return;
+              }
+              state.autoPlayTimer = setInterval(() => {
+                const scNow = (DATA.scenarios || []).find(x => x.id === state.selectedScenarioID);
+                if (!scNow || !scNow.steps || scNow.steps.length <= 1) { stopAutoPlay(); return; }
+                state.activeStepIndex = ((state.activeStepIndex || 0) + 1) %% scNow.steps.length;
+                applySpotlight();
+                renderDrawer();
+                const info = getActiveFocusSet();
+                if (info && info.nodeIDs.size > 0) focusNodeOnCanvas(Array.from(info.nodeIDs)[0], false);
+              }, 2800);
+              renderDrawer();
+            }
+          }) : null,
           el('button', {
             className: 'btn',
             text: '上一步',
             onClick: () => {
+              stopAutoPlay();
               state.activeStepIndex = Math.max(0, curIdx - 1);
               applySpotlight();
               renderDrawer();
@@ -758,6 +863,7 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
             className: 'btn',
             text: '下一步',
             onClick: () => {
+              stopAutoPlay();
               state.activeStepIndex = Math.min(sc.steps.length - 1, curIdx + 1);
               applySpotlight();
               renderDrawer();
@@ -772,6 +878,7 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
           text: String(idx + 1),
           title: st.title,
           onClick: () => {
+            stopAutoPlay();
             state.activeStepIndex = idx;
             applySpotlight();
             renderDrawer();
@@ -782,6 +889,12 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
       box.appendChild(dots);
       box.appendChild(el('div', { style: { fontWeight: '600', marginBottom: '4px' }, text: curStep.title }));
       if (curStep.note) box.appendChild(el('div', { className: 'muted', style: { fontSize: '12px' }, text: curStep.note }));
+      if (isBlockedStep) {
+        const blk = el('div', { className: 'blocked-alert' });
+        blk.appendChild(el('div', { className: 'rule-tag', text: '物理拦截：' + (curStep.blocked_rule || '数据库约束') }));
+        if (curStep.blocked_error) blk.appendChild(el('div', { className: 'mono muted', style: { fontSize: '11px' }, text: curStep.blocked_error }));
+        box.appendChild(blk);
+      }
       frag.appendChild(box);
     }
 
@@ -909,7 +1022,9 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
         el('div', { className: 'card-title' }, [
           el('span', { className: 'mono', text: (n.schema ? n.schema + '.' : '') + n.table }),
           n.is_draft ? el('span', { className: 'badge badge-draft', text: '草稿' }) : null,
-          n.source_badge ? el('span', { className: 'badge', text: n.source_badge }) : null
+          n.source_badge ? el('span', { className: 'badge', text: n.source_badge }) : null,
+          n.heat_badge ? el('span', { className: 'badge', style: { color: n.heat_badge.color, borderColor: n.heat_badge.color }, text: n.heat_badge.label }) : null,
+          (n.guardrails && n.guardrails.length > 0) ? el('span', { className: 'badge guardrail-pill', text: '防呆 ' + n.guardrails.length }) : null
         ]),
         n.comment ? el('div', { className: 'muted', style: { fontSize: '11.5px' }, text: n.comment }) : null,
         el('div', { className: 'muted', style: { fontSize: '11px', marginTop: '4px' }, text: (n.columns || []).length + ' 列 · ' + (n.indexes || []).length + ' 索引 · ' + (n.checks || []).length + ' CHECK' })
@@ -952,6 +1067,15 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
     tbl.appendChild(tbody);
     frag.appendChild(tbl);
 
+    if (n.guardrails && n.guardrails.length > 0) {
+      frag.appendChild(el('div', { style: { fontWeight: '700', margin: '10px 0 4px', color: 'var(--amber)' }, text: '防呆红线（大白话自动提炼）' }));
+      n.guardrails.forEach(g => {
+        frag.appendChild(el('div', { className: 'card', style: { fontSize: '11.5px', padding: '6px 8px', borderColor: 'rgba(245,158,11,.45)' } }, [
+          el('div', { style: { fontWeight: '600' }, text: g.plain_text }),
+          g.expression ? el('div', { className: 'mono muted', style: { fontSize: '10.5px', marginTop: '2px' }, text: g.rule_name + ': ' + g.expression }) : null
+        ]));
+      });
+    }
     if (n.indexes && n.indexes.length > 0) {
       frag.appendChild(el('div', { style: { fontWeight: '700', margin: '10px 0 4px' }, text: '索引与条件唯一约束' }));
       n.indexes.forEach(ix => {
@@ -1009,13 +1133,18 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
     }
   });
 
+  document.getElementById('btnAudience').addEventListener('click', () => {
+    state.audience = state.audience === 'business' ? 'developer' : 'business';
+    applyTheme();
+    fitCanvas();
+  });
   document.getElementById('btnFit').addEventListener('click', fitCanvas);
   document.getElementById('btnTheme').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); });
   document.getElementById('btnDrawer').addEventListener('click', () => drawer.classList.toggle('collapsed'));
   document.getElementById('btnZoomIn').addEventListener('click', () => { state.scale = Math.min(2.5, state.scale * 1.18); applyTransform(); });
   document.getElementById('btnZoomOut').addEventListener('click', () => { state.scale = Math.max(0.12, state.scale * 0.84); applyTransform(); });
   document.getElementById('btnIsolate').addEventListener('click', () => { state.isolate = !state.isolate; applySpotlight(); });
-  document.getElementById('btnClearSpot').addEventListener('click', () => { state.selectedScenarioID = null; state.activeStepIndex = null; state.isolate = false; applySpotlight(); renderDrawer(); });
+  document.getElementById('btnClearSpot').addEventListener('click', () => { stopAutoPlay(); state.selectedScenarioID = null; state.activeStepIndex = null; state.isolate = false; applySpotlight(); renderDrawer(); });
   document.getElementById('tabScenarios').addEventListener('click', () => { state.tab = 'scenarios'; renderDrawer(); });
   document.getElementById('tabTables').addEventListener('click', () => { state.tab = 'tables'; renderDrawer(); });
   searchInput.addEventListener('input', e => { state.search = e.target.value || ''; renderDrawer(); });
@@ -1039,7 +1168,7 @@ table.grid td.cell-changed{background:rgba(245,158,11,.30) !important;outline:1p
 </script>
 </body>
 </html>`,
-		initTheme, escTitle, escTitle, escTitle, escDesc, escDesc, svgDark, svgLight, dataJSON,
+		initTheme, escTitle, escTitle, escTitle, escDesc, escDesc, svgDevDark, svgDevLight, svgBizDark, svgBizLight, dataJSON,
 	)
 	return b.String()
 }

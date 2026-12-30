@@ -39,8 +39,9 @@ DBStudio 是一体化跨平台 47 方言数据库查询分析、ER 建模与运�
 4. **双端环境比对 `compare_endpoints`**：
    - 核对跨 Schema 或开发 vs UAT/生产差异时，调 `compare_endpoints(kind="schema"|"data", source={...}, target={...})` 直接产出结构差异或字典表行级差异（大表无 `WHERE` 自动安全熔断，敏感连接差异行自动脱敏）。
 5. **内核只读真执行计划 & 事务回滚沙盒（迁移脚本神器）**：
-   - **实测索引命中**：调 `explain_sql(conn_id, sql, analyze=true, timeout_ms=3000)`，后端自动包裹数据库内核级 `READ ONLY` 事务 + 强制 `ROLLBACK` + 超时真取消，安全返回真实扫描行数与 Buffers；
-   - **零残留迁移脚本验算**：对已授权 `read_write` 的开发/测试库，调 `test_sql_in_rollback_tx(conn_id, sql, assertions=[...])`。后端在独占新物理连接上开启 2s 锁超时事务，试跑整段 DDL/DML 脚本与断言查询，返回影响行数或精确报错行号/约束名后 **100% 强制 `ROLLBACK` 并断连**（PG/Kingbase/openGauss/SQLite/MSSQL 支持事务内常规 DDL 回滚；MySQL/Oracle/达梦自动硬拦截隐式提交 DDL）。
+   - **单只读事务批量巡检（1 次代替 10 次）**：调 `run_readonly_batch(conn_id, queries=[{name, sql, limit?}, ...])` 在同一内核只读事务内顺序跑最多 12 条命名只读查询（PG 自动套用 `SAVEPOINT` 隔离单条报错），一次拿齐多表行数、迁移历史与状态分布；
+   - **实测索引命中 & SQL 路径叠加 ER 图**：调 `explain_sql(conn_id, sql, analyze=true, timeout_ms=3000)`，或调 `visualize_sql_on_er(diagram_id, sql, analyze=true, format="png")` 直接把执行顺序 `①→②→③`、命中索引与全表扫描高风险画在 ER 切片图上；
+   - **零残留迁移脚本验算与内核级预检**：对已授权 `read_write` 的开发/测试库，调 `test_sql_in_rollback_tx(conn_id, sql, assertions=[...])`，或调 `precheck_migration_sql(conn_id, sql)` 一次串联静态方言诊断 + 三层依赖影响面 + 回滚沙盒内系统目录真自省前后 `TableSchema Diff`（PG/Kingbase/openGauss/SQLite/MSSQL 100% 强制 `ROLLBACK` 零残留；MySQL/Oracle/达梦自动安全降级）。
 6. **变更影响面全景反查 `analyze_column_impact`**：
    - 修改或删除表/列前调用一次，同时反查三层依赖：① 物理层（入向子表外键、含部分索引 `WHERE` 的索引、`CHECK`、生成列）；② 代码层（依赖它的视图/物化视图/触发器/函数/存储过程，PG/Kingbase 直查 `pg_depend` 目录级精确依赖）；③ 文档层（所有引用它的 ER 弱关联、枚举卡与 `scenarios` 业务场景用例）。
 7. **沉淀巡检片段与历史回溯（`manage_snippets` / `search_sql_history`）**：
@@ -87,10 +88,10 @@ DBStudio 是一体化跨平台 47 方言数据库查询分析、ER 建模与运�
 4. **跨库 / 跨连接拼图与自然键消歧**：
    - 顶层 `conn_id` 管主库表与 `draft_tables`，`external_tables` 引入跨库/跨连接只读外部引用表（不混入主库 DDL）；跨库重名表用 `<db>.<table>`、`<conn_name>.<db>.<table>` 或 `local.<table>` 消歧。
 5. **多模态视觉自检、规范体检、单场景/子视图切片与零截断大产物落盘**：
-   - 画完大图后可调用 `get_er_diagram(diagram_id, view="summary", include_diagnostics=true, include_lint=true)` 一次拿齐拓扑、子视图清单、几何碰撞与 9 项表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名保留字/冗余前缀索引）；调用 `export_er_diagram(diagram_id, format="png")` 获取 PNG `image` 与 `visual_audit`；传 `scenario_id` 或 `view_id` 可将 30+ 表大图切片导出；
-   - **原生交付级 `.xlsx` / `.docx` 与大产物零截断省 Token**：`export_er_diagram` 与 `export_data_dictionary` 均支持 `format="xlsx"`（4 工作表数据字典）与 `format="docx"`（Word 架构说明书，`export_er_diagram` 自动包含分组、枚举与业务场景示例数据）。本地 stdio 与 **`dbstudio mcp --remote` 代理模式**均支持传 `output_path` 直接在本机流式落盘（自动校验 SHA-256 并省略超大 `content`/`binary_base64`）；远端 HTTP 直连导出二进制 Office 文档或超 `160KB` 大文本自动切换为 5 分钟高熵安全下载票据 `/mcp/downloads/{ticket}` + 一行 `curl` 落盘命令！
+   - 画完大图后可调用 `get_er_diagram(diagram_id, view="none"|"summary", include_diagnostics=true, include_lint=true)` 一次拿齐拓扑、几何碰撞、空枚举卡检查与 9 项表设计规范体检（含结构/文档/索引三维子分与软删部分索引区分，默认折叠长缺注释列防超 64KB）；调用 `update_er_diagram(auto_fix_overlaps=true)` 最小扰动推开重叠表卡片；调用 `upsert_er_scenarios(patch=true)` 仅局改 `steps[].row_highlights` 而不重发全文；调用 `record_scenario_diff` 自动录制前后行级变更 Diff；调用 `audit_er_data_integrity(ignore_values=["0"])` 巡检逻辑弱关联孤儿键与枚举卡脏码值（支持过滤系统哨兵值）；调用 `diff_er_diagrams` 对比双图或跨历史版本并导出视觉 Diff PNG / Word 变更评审单；
+   - **面向业务方/小白的分层架构讲解交付**：`export_er_diagram` 完整支持四层金字塔讲解：① **`zoom_level="domain"`** 导出 L0 领域鸟瞰总览图（模块卡+聚合协作箭头）；② **`audience_mode="business"`** + **`show_guardrails=true`**（自动提炼 `CHECK`/部分唯一/不可变防呆红线）+ **`show_row_counts=true`**（实时目录体量冷热角标，自动无碰撞下推）；③ **`format="storyboard_png"`**（支持 `step_index=1..N` 单步 1080px 全宽聚焦与 `record_scenario_diff` `expect_error=true` 录制的红盾物理拦截步骤）与 **`format="storyboard_gif"`**（循环演示动图）；④ **`format="deck_html"`** 一键导出可键盘翻页的离线架构宣讲演示文稿，以及内置研发/大白话秒切与自动播放的 `format="html"` 交互手册！
 6. **从 ER 蓝图安全落库转正（需业务库写权限）**：
-   - 先调 `diff_er_with_db(diagram_id)` 审阅差异，再调 `apply_er_ddl`（支持 `scope="safe_additive"` 或 `explicit_selection=true` 精确勾选子集），落库后自动转正草稿表并同步重映射场景引用零断链。
+   - 先调 `diff_er_with_db(diagram_id, include_ddl=false)` 先看轻量漂移表清单，或加 `emit_migration_script=true, verify_in_sandbox=true` 一键生成 `Vxxx__*.sql` 增量脚本并在回滚沙盒实测通过，再调 `apply_er_ddl`（支持 `scope="safe_additive"` 或 `explicit_selection=true` 精确勾选子集），落库后自动转正草稿表并同步重映射场景引用零断链。
 
 ## 四、推荐内置 Prompts
 
