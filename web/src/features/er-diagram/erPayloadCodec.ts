@@ -18,6 +18,7 @@ import {
 } from './erEdges';
 import {
   colHandleId,
+  getEffectiveCompact,
   getNodeActualWidth,
   getTableNodeApproxHeight,
   getVisibleEntityColumns,
@@ -51,6 +52,15 @@ export function getMiniMapNodeColor(n: Node): string {
   return '#3b82f6';
 }
 
+/** 单模型多子视图（Saved Lens）：仅保存可见节点集合与专属坐标覆写，底层与全量画布 100% 共用表结构、连线与场景 */
+export interface SavedERView {
+  id: string;
+  name: string;
+  description?: string;
+  visibleNodeIds: string[];
+  positions?: Record<string, { x: number; y: number }>;
+}
+
 /** 与后端 schemaops.SavedERPayload 100% 协议一致的 v1 画布快照结构 */
 export interface SavedERPayload {
   version: 1;
@@ -60,6 +70,8 @@ export interface SavedERPayload {
     width?: number;
     collapsed?: boolean;
     accentColor?: TableAccentColorKey;
+    locked?: boolean;
+    bundleId?: string;
     entity: ERNode;
   }>;
   annotations?: SavedERAnnotation[];
@@ -71,6 +83,7 @@ export interface SavedERPayload {
     targetHandle?: string | null;
     data: ERFlowEdgeData;
   }>;
+  views?: SavedERView[];
   options: {
     showComments: boolean;
     hideIsolated: boolean;
@@ -78,10 +91,51 @@ export interface SavedERPayload {
     edgeLabelMode?: EdgeLabelMode;
     notation?: ERNotationMode;
     hideLegend?: boolean;
+    layoutLocked?: boolean;
   };
 }
 
-/** 将当前画布状态无损序列化为 SavedERPayload（同时供保存、后端排布与后端渲染复用） */
+/**
+ * 计算某个子视图下实际可见的全部节点 ID 集合：
+ * - 显式勾选在 view.visibleNodeIds 中的表与标注节点；
+ * - 附着在可见表上的 enumCard/textNote/shapeBadge（通过 origin='annotation' 连线）自动跟随可见；
+ * - 与可见表存在交集的 groupZone 分组框自动可见。
+ */
+export function computeEffectiveViewVisibleSet(
+  view: SavedERView,
+  nodes: ERCanvasNode[],
+  edges: ERFlowEdge[],
+): Set<string> {
+  const visible = new Set<string>(view.visibleNodeIds);
+  const visibleTables = new Set<string>();
+  for (const n of nodes) {
+    if (isTableNode(n) && visible.has(n.id)) {
+      visibleTables.add(n.id);
+    }
+  }
+  const annoById = new Map<string, ERAnnotationNode>();
+  for (const n of nodes) {
+    if (isAnnotationNode(n)) annoById.set(n.id, n);
+  }
+  for (const e of edges) {
+    if (e.data?.origin !== 'annotation') continue;
+    if (visibleTables.has(e.source) && annoById.has(e.target)) {
+      visible.add(e.target);
+    } else if (visibleTables.has(e.target) && annoById.has(e.source)) {
+      visible.add(e.source);
+    }
+  }
+  for (const a of annoById.values()) {
+    if (a.type === 'groupZone' && Array.isArray(a.data.members)) {
+      if (a.data.members.some((mid) => visibleTables.has(mid))) {
+        visible.add(a.id);
+      }
+    }
+  }
+  return visible;
+}
+
+/** 将当前画布状态无损序列化为 SavedERPayload（支持 overridePositions 回填全量主坐标，绝不让子视图坐标覆盖主画布） */
 export function serializeCanvasToPayload(
   nodes: ERCanvasNode[],
   edges: ERFlowEdge[],
@@ -92,28 +146,53 @@ export function serializeCanvasToPayload(
     edgeLabelMode: EdgeLabelMode;
     notation: ERNotationMode;
     hideLegend: boolean;
+    layoutLocked?: boolean;
+  },
+  extra?: {
+    overridePositions?: Record<string, { x: number; y: number }>;
+    views?: SavedERView[];
+    onlyVisibleIds?: Set<string>;
   },
 ): SavedERPayload {
-  const tblNodes = nodes.filter(isTableNode);
-  const annoNodes = nodes.filter(isAnnotationNode);
+  const filterSet = extra?.onlyVisibleIds;
+  const posMap = extra?.overridePositions;
+  const pickPos = (n: ERCanvasNode) => {
+    const p = posMap?.[n.id] ?? n.position;
+    return { x: Math.round(p.x), y: Math.round(p.y) };
+  };
+
+  const tblNodes = nodes.filter((n): n is TableFlowNode => isTableNode(n) && (!filterSet || filterSet.has(n.id)));
+  const annoNodes = nodes.filter(
+    (n): n is ERAnnotationNode => isAnnotationNode(n) && (!filterSet || filterSet.has(n.id)),
+  );
+  const keptNodeIds = filterSet ? new Set([...tblNodes.map((n) => n.id), ...annoNodes.map((a) => a.id)]) : null;
 
   const annotations: SavedERAnnotation[] = annoNodes.map((a) => {
     const { width, height } = getAnnotationBounds(a);
-    const pos = { x: Math.round(a.position.x), y: Math.round(a.position.y) };
+    const pos = pickPos(a);
+    const commonMeta = {
+      ...(a.data.locked ? { locked: true } : {}),
+      ...(a.data.bundleId ? { bundleId: a.data.bundleId } : {}),
+    };
     if (a.type === 'groupZone') {
+      const members =
+        keptNodeIds && Array.isArray(a.data.members)
+          ? a.data.members.filter((m) => keptNodeIds.has(m))
+          : a.data.members;
       return {
         id: a.id,
         type: 'groupZone',
         position: pos,
         width,
         height,
+        ...commonMeta,
         data: {
           title: a.data.title,
           description: a.data.description,
           color: a.data.color,
           borderStyle: a.data.borderStyle,
           zoneStyle: a.data.zoneStyle,
-          members: a.data.members,
+          members,
         },
       };
     }
@@ -124,6 +203,7 @@ export function serializeCanvasToPayload(
         position: pos,
         width,
         height,
+        ...commonMeta,
         data: {
           shape: a.data.shape,
           icon: a.data.icon,
@@ -141,6 +221,7 @@ export function serializeCanvasToPayload(
         position: pos,
         width,
         height,
+        ...commonMeta,
         data: {
           title: a.data.title,
           color: a.data.color,
@@ -155,6 +236,7 @@ export function serializeCanvasToPayload(
       position: pos,
       width,
       height,
+      ...commonMeta,
       data: {
         variant: a.data.variant,
         text: a.data.text,
@@ -166,18 +248,24 @@ export function serializeCanvasToPayload(
     };
   });
 
+  const filteredEdges = keptNodeIds
+    ? edges.filter((e) => keptNodeIds.has(e.source) && keptNodeIds.has(e.target))
+    : edges;
+
   return {
     version: 1,
     nodes: tblNodes.map((n) => ({
       id: n.id,
-      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+      position: pickPos(n),
       width: getNodeActualWidth(n, options.showComments),
       collapsed: Boolean(n.data.collapsed),
       accentColor: n.data.accentColor,
+      ...(n.data.locked ? { locked: true } : {}),
+      ...(n.data.bundleId ? { bundleId: n.data.bundleId } : {}),
       entity: n.data.entity,
     })),
     annotations,
-    edges: edges.map((e) => ({
+    edges: filteredEdges.map((e) => ({
       id: e.id,
       source: e.source,
       target: e.target,
@@ -185,6 +273,7 @@ export function serializeCanvasToPayload(
       targetHandle: e.targetHandle ?? undefined,
       data: stripRuntimeEdgeData(e.data, { dropEmptyPairs: true }),
     })),
+    ...(extra?.views && extra.views.length > 0 ? { views: extra.views } : {}),
     options: {
       showComments: options.showComments,
       hideIsolated: options.hideIsolated,
@@ -192,6 +281,7 @@ export function serializeCanvasToPayload(
       edgeLabelMode: options.edgeLabelMode,
       notation: options.notation,
       hideLegend: options.hideLegend,
+      ...(options.layoutLocked ? { layoutLocked: true } : {}),
     },
   };
 }
@@ -215,7 +305,7 @@ export function resolveEffectiveEdgeHandles(
     if (!srcNode.data.collapsed && firstSrc) {
       const visibleCols = getVisibleEntityColumns(
         srcNode.data.entity,
-        srcNode.data.compactColumns,
+        getEffectiveCompact(srcNode.data),
         srcNode.data.linkedCols,
       );
       if (visibleCols.some((c) => c.name === firstSrc)) {
@@ -232,7 +322,7 @@ export function resolveEffectiveEdgeHandles(
     if (!tgtNode.data.collapsed && firstTgt) {
       const visibleCols = getVisibleEntityColumns(
         tgtNode.data.entity,
-        tgtNode.data.compactColumns,
+        getEffectiveCompact(tgtNode.data),
         tgtNode.data.linkedCols,
       );
       if (visibleCols.some((c) => c.name === firstTgt)) {

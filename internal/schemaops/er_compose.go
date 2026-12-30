@@ -17,15 +17,23 @@ import (
 
 // ERDraftColumnInput 设计态草稿列定义入参
 type ERDraftColumnInput struct {
-	Name          string `json:"name"`
-	DataType      string `json:"data_type"`
-	Nullable      *bool  `json:"nullable,omitempty"`
-	IsPrimaryKey  bool   `json:"is_primary_key,omitempty"`
-	IsForeignKey  bool   `json:"is_foreign_key,omitempty"`
-	DefaultExpr   string `json:"default_expr,omitempty"`
-	AutoIncrement bool   `json:"auto_increment,omitempty"`
-	Unique        bool   `json:"unique,omitempty"`
-	Comment       string `json:"comment,omitempty"`
+	Name          string   `json:"name"`
+	DataType      string   `json:"data_type"`
+	Nullable      *bool    `json:"nullable,omitempty"`
+	IsPrimaryKey  bool     `json:"is_primary_key,omitempty"`
+	IsForeignKey  bool     `json:"is_foreign_key,omitempty"`
+	DefaultExpr   string   `json:"default_expr,omitempty"`
+	AutoIncrement bool     `json:"auto_increment,omitempty"`
+	Unique        bool     `json:"unique,omitempty"`
+	Comment       string   `json:"comment,omitempty"`
+	SemanticTags  []string `json:"semantic_tags,omitempty"` // 白名单安全语义徽标：encrypted|blind_index|masked|immutable|business_key
+}
+
+// ERColumnTagPatch 对画布中任意表（实表/外部表/草稿表）的指定列批量打标或清除安全语义徽标
+type ERColumnTagPatch struct {
+	Table  string   `json:"table"`  // 表名或跨库自然键
+	Column string   `json:"column"` // 目标列名
+	Tags   []string `json:"tags"`   // 语义徽标列表（传空数组清除该列语义标签）
 }
 
 // ERDraftTableInput 设计态草稿表入参（创建或按表名幂等 Upsert）
@@ -113,53 +121,87 @@ type ERExternalTableSourceInput struct {
 	IncludePhysicalFKs *bool    `json:"include_physical_fks,omitempty"` // 默认 true：提取该外部源内部表间物理外键
 }
 
+// ERSyncMetadataFromInput 从参考同构 ER 图按严格目标表闭包同步共享元数据（安全徽标、枚举卡、共享底座场景）
+type ERSyncMetadataFromInput struct {
+	DiagramID string   `json:"diagram_id" doc:"参考源 ER 图 ID"`
+	Include   []string `json:"include,omitempty" doc:"可选：要同步的元数据维度列表，支持 column_tags | enum_cards | scenarios（留空默认全选三项）"`
+	Overwrite bool     `json:"overwrite,omitempty" doc:"可选：目标已存在同名徽标/枚举卡/场景时是否覆盖（默认 false，仅增量补充合并）"`
+}
+
+// ERViewInput 声明式单模型专题子视图（Saved Lens）入参（按表名/自然键/标注 ID 解析，底层与全量画布 100% 共用表定义）
+type ERViewInput struct {
+	ID          string                `json:"id,omitempty"`
+	Name        string                `json:"name"`
+	Description string                `json:"description,omitempty"`
+	Tables      []string              `json:"tables"`              // 可见表名、跨库自然键或标注 ID 清单
+	Positions   map[string]ERPosition `json:"positions,omitempty"` // 可选：该子视图专属节点坐标覆写（键支持表名/自然键/节点 ID）
+}
+
 // ComposeERRequest 语义化创建（或克隆并增强）ER 关系图请求
 type ComposeERRequest struct {
-	Name               string                       `json:"name"`
-	Description        string                       `json:"description,omitempty"`
-	ConnID             string                       `json:"conn_id,omitempty"`
-	Database           string                       `json:"database,omitempty"`
-	Schema             string                       `json:"schema,omitempty"`
-	Driver             string                       `json:"driver,omitempty"`
-	CloneFromID        string                       `json:"clone_from_id,omitempty"` // 可选：从已有 ER 图克隆再叠加本次编辑
-	IntrospectAll      *bool                        `json:"introspect_all,omitempty"`
-	IntrospectTables   []string                     `json:"introspect_tables,omitempty"`
-	ExternalTables     []ERExternalTableSourceInput `json:"external_tables,omitempty"` // 可选：跨库/跨连接只读外部引用表源列表
-	IncludePhysicalFKs *bool                        `json:"include_physical_fks,omitempty"`
-	DraftTables        []ERDraftTableInput          `json:"draft_tables,omitempty"`
-	Relations          []ERRelationInput            `json:"relations,omitempty"`
-	Annotations        []ERAnnotationInput          `json:"annotations,omitempty"`
-	NodeStyles         []ERNodeStyleInput           `json:"node_styles,omitempty"`
-	LayoutMode         string                       `json:"layout_mode,omitempty"` // auto(默认) | grid | manual
-	Options            *SavedEROptions              `json:"options,omitempty"`
-	DryRun             bool                         `json:"dry_run,omitempty"`
+	Name                     string                       `json:"name"`
+	Description              string                       `json:"description,omitempty"`
+	ConnID                   string                       `json:"conn_id,omitempty"`
+	Database                 string                       `json:"database,omitempty"`
+	Schema                   string                       `json:"schema,omitempty"`
+	Driver                   string                       `json:"driver,omitempty"`
+	CloneFromID              string                       `json:"clone_from_id,omitempty"` // 可选：从已有 ER 图克隆再叠加本次编辑
+	IntrospectAll            *bool                        `json:"introspect_all,omitempty"`
+	IntrospectTables         []string                     `json:"introspect_tables,omitempty"`
+	ExternalTables           []ERExternalTableSourceInput `json:"external_tables,omitempty"` // 可选：跨库/跨连接只读外部引用表源列表
+	IncludePhysicalFKs       *bool                        `json:"include_physical_fks,omitempty"`
+	DraftTables              []ERDraftTableInput          `json:"draft_tables,omitempty"`
+	Relations                []ERRelationInput            `json:"relations,omitempty"`
+	Annotations              []ERAnnotationInput          `json:"annotations,omitempty"`
+	NodeStyles               []ERNodeStyleInput           `json:"node_styles,omitempty"`
+	ColumnTags               []ERColumnTagPatch           `json:"column_tags,omitempty"`                  // 可选：为任意表（实表/外部表/草稿表）的列打安全语义徽标
+	AlignLayoutFromDiagramID string                       `json:"align_layout_from_diagram_id,omitempty"` // 可选：参考同构 ER 图 ID，同名表与同名分组复用坐标和色系，差异表排入预留空白区
+	SyncMetadataFrom         *ERSyncMetadataFromInput     `json:"sync_metadata_from,omitempty"`           // 可选：按目标画布严格闭包继承参考同构图的 column_tags / enum_cards / scenarios
+	AvoidOverlaps            *bool                        `json:"avoid_overlaps,omitempty"`               // 默认 true：枚举卡/便签自动探测 0 碰撞空位并分区归位
+	Scenarios                []storage.ERScenario         `json:"scenarios,omitempty"`                    // 可选：一并写入的一等业务场景用例与联动示例数据
+	Views                    []ERViewInput                `json:"views,omitempty"`                        // 可选：一并创建的单模型专题子视图（Saved Lenses）
+	LayoutMode               string                       `json:"layout_mode,omitempty"`                  // auto(默认) | grid | manual
+	Options                  *SavedEROptions              `json:"options,omitempty"`
+	ReturnView               string                       `json:"return_view,omitempty"`    // compact(默认) | summary | minimal | full
+	IncludeBounds            bool                         `json:"include_bounds,omitempty"` // 默认 false：0 碰撞且 0 分组溢出时省略 diagnostics 包围盒列表以省 Token
+	DryRun                   bool                         `json:"dry_run,omitempty"`
 }
 
 // PatchERRequest 面向业务自然键的幂等增量修改 ER 关系图请求
 type PatchERRequest struct {
-	DiagramID           string                       `json:"diagram_id"`
-	ExpectedUpdatedAtMs int64                        `json:"expected_updated_at_ms,omitempty"`
-	ChangeSummary       string                       `json:"change_summary,omitempty"`
-	Name                *string                      `json:"name,omitempty"`
-	Description         *string                      `json:"description,omitempty"`
-	ConnID              *string                      `json:"conn_id,omitempty"`  // 可选：为无连接设计草稿图后绑定数据库连接（或切换连接）
-	Database            *string                      `json:"database,omitempty"` // 可选：后绑定或更新归属数据库名
-	Schema              *string                      `json:"schema,omitempty"`   // 可选：后绑定或更新归属默认模式名
-	Driver              *string                      `json:"driver,omitempty"`
-	RefreshFromDB       bool                         `json:"refresh_from_db,omitempty"`
-	AddIntrospectTables []string                     `json:"add_introspect_tables,omitempty"`
-	AddExternalTables   []ERExternalTableSourceInput `json:"add_external_tables,omitempty"` // 可选：增量引入跨库/跨连接只读外部引用表
-	UpsertDraftTables   []ERDraftTableInput          `json:"upsert_draft_tables,omitempty"`
-	RemoveTables        []string                     `json:"remove_tables,omitempty"`
-	MoveOrStyleNodes    []ERNodeStyleInput           `json:"move_or_style_nodes,omitempty"`
-	UpsertRelations     []ERRelationInput            `json:"upsert_relations,omitempty"`
-	RemoveRelationIDs   []string                     `json:"remove_relation_ids,omitempty"`
-	UpsertAnnotations   []ERAnnotationInput          `json:"upsert_annotations,omitempty"`
-	RemoveAnnotationIDs []string                     `json:"remove_annotation_ids,omitempty"`
-	Relayout            bool                         `json:"relayout,omitempty"`
-	LayoutMode          string                       `json:"layout_mode,omitempty"` // auto | grid | manual
-	Options             *SavedEROptions              `json:"options,omitempty"`
-	DryRun              bool                         `json:"dry_run,omitempty"`
+	DiagramID                string                       `json:"diagram_id"`
+	ExpectedUpdatedAtMs      int64                        `json:"expected_updated_at_ms,omitempty"`
+	ChangeSummary            string                       `json:"change_summary,omitempty"`
+	Name                     *string                      `json:"name,omitempty"`
+	Description              *string                      `json:"description,omitempty"`
+	ConnID                   *string                      `json:"conn_id,omitempty"`  // 可选：为无连接设计草稿图后绑定数据库连接（或切换连接）
+	Database                 *string                      `json:"database,omitempty"` // 可选：后绑定或更新归属数据库名
+	Schema                   *string                      `json:"schema,omitempty"`   // 可选：后绑定或更新归属默认模式名
+	Driver                   *string                      `json:"driver,omitempty"`
+	RefreshFromDB            bool                         `json:"refresh_from_db,omitempty"`
+	AddIntrospectTables      []string                     `json:"add_introspect_tables,omitempty"`
+	AddExternalTables        []ERExternalTableSourceInput `json:"add_external_tables,omitempty"` // 可选：增量引入跨库/跨连接只读外部引用表
+	UpsertDraftTables        []ERDraftTableInput          `json:"upsert_draft_tables,omitempty"`
+	RemoveTables             []string                     `json:"remove_tables,omitempty"`
+	MoveOrStyleNodes         []ERNodeStyleInput           `json:"move_or_style_nodes,omitempty"`
+	ColumnTags               []ERColumnTagPatch           `json:"column_tags,omitempty"` // 可选：为任意表（实表/外部表/草稿表）的列增改或清除安全语义徽标
+	UpsertRelations          []ERRelationInput            `json:"upsert_relations,omitempty"`
+	RemoveRelationIDs        []string                     `json:"remove_relation_ids,omitempty"`
+	UpsertAnnotations        []ERAnnotationInput          `json:"upsert_annotations,omitempty"`
+	RemoveAnnotationIDs      []string                     `json:"remove_annotation_ids,omitempty"`
+	UpsertScenarios          []storage.ERScenario         `json:"upsert_scenarios,omitempty"`             // 可选：按 ID 或标题幂等增改业务场景用例
+	RemoveScenarioIDs        []string                     `json:"remove_scenario_ids,omitempty"`          // 可选：按 ID 或标题删除业务场景用例
+	UpsertViews              []ERViewInput                `json:"upsert_views,omitempty"`                 // 可选：按 ID 或视图名幂等增改单模型专题子视图（Saved Lenses）
+	RemoveViewIDs            []string                     `json:"remove_view_ids,omitempty"`              // 可选：按子视图 ID 或精确视图名删除专题子视图
+	AlignLayoutFromDiagramID string                       `json:"align_layout_from_diagram_id,omitempty"` // 可选：按参考同构 ER 图对齐同名表坐标与分组色系
+	SyncMetadataFrom         *ERSyncMetadataFromInput     `json:"sync_metadata_from,omitempty"`           // 可选：按目标画布严格闭包继承参考同构图的 column_tags / enum_cards / scenarios
+	AvoidOverlaps            *bool                        `json:"avoid_overlaps,omitempty"`               // 默认 true：新增/附着标注自动执行 0 碰撞空位探测
+	Relayout                 bool                         `json:"relayout,omitempty"`
+	LayoutMode               string                       `json:"layout_mode,omitempty"` // auto | grid | manual
+	Options                  *SavedEROptions              `json:"options,omitempty"`
+	ReturnView               string                       `json:"return_view,omitempty"`    // compact(默认) | summary | minimal | full
+	IncludeBounds            bool                         `json:"include_bounds,omitempty"` // 默认 false：0 碰撞时省略 diagnostics 包围盒数组
+	DryRun                   bool                         `json:"dry_run,omitempty"`
 }
 
 // ERDiagramStats ER 图统计计数摘要
@@ -175,6 +217,7 @@ type ERDiagramStats struct {
 	Groups           int `json:"groups"`
 	NotesAndShapes   int `json:"notes_and_shapes"`
 	EnumCards        int `json:"enum_cards,omitempty"`
+	Views            int `json:"views,omitempty"`
 }
 
 // ERSemanticNode 分级语义视图中的表摘要
@@ -220,6 +263,16 @@ type ERSemanticAnnotation struct {
 	Bounds      *ERRect  `json:"bounds,omitempty"`
 }
 
+// ERSemanticViewLens 分级语义视图中的单模型专题子视图（Saved Lens）摘要
+type ERSemanticViewLens struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
+	TableCount     int      `json:"table_count"`
+	VisibleNodeIDs []string `json:"visible_node_ids" nullable:"false"`
+	HasCustomPos   bool     `json:"has_custom_positions,omitempty"`
+}
+
 // ERSemanticView 供外部 Agent 与内置 AI 消费的去噪语义视图
 type ERSemanticView struct {
 	ID             string                 `json:"id"`
@@ -236,18 +289,20 @@ type ERSemanticView struct {
 	Tables         []ERSemanticNode       `json:"tables" nullable:"false"`
 	Relations      []ERSemanticEdge       `json:"relations" nullable:"false"`
 	Annotations    []ERSemanticAnnotation `json:"annotations" nullable:"false"`
+	Views          []ERSemanticViewLens   `json:"views,omitempty"`
 	IsolatedTables []string               `json:"isolated_tables" nullable:"false"`
 	RawPayload     *SavedERPayload        `json:"raw_payload,omitempty"` // 仅当显式需要时可选填充
 }
 
-// ERComposeResult 创建或增量修补 ER 图的统一结构化回馈（含体检报告与变更摘要）
+// ERComposeResult 创建或增量修补 ER 图的统一结构化回馈（含体检报告、可选场景防漂移报告与变更摘要）
 type ERComposeResult struct {
-	DryRun      bool                          `json:"dry_run"`
-	Diagram     storage.SavedERDiagramSummary `json:"diagram"`
-	Stats       ERDiagramStats                `json:"stats"`
-	Diagnostics ERDiagnostics                 `json:"diagnostics"`
-	Changes     []string                      `json:"changes" nullable:"false"`
-	Summary     ERSemanticView                `json:"summary"`
+	DryRun             bool                          `json:"dry_run"`
+	Diagram            storage.SavedERDiagramSummary `json:"diagram"`
+	Stats              ERDiagramStats                `json:"stats"`
+	Diagnostics        ERDiagnostics                 `json:"diagnostics"`
+	ScenarioValidation *ERScenarioValidationReport   `json:"scenario_validation,omitempty"`
+	Changes            []string                      `json:"changes" nullable:"false"`
+	Summary            ERSemanticView                `json:"summary"`
 }
 
 // ComposeERDiagram 语义化创建（或从已有图克隆）ER 图，融合数据库自省、设计态草稿表、弱关联与混合排版，并输出几何/模型体检报告
@@ -265,21 +320,22 @@ func (s *Service) ComposeERDiagram(
 	}
 
 	var (
-		payload      SavedERPayload
-		connID       = strings.TrimSpace(req.ConnID)
-		connName     = ""
-		driverID     = strings.TrimSpace(req.Driver)
-		dbName       = strings.TrimSpace(req.Database)
-		defaultSch   = strings.TrimSpace(req.Schema)
-		desc         = strings.TrimSpace(req.Description)
-		warnings     = []string{}
-		skipped      = []string{}
-		changes      = []string{}
-		truncated    = 0
-		pinnedNodes  = map[string]bool{}
-		pinnedAnnos  = map[string]bool{}
-		relPlaceNode = map[string]RelativePlacement{}
-		relPlaceAnno = map[string]RelativePlacement{}
+		payload            SavedERPayload
+		connID             = strings.TrimSpace(req.ConnID)
+		connName           = ""
+		driverID           = strings.TrimSpace(req.Driver)
+		dbName             = strings.TrimSpace(req.Database)
+		defaultSch         = strings.TrimSpace(req.Schema)
+		desc               = strings.TrimSpace(req.Description)
+		warnings           = []string{}
+		skipped            = []string{}
+		changes            = []string{}
+		truncated          = 0
+		pinnedNodes        = map[string]bool{}
+		pinnedAnnos        = map[string]bool{}
+		relPlaceNode       = map[string]RelativePlacement{}
+		relPlaceAnno       = map[string]RelativePlacement{}
+		attachTargetByAnno = map[string][2]string{}
 	)
 
 	// 1. 若指定了 CloneFromID，则从源 ER 图克隆底座
@@ -431,10 +487,16 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 
+	// 5.5 批量应用字段安全语义徽标（支持实表/外部表/草稿表）
+	if tagChanges, tagWarns := applyColumnTagPatches(&payload, req.ColumnTags, dbName, defaultSch); len(tagChanges) > 0 || len(tagWarns) > 0 {
+		changes = append(changes, tagChanges...)
+		warnings = append(warnings, tagWarns...)
+	}
+
 	// 6. 合并分组框、便签与标注图形（含 attach_to 快捷批注连线）
 	var extraAttachEdges []ERRelationInput
 	for _, ann := range req.Annotations {
-		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, dbName, defaultSch, pinnedAnnos, relPlaceAnno)
+		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, dbName, defaultSch, pinnedAnnos, relPlaceAnno, attachTargetByAnno)
 		warnings = append(warnings, aWarns...)
 		if attachEdge != nil {
 			extraAttachEdges = append(extraAttachEdges, *attachEdge)
@@ -462,7 +524,30 @@ func (s *Service) ComposeERDiagram(
 		}
 	}
 
-	// 8. 混合排版：自动打底 + 显式坐标保留 + 相对定位解析 + 分组自动包框 + 智能连线择边
+	// 8. 混合排版：可选跨图同构对齐 + 跨图共享元数据闭包同步 + 自动打底 + 显式坐标保留 + 分组包框 + 2D 零碰撞标注探位 + 智能连线择边
+	if alignID := strings.TrimSpace(req.AlignLayoutFromDiagramID); alignID != "" {
+		alignedCnt, alignWarns, alignErr := s.applyAlignedLayoutFromDiagram(ctx, alignID, &payload, dbName, defaultSch, pinnedNodes, access)
+		if alignErr != nil {
+			return ERComposeResult{}, alignErr
+		}
+		warnings = append(warnings, alignWarns...)
+		if alignedCnt > 0 {
+			changes = append(changes, fmt.Sprintf("参考同构图 %s 对齐 %d 张同名表布局与色系", alignID, alignedCnt))
+		}
+	}
+	var syncedScenarios []storage.ERScenario
+	if req.SyncMetadataFrom != nil && strings.TrimSpace(req.SyncMetadataFrom.DiagramID) != "" {
+		syncSc, syncChanges, syncWarns, syncErr := s.applySyncedMetadataFromDiagram(
+			ctx, *req.SyncMetadataFrom, &payload, nil, dbName, defaultSch, relPlaceAnno, attachTargetByAnno, access,
+		)
+		if syncErr != nil {
+			return ERComposeResult{}, syncErr
+		}
+		syncedScenarios = syncSc
+		changes = append(changes, syncChanges...)
+		warnings = append(warnings, syncWarns...)
+	}
+
 	layoutMode := strings.TrimSpace(req.LayoutMode)
 	if layoutMode == "" {
 		if strings.TrimSpace(req.CloneFromID) != "" {
@@ -471,14 +556,34 @@ func (s *Service) ComposeERDiagram(
 			layoutMode = "auto"
 		}
 	}
+	avoidOverlaps := true
+	if req.AvoidOverlaps != nil {
+		avoidOverlaps = *req.AvoidOverlaps
+	}
 	ComputeAutoLayout(&payload, layoutMode, pinnedNodes)
-	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, dbName, defaultSch)
+	applyNodeRelativePlacements(&payload, relPlaceNode, dbName, defaultSch)
+	AutoFitGroupZones(&payload, pinnedAnnos)
+	PlaceAnnotationsCollisionFree(&payload, pinnedAnnos, relPlaceAnno, attachTargetByAnno, dbName, defaultSch, avoidOverlaps)
 	AutoFitGroupZones(&payload, pinnedAnnos)
 	optimizeAllEdgeHandles(&payload, edgeSides)
 
-	// 9. 质量体检
-	diag := AnalyzeERDiagnostics(payload, truncated, warnings, skipped)
+	// 8.5 可选创建单模型专题子视图（Saved Lenses）
+	for _, vw := range req.Views {
+		viewID, created, vWarns := upsertViewIntoPayload(&payload, vw, dbName, defaultSch)
+		warnings = append(warnings, vWarns...)
+		if viewID != "" {
+			if created {
+				changes = append(changes, fmt.Sprintf("新建专题子视图 %s (%s)", vw.Name, viewID))
+			} else {
+				changes = append(changes, fmt.Sprintf("更新专题子视图 %s (%s)", vw.Name, viewID))
+			}
+		}
+	}
+
+	// 9. 质量体检（0 碰撞且 0 分组溢出时默认省略包围盒清单，大幅节省 Agent 上下文 Token）
+	diag := finalizeComposeDiagnostics(AnalyzeERDiagnostics(payload, truncated, warnings, skipped), req.IncludeBounds)
 	stats := ComputeERStats(payload)
+	retView := normalizeReturnView(req.ReturnView, "compact")
 
 	payloadJSON, err := MarshalSavedERPayload(payload)
 	if err != nil {
@@ -502,32 +607,56 @@ func (s *Service) ComposeERDiagram(
 		PayloadJSON: payloadJSON,
 	}
 
+	mergedCreateScenarios := mergeScenarioSlicesByTitle(syncedScenarios, req.Scenarios)
 	if req.DryRun {
 		rec.ID = "(dry-run)"
+		var scVal *ERScenarioValidationReport
+		if len(mergedCreateScenarios) > 0 {
+			rep := ValidateERScenarios(payload, dbName, defaultSch, mergedCreateScenarios)
+			scVal = &rep
+		}
 		return ERComposeResult{
-			DryRun:      true,
-			Diagram:     rec.SavedERDiagramSummary,
-			Stats:       stats,
-			Diagnostics: diag,
-			Changes:     changes,
-			Summary:     SummarizeERDiagram(rec, "compact"),
+			DryRun:             true,
+			Diagram:            rec.SavedERDiagramSummary,
+			Stats:              stats,
+			Diagnostics:        diag,
+			ScenarioValidation: scVal,
+			Changes:            changes,
+			Summary:            SummarizeERDiagram(rec, retView),
 		}, nil
 	}
 
 	saved, err := s.store.SaveERDiagramWithOptions(ctx, rec, access, storage.SaveERDiagramOptions{
-		ChangeSummary: "初始语义构建",
-		ActorUsername: access.Username,
+		ChangeSummary:        "初始语义构建",
+		ActorUsername:        access.Username,
+		CloneScenariosFromID: strings.TrimSpace(req.CloneFromID),
 	})
 	if err != nil {
 		return ERComposeResult{}, err
 	}
+	var scVal *ERScenarioValidationReport
+	if len(mergedCreateScenarios) > 0 {
+		scRes, scErr := s.UpsertERScenarios(ctx, saved.ID, mergedCreateScenarios, false, access)
+		if scErr != nil {
+			return ERComposeResult{}, scErr
+		}
+		saved.ScenarioCount = scRes.Validation.Total
+		saved.ScenariosUpdatedAtMs = scRes.ScenariosUpdatedAtMs
+		scVal = &scRes.Validation
+		changes = append(changes, fmt.Sprintf("写入 %d 个业务场景用例", scRes.SavedCount))
+	} else if saved.ScenarioCount > 0 {
+		if _, rep, lErr := s.ListERScenariosWithValidation(ctx, saved.ID, false, access); lErr == nil {
+			scVal = &rep
+		}
+	}
 	return ERComposeResult{
-		DryRun:      false,
-		Diagram:     saved.SavedERDiagramSummary,
-		Stats:       stats,
-		Diagnostics: diag,
-		Changes:     changes,
-		Summary:     SummarizeERDiagram(saved, "compact"),
+		DryRun:             false,
+		Diagram:            saved.SavedERDiagramSummary,
+		Stats:              stats,
+		Diagnostics:        diag,
+		ScenarioValidation: scVal,
+		Changes:            changes,
+		Summary:            SummarizeERDiagram(saved, retView),
 	}, nil
 }
 
@@ -577,6 +706,8 @@ func (s *Service) PatchERDiagram(
 	}
 	relPlaceNode := map[string]RelativePlacement{}
 	relPlaceAnno := map[string]RelativePlacement{}
+	attachTargetByAnno := map[string][2]string{}
+	var refreshIDRemap map[string]string
 
 	// 1. 元信息、连接作用域后绑定与选项更新
 	if req.Name != nil && strings.TrimSpace(*req.Name) != "" && strings.TrimSpace(*req.Name) != existing.Name {
@@ -655,10 +786,11 @@ func (s *Service) PatchERDiagram(
 		if strings.TrimSpace(existing.ConnID) == "" && !hasAnyExternal {
 			warnings = append(warnings, "该 ER 图未绑定数据库连接，无法执行 refresh_from_db")
 		} else {
-			syncChanges, syncWarns, syncErr := s.refreshPayloadFromDB(ctx, existing.ConnID, existing.Database, defaultSch, &payload, access)
+			syncChanges, syncWarns, idRemap, syncErr := s.refreshPayloadFromDB(ctx, existing.ConnID, existing.Database, defaultSch, &payload, access)
 			if syncErr != nil {
 				return ERComposeResult{}, syncErr
 			}
+			refreshIDRemap = idRemap
 			changes = append(changes, syncChanges...)
 			warnings = append(warnings, syncWarns...)
 		}
@@ -734,6 +866,7 @@ func (s *Service) PatchERDiagram(
 					payload.Annotations[i].Data.Members = keptM
 				}
 			}
+			PruneRemovedNodeIDsFromViews(&payload, removedSet)
 			changes = append(changes, fmt.Sprintf("移除 %d 张表及其关联悬挂边", len(removedSet)))
 		}
 	}
@@ -764,6 +897,12 @@ func (s *Service) PatchERDiagram(
 		}
 	}
 
+	// 6.5 批量应用字段安全语义徽标（支持实表/外部表/草稿表）
+	if tagChanges, tagWarns := applyColumnTagPatches(&payload, req.ColumnTags, existing.Database, defaultSch); len(tagChanges) > 0 || len(tagWarns) > 0 {
+		changes = append(changes, tagChanges...)
+		warnings = append(warnings, tagWarns...)
+	}
+
 	// 7. 删除指定标注（级联清理挂在该标注上的批注连线）
 	if len(req.RemoveAnnotationIDs) > 0 {
 		rmSet := make(map[string]bool)
@@ -789,6 +928,7 @@ func (s *Service) PatchERDiagram(
 				}
 			}
 			payload.Edges = keptEdges
+			PruneRemovedNodeIDsFromViews(&payload, rmSet)
 			changes = append(changes, fmt.Sprintf("移除 %d 个标注及关联批注线", removedCnt))
 		}
 	}
@@ -796,7 +936,7 @@ func (s *Service) PatchERDiagram(
 	// 8. 增改分组/便签/图形标注
 	var extraAttachEdges []ERRelationInput
 	for _, ann := range req.UpsertAnnotations {
-		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, existing.Database, defaultSch, pinnedAnnos, relPlaceAnno)
+		annID, created, attachEdge, aWarns := upsertAnnotationIntoPayload(&payload, ann, existing.Database, defaultSch, pinnedAnnos, relPlaceAnno, attachTargetByAnno)
 		warnings = append(warnings, aWarns...)
 		if attachEdge != nil {
 			extraAttachEdges = append(extraAttachEdges, *attachEdge)
@@ -846,7 +986,35 @@ func (s *Service) PatchERDiagram(
 		}
 	}
 
-	// 11. 对新增未定位表智能放在右侧空白区；仅当 Relayout=true 时整体重排
+	// 11. 可选参考同构图对齐 + 跨图共享元数据闭包同步 + 对新增未定位表智能放在右侧空白区 + 2D 零碰撞标注探位
+	if alignID := strings.TrimSpace(req.AlignLayoutFromDiagramID); alignID != "" {
+		alignedCnt, alignWarns, alignErr := s.applyAlignedLayoutFromDiagram(ctx, alignID, &payload, existing.Database, defaultSch, pinnedNodes, access)
+		if alignErr != nil {
+			return ERComposeResult{}, alignErr
+		}
+		warnings = append(warnings, alignWarns...)
+		if alignedCnt > 0 {
+			changes = append(changes, fmt.Sprintf("参考同构图 %s 对齐 %d 张同名表布局", alignID, alignedCnt))
+		}
+	}
+	var syncedPatchScenarios []storage.ERScenario
+	if req.SyncMetadataFrom != nil && strings.TrimSpace(req.SyncMetadataFrom.DiagramID) != "" {
+		existingScs, _ := s.store.ListERScenarios(ctx, existing.ID, access, true)
+		syncSc, syncChanges, syncWarns, syncErr := s.applySyncedMetadataFromDiagram(
+			ctx, *req.SyncMetadataFrom, &payload, existingScs, existing.Database, defaultSch, relPlaceAnno, attachTargetByAnno, access,
+		)
+		if syncErr != nil {
+			return ERComposeResult{}, syncErr
+		}
+		syncedPatchScenarios = syncSc
+		changes = append(changes, syncChanges...)
+		warnings = append(warnings, syncWarns...)
+	}
+
+	avoidOverlaps := true
+	if req.AvoidOverlaps != nil {
+		avoidOverlaps = *req.AvoidOverlaps
+	}
 	if req.Relayout {
 		mode := strings.TrimSpace(req.LayoutMode)
 		if mode == "" {
@@ -857,12 +1025,34 @@ func (s *Service) PatchERDiagram(
 	} else {
 		placeNewlyAddedNodes(&payload, pinnedNodes)
 	}
-	applyRelativePlacements(&payload, relPlaceNode, relPlaceAnno, existing.Database, defaultSch)
+	applyNodeRelativePlacements(&payload, relPlaceNode, existing.Database, defaultSch)
+	AutoFitGroupZones(&payload, pinnedAnnos)
+	PlaceAnnotationsCollisionFree(&payload, pinnedAnnos, relPlaceAnno, attachTargetByAnno, existing.Database, defaultSch, avoidOverlaps)
 	AutoFitGroupZones(&payload, pinnedAnnos)
 	optimizeAllEdgeHandles(&payload, edgeSides)
 
-	diag := AnalyzeERDiagnostics(payload, truncated, warnings, skipped)
+	// 11.5 删改单模型专题子视图（Saved Lenses）
+	if len(req.RemoveViewIDs) > 0 {
+		rmCnt := removeViewsFromPayload(&payload, req.RemoveViewIDs)
+		if rmCnt > 0 {
+			changes = append(changes, fmt.Sprintf("移除 %d 个专题子视图", rmCnt))
+		}
+	}
+	for _, vw := range req.UpsertViews {
+		viewID, created, vWarns := upsertViewIntoPayload(&payload, vw, existing.Database, defaultSch)
+		warnings = append(warnings, vWarns...)
+		if viewID != "" {
+			if created {
+				changes = append(changes, fmt.Sprintf("新建专题子视图 %s (%s)", vw.Name, viewID))
+			} else {
+				changes = append(changes, fmt.Sprintf("更新专题子视图 %s (%s)", vw.Name, viewID))
+			}
+		}
+	}
+
+	diag := finalizeComposeDiagnostics(AnalyzeERDiagnostics(payload, truncated, warnings, skipped), req.IncludeBounds)
 	stats := ComputeERStats(payload)
+	retView := normalizeReturnView(req.ReturnView, "compact")
 
 	payloadJSON, err := MarshalSavedERPayload(payload)
 	if err != nil {
@@ -872,14 +1062,27 @@ func (s *Service) PatchERDiagram(
 	existing.EdgeCount = len(payload.Edges)
 	existing.PayloadJSON = payloadJSON
 
+	mergedPatchScenarios := mergeScenarioSlicesByTitle(syncedPatchScenarios, req.UpsertScenarios)
 	if req.DryRun {
+		var scVal *ERScenarioValidationReport
+		if len(mergedPatchScenarios) > 0 {
+			rep := ValidateERScenarios(payload, existing.Database, defaultSch, mergedPatchScenarios)
+			scVal = &rep
+		} else if existing.ScenarioCount > 0 {
+			if curSc, lErr := s.store.ListERScenarios(ctx, existing.ID, access, true); lErr == nil {
+				rep := ValidateERScenarios(payload, existing.Database, defaultSch, curSc)
+				rep.DiagramID = existing.ID
+				scVal = &rep
+			}
+		}
 		return ERComposeResult{
-			DryRun:      true,
-			Diagram:     existing.SavedERDiagramSummary,
-			Stats:       stats,
-			Diagnostics: diag,
-			Changes:     changes,
-			Summary:     SummarizeERDiagram(existing, "compact"),
+			DryRun:             true,
+			Diagram:            existing.SavedERDiagramSummary,
+			Stats:              stats,
+			Diagnostics:        diag,
+			ScenarioValidation: scVal,
+			Changes:            changes,
+			Summary:            SummarizeERDiagram(existing, retView),
 		}, nil
 	}
 
@@ -897,13 +1100,44 @@ func (s *Service) PatchERDiagram(
 		return ERComposeResult{}, err
 	}
 
+	if len(refreshIDRemap) > 0 {
+		_ = s.store.RemapERScenarioTables(ctx, saved.ID, refreshIDRemap)
+	}
+	if len(req.RemoveScenarioIDs) > 0 {
+		rmCnt, scTs, rmErr := s.DeleteERScenarios(ctx, saved.ID, req.RemoveScenarioIDs, access)
+		if rmErr != nil {
+			return ERComposeResult{}, rmErr
+		}
+		if rmCnt > 0 {
+			saved.ScenariosUpdatedAtMs = scTs
+			changes = append(changes, fmt.Sprintf("移除 %d 个业务场景用例", rmCnt))
+		}
+	}
+	var scVal *ERScenarioValidationReport
+	if len(mergedPatchScenarios) > 0 {
+		scRes, scErr := s.UpsertERScenarios(ctx, saved.ID, mergedPatchScenarios, false, access)
+		if scErr != nil {
+			return ERComposeResult{}, scErr
+		}
+		saved.ScenarioCount = scRes.Validation.Total
+		saved.ScenariosUpdatedAtMs = scRes.ScenariosUpdatedAtMs
+		scVal = &scRes.Validation
+		changes = append(changes, fmt.Sprintf("增改 %d 个业务场景用例", scRes.SavedCount))
+	} else if saved.ScenarioCount > 0 || len(req.RemoveScenarioIDs) > 0 {
+		if _, rep, lErr := s.ListERScenariosWithValidation(ctx, saved.ID, false, access); lErr == nil {
+			saved.ScenarioCount = rep.Total
+			scVal = &rep
+		}
+	}
+
 	return ERComposeResult{
-		DryRun:      false,
-		Diagram:     saved.SavedERDiagramSummary,
-		Stats:       stats,
-		Diagnostics: diag,
-		Changes:     changes,
-		Summary:     SummarizeERDiagram(saved, "compact"),
+		DryRun:             false,
+		Diagram:            saved.SavedERDiagramSummary,
+		Stats:              stats,
+		Diagnostics:        diag,
+		ScenarioValidation: scVal,
+		Changes:            changes,
+		Summary:            SummarizeERDiagram(saved, retView),
 	}, nil
 }
 
@@ -944,20 +1178,24 @@ func ComputeERStats(payload SavedERPayload) ERDiagramStats {
 			st.NotesAndShapes++
 		}
 	}
+	st.Views = len(payload.Views)
 	return st
 }
 
-// SummarizeERDiagram 将已保存 ER 图转换为分级语义视图（summary / compact / full），供 MCP 与内置 AI 高效读取
+// SummarizeERDiagram 将已保存 ER 图转换为分级语义视图（minimal / summary / compact / full），供 MCP 与内置 AI 高效读取
 func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticView {
 	mode := strings.ToLower(strings.TrimSpace(viewMode))
-	if mode != "summary" && mode != "full" {
+	if mode != "minimal" && mode != "summary" && mode != "full" {
 		mode = "compact"
 	}
 	payload, err := ParseSavedERPayload(rec.PayloadJSON)
 	if err != nil {
 		payload = SavedERPayload{Version: 1, Nodes: []SavedERNode{}, Edges: []SavedEREdge{}}
 	}
-	rectByID := BuildElementRectMap(payload)
+	var rectByID map[string]ERRect
+	if mode == "compact" || mode == "full" {
+		rectByID = BuildElementRectMap(payload)
+	}
 	linkedByNode := CollectLinkedColumnsByNode(payload.Edges)
 	connected := make(map[string]bool)
 	for _, e := range payload.Edges {
@@ -977,11 +1215,15 @@ func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticV
 				pks = append(pks, c.Name)
 			}
 		}
+		cmt := n.Entity.Comment
+		if mode == "minimal" {
+			cmt = ""
+		}
 		sn := ERSemanticNode{
 			ID:             n.ID,
 			Schema:         n.Entity.Schema,
 			Table:          n.Entity.Table,
-			Comment:        n.Entity.Comment,
+			Comment:        cmt,
 			IsDraft:        n.Entity.IsDraft,
 			SourceConnID:   n.Entity.SourceConnID,
 			SourceConnName: n.Entity.SourceConnName,
@@ -1008,40 +1250,71 @@ func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticV
 	}
 
 	rels := make([]ERSemanticEdge, 0, len(payload.Edges))
-	for _, e := range payload.Edges {
-		kind := e.Data.RelationKind
-		if e.Data.Origin == "custom" && kind == "" {
-			kind = "logical"
+	if mode != "minimal" {
+		for _, e := range payload.Edges {
+			kind := e.Data.RelationKind
+			if e.Data.Origin == "custom" && kind == "" {
+				kind = "logical"
+			}
+			rels = append(rels, ERSemanticEdge{
+				ID:           e.ID,
+				Origin:       e.Data.Origin,
+				RelationKind: kind,
+				Source:       e.Source,
+				Target:       e.Target,
+				ColumnPairs:  EdgeColumnPairs(e.Data),
+				Cardinality:  e.Data.Cardinality,
+				Note:         e.Data.Note,
+				FKName:       e.Data.FKName,
+			})
 		}
-		rels = append(rels, ERSemanticEdge{
-			ID:           e.ID,
-			Origin:       e.Data.Origin,
-			RelationKind: kind,
-			Source:       e.Source,
-			Target:       e.Target,
-			ColumnPairs:  EdgeColumnPairs(e.Data),
-			Cardinality:  e.Data.Cardinality,
-			Note:         e.Data.Note,
-			FKName:       e.Data.FKName,
-		})
 	}
 
 	annos := make([]ERSemanticAnnotation, 0, len(payload.Annotations))
-	for _, a := range payload.Annotations {
-		sa := ERSemanticAnnotation{
-			ID:          a.ID,
-			Type:        a.Type,
-			Title:       a.Data.Title,
-			Description: a.Data.Description,
-			Text:        a.Data.Text,
-			Color:       a.Data.Color,
-			Members:     a.Data.Members,
+	if mode != "minimal" {
+		for _, a := range payload.Annotations {
+			sa := ERSemanticAnnotation{
+				ID:          a.ID,
+				Type:        a.Type,
+				Title:       a.Data.Title,
+				Description: a.Data.Description,
+				Text:        a.Data.Text,
+				Color:       a.Data.Color,
+				Members:     a.Data.Members,
+			}
+			if mode == "compact" || mode == "full" {
+				r := rectByID[a.ID]
+				sa.Bounds = &r
+			}
+			annos = append(annos, sa)
 		}
-		if mode != "summary" {
-			r := rectByID[a.ID]
-			sa.Bounds = &r
+	}
+
+	var views []ERSemanticViewLens
+	if len(payload.Views) > 0 {
+		tableIDSet := make(map[string]bool, len(payload.Nodes))
+		for _, n := range payload.Nodes {
+			tableIDSet[n.ID] = true
 		}
-		annos = append(annos, sa)
+		views = make([]ERSemanticViewLens, 0, len(payload.Views))
+		for _, v := range payload.Views {
+			tCnt := 0
+			visIDs := make([]string, 0, len(v.VisibleNodeIDs))
+			for _, id := range v.VisibleNodeIDs {
+				visIDs = append(visIDs, id)
+				if tableIDSet[id] {
+					tCnt++
+				}
+			}
+			views = append(views, ERSemanticViewLens{
+				ID:             v.ID,
+				Name:           v.Name,
+				Description:    v.Description,
+				TableCount:     tCnt,
+				VisibleNodeIDs: visIDs,
+				HasCustomPos:   len(v.Positions) > 0,
+			})
+		}
 	}
 
 	return ERSemanticView{
@@ -1059,6 +1332,7 @@ func SummarizeERDiagram(rec storage.SavedERDiagram, viewMode string) ERSemanticV
 		Tables:         tables,
 		Relations:      rels,
 		Annotations:    annos,
+		Views:          views,
 		IsolatedTables: isolated,
 	}
 }
@@ -1118,13 +1392,19 @@ func (s *Service) introspectTablesBySpecs(
 		}
 		for _, sch := range schemaOrder {
 			names := bySchema[sch]
+			batchList, bErr := s.catalog.IntrospectTablesBatch(ctx, openRes.SessionID, sch, names)
+			if bErr != nil {
+				return nil, nil, 0, nil, bErr
+			}
+			gotSet := make(map[string]bool, len(batchList))
+			for _, ts := range batchList {
+				gotSet[strings.ToLower(ts.Name)] = true
+				allSchemas = append(allSchemas, ts)
+			}
 			for _, tbl := range names {
-				ts, tErr := s.catalog.IntrospectTable(ctx, openRes.SessionID, sch, tbl)
-				if tErr != nil || ts == nil {
+				if !gotSet[strings.ToLower(tbl)] {
 					warnings = append(warnings, fmt.Sprintf("自省表 %s 失败或不存在，已跳过（如需规划未建表请使用 draft_tables）", makeNodeID(sch, tbl)))
-					continue
 				}
-				allSchemas = append(allSchemas, *ts)
 			}
 		}
 	}
@@ -1138,7 +1418,7 @@ func (s *Service) refreshPayloadFromDB(
 	connID, database, defaultSchema string,
 	payload *SavedERPayload,
 	access storage.ERDiagramAccessContext,
-) ([]string, []string, error) {
+) ([]string, []string, map[string]string, error) {
 	type scopeKey struct {
 		connID   string
 		database string
@@ -1201,7 +1481,7 @@ func (s *Service) refreshPayloadFromDB(
 				warnings = append(warnings, fmt.Sprintf("外部引用库 %s/%s 连接失败（%s），已保留 %d 张表原快照", sk.connID, sk.database, err.Error(), len(idxs)))
 				continue
 			}
-			return nil, nil, core.NewError(core.CodeConnFailed, "连接数据库同步结构失败: "+err.Error(), err)
+			return nil, nil, nil, core.NewError(core.CodeConnFailed, "连接数据库同步结构失败: "+err.Error(), err)
 		}
 
 		var groupSchemas []catalog.TableSchema
@@ -1276,6 +1556,8 @@ func (s *Service) refreshPayloadFromDB(
 			} else {
 				updatedReal++
 			}
+			// 回源刷新保留既有列的手工/AI 安全语义徽标（encrypted/blind_index/masked/immutable/business_key）
+			preserveColumnSemanticTags(n.Entity.Columns, fresh.Columns)
 			n.Entity = fresh
 			n.ID = fresh.ID
 			if oldID != fresh.ID {
@@ -1311,6 +1593,7 @@ func (s *Service) refreshPayloadFromDB(
 				}
 			}
 		}
+		RemapNodeIDsInViews(payload, idRemap)
 	}
 
 	// 保留全部自定义边与批注边（两端节点均存在），并用最新物理外键替换旧 fk 边
@@ -1340,7 +1623,7 @@ func (s *Service) refreshPayloadFromDB(
 		msg += fmt.Sprintf("、跳过 %d 张受限外部引用表", skippedExt)
 	}
 	changes = append(changes, msg)
-	return changes, warnings, nil
+	return changes, warnings, idRemap, nil
 }
 
 func mergeRealNodesIntoPayload(payload *SavedERPayload, nodes []ERNode, replaceExisting bool) int {
@@ -1353,6 +1636,7 @@ func mergeRealNodesIntoPayload(payload *SavedERPayload, nodes []ERNode, replaceE
 		key := strings.ToLower(ent.ID)
 		if idx, exists := idxByKey[key]; exists {
 			if replaceExisting || payload.Nodes[idx].Entity.IsDraft {
+				preserveColumnSemanticTags(payload.Nodes[idx].Entity.Columns, ent.Columns)
 				payload.Nodes[idx].Entity = ent
 				payload.Nodes[idx].ID = ent.ID
 			}
@@ -1479,6 +1763,7 @@ func upsertDraftTableIntoPayload(
 				AutoIncrement: c.AutoIncrement,
 				Unique:        c.Unique,
 				Comment:       strings.TrimSpace(c.Comment),
+				SemanticTags:  NormalizeColumnSemanticTags(c.SemanticTags),
 			})
 		}
 		return out
@@ -1597,6 +1882,75 @@ func upsertDraftTableIntoPayload(
 	return nid, false, warns, nil
 }
 
+func preserveColumnSemanticTags(prev []ERColumn, fresh []ERColumn) {
+	if len(prev) == 0 || len(fresh) == 0 {
+		return
+	}
+	prevMap := make(map[string][]string, len(prev))
+	for _, c := range prev {
+		if norm := NormalizeColumnSemanticTags(c.SemanticTags); len(norm) > 0 {
+			prevMap[strings.ToLower(strings.TrimSpace(c.Name))] = norm
+		}
+	}
+	if len(prevMap) == 0 {
+		return
+	}
+	for i := range fresh {
+		if len(fresh[i].SemanticTags) == 0 {
+			if tags, ok := prevMap[strings.ToLower(strings.TrimSpace(fresh[i].Name))]; ok {
+				fresh[i].SemanticTags = append([]string(nil), tags...)
+			}
+		}
+	}
+}
+
+func applyColumnTagPatches(payload *SavedERPayload, patches []ERColumnTagPatch, primaryDB, defaultSch string) ([]string, []string) {
+	if len(patches) == 0 {
+		return nil, nil
+	}
+	var changes, warnings []string
+	updated := 0
+	for _, p := range patches {
+		tbl := strings.TrimSpace(p.Table)
+		col := strings.TrimSpace(p.Column)
+		if tbl == "" || col == "" {
+			warnings = append(warnings, "column_tags 存在缺少 table 或 column 的项，已忽略")
+			continue
+		}
+		nid, amb := resolveTableNodeIDWithScope(*payload, primaryDB, defaultSch, tbl)
+		if nid == "" {
+			if len(amb) > 0 {
+				warnings = append(warnings, formatAmbiguousTableHint("column_tags", tbl, amb))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("column_tags 找不到表 %q，已忽略", tbl))
+			}
+			continue
+		}
+		foundCol := false
+		for ni := range payload.Nodes {
+			if payload.Nodes[ni].ID != nid {
+				continue
+			}
+			for ci := range payload.Nodes[ni].Entity.Columns {
+				if strings.EqualFold(payload.Nodes[ni].Entity.Columns[ci].Name, col) {
+					payload.Nodes[ni].Entity.Columns[ci].SemanticTags = NormalizeColumnSemanticTags(p.Tags)
+					foundCol = true
+					updated++
+					break
+				}
+			}
+			break
+		}
+		if !foundCol {
+			warnings = append(warnings, fmt.Sprintf("column_tags 在表 %q 中找不到列 %q，已忽略", tbl, col))
+		}
+	}
+	if updated > 0 {
+		changes = append(changes, fmt.Sprintf("更新 %d 个字段的安全语义徽标", updated))
+	}
+	return changes, warnings
+}
+
 func applyNodeStyle(
 	payload *SavedERPayload,
 	st ERNodeStyleInput,
@@ -1639,6 +1993,7 @@ func upsertAnnotationIntoPayload(
 	primaryDatabase, defaultSchema string,
 	pinnedAnnos map[string]bool,
 	relPlaceAnno map[string]RelativePlacement,
+	attachTargetByAnno map[string][2]string,
 ) (string, bool, *ERRelationInput, []string) {
 	aType := strings.TrimSpace(in.Type)
 	if aType != "groupZone" && aType != "textNote" && aType != "shapeBadge" && aType != "enumCard" {
@@ -1777,15 +2132,16 @@ func upsertAnnotationIntoPayload(
 			if targetCol != "" {
 				ann.Data.TargetColumn = targetCol
 			}
+			if attachTargetByAnno != nil {
+				attachTargetByAnno[aid] = [2]string{targetID, targetCol}
+			}
 			if in.Position != nil {
 				ann.Position = *in.Position
 				pinnedAnnos[aid] = true
 			} else if in.Place != nil {
 				relPlaceAnno[aid] = *in.Place
-				pinnedAnnos[aid] = true
 			} else {
-				relPlaceAnno[aid] = RelativePlacement{Near: targetID, Side: "right", Gap: 56}
-				pinnedAnnos[aid] = true
+				relPlaceAnno[aid] = RelativePlacement{Near: targetID, Side: "right", Gap: 48}
 			}
 			attachEdge = &ERRelationInput{
 				Source:       aid,
@@ -1805,7 +2161,6 @@ func upsertAnnotationIntoPayload(
 		pinnedAnnos[aid] = true
 	} else if in.Place != nil {
 		relPlaceAnno[aid] = *in.Place
-		pinnedAnnos[aid] = true
 	}
 
 	if existIdx >= 0 {
@@ -2059,20 +2414,18 @@ func placeNewlyAddedNodes(payload *SavedERPayload, pinnedNodes map[string]bool) 
 	}
 }
 
-func applyRelativePlacements(
+func applyNodeRelativePlacements(
 	payload *SavedERPayload,
 	relPlaceNode map[string]RelativePlacement,
-	relPlaceAnno map[string]RelativePlacement,
 	primaryDatabase, defaultSchema string,
 ) {
-	if len(relPlaceNode) == 0 && len(relPlaceAnno) == 0 {
+	if len(relPlaceNode) == 0 {
 		return
 	}
 	resolver := func(raw string) string {
 		id, _ := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, raw)
 		return id
 	}
-	// 先解析表节点相对位置，再解析标注节点相对位置（便签经常挂在表旁）
 	rectByID := BuildElementRectMap(*payload)
 	for i := range payload.Nodes {
 		n := &payload.Nodes[i]
@@ -2086,19 +2439,469 @@ func applyRelativePlacements(
 			rectByID[n.ID] = ERRect{ID: n.ID, Kind: "table", Label: n.Entity.Table, X: pos.X, Y: pos.Y, Width: selfR.Width, Height: selfR.Height}
 		}
 	}
-	rectByID = BuildElementRectMap(*payload)
-	for i := range payload.Annotations {
-		a := &payload.Annotations[i]
-		place, ok := relPlaceAnno[a.ID]
-		if !ok {
+}
+
+func normalizeReturnView(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "minimal", "summary", "compact", "full":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return fallback
+	}
+}
+
+func finalizeComposeDiagnostics(diag ERDiagnostics, includeBounds bool) ERDiagnostics {
+	if !includeBounds && len(diag.Overlaps) == 0 && len(diag.GroupOverflows) == 0 &&
+		len(diag.GroupHeaderCollisions) == 0 && len(diag.BorderCrossings) == 0 {
+		diag.NodeBounds = []ERRect{}
+		diag.AnnotationBounds = []ERRect{}
+	}
+	return diag
+}
+
+// applyAlignedLayoutFromDiagram 从参考同构 ER 图中复用同名表的坐标/宽度/色系及同名分组色系，使多租户/多服务同构 ER 图切换对比时位置纹丝不动
+func (s *Service) applyAlignedLayoutFromDiagram(
+	ctx context.Context,
+	refDiagramID string,
+	payload *SavedERPayload,
+	primaryDatabase, defaultSchema string,
+	pinnedNodes map[string]bool,
+	access storage.ERDiagramAccessContext,
+) (int, []string, error) {
+	if s.store == nil || payload == nil {
+		return 0, nil, nil
+	}
+	refRec, err := s.store.GetERDiagramForAccess(ctx, strings.TrimSpace(refDiagramID), access)
+	if err != nil {
+		return 0, nil, err
+	}
+	refPayload, pErr := ParseSavedERPayload(refRec.PayloadJSON)
+	if pErr != nil {
+		return 0, nil, core.NewError(core.CodeInternal, "解析参考 ER 图快照失败: "+pErr.Error(), pErr)
+	}
+
+	bySchemaTable := make(map[string]SavedERNode, len(refPayload.Nodes))
+	byBareTable := make(map[string][]SavedERNode, len(refPayload.Nodes))
+	for _, rn := range refPayload.Nodes {
+		tblLow := strings.ToLower(strings.TrimSpace(rn.Entity.Table))
+		schLow := strings.ToLower(strings.TrimSpace(rn.Entity.Schema))
+		if tblLow == "" {
 			continue
 		}
-		selfR := rectByID[a.ID]
-		if pos, okPos := ResolveRelativePosition(place, selfR.Width, selfR.Height, rectByID, resolver); okPos {
-			a.Position = pos
-			rectByID[a.ID] = ERRect{ID: a.ID, Kind: a.Type, Label: selfR.Label, X: pos.X, Y: pos.Y, Width: selfR.Width, Height: selfR.Height}
+		if schLow != "" {
+			bySchemaTable[schLow+"."+tblLow] = rn
+		}
+		byBareTable[tblLow] = append(byBareTable[tblLow], rn)
+	}
+
+	aligned := 0
+	for i := range payload.Nodes {
+		n := &payload.Nodes[i]
+		if pinnedNodes[n.ID] {
+			continue
+		}
+		tblLow := strings.ToLower(strings.TrimSpace(n.Entity.Table))
+		schLow := strings.ToLower(strings.TrimSpace(n.Entity.Schema))
+		if schLow == "" {
+			schLow = strings.ToLower(strings.TrimSpace(defaultSchema))
+		}
+		var matched *SavedERNode
+		if schLow != "" {
+			if hit, ok := bySchemaTable[schLow+"."+tblLow]; ok {
+				cp := hit
+				matched = &cp
+			}
+		}
+		if matched == nil {
+			if hits := byBareTable[tblLow]; len(hits) == 1 {
+				cp := hits[0]
+				matched = &cp
+			}
+		}
+		if matched == nil {
+			continue
+		}
+		n.Position = matched.Position
+		if n.Width < 180 && matched.Width >= 180 {
+			n.Width = matched.Width
+		}
+		if n.AccentColor == "" && matched.AccentColor != "" {
+			n.AccentColor = matched.AccentColor
+		}
+		n.Collapsed = matched.Collapsed
+		pinnedNodes[n.ID] = true
+		aligned++
+	}
+
+	// 同名 groupZone 复用参考图色系与泳道样式
+	refGroupByTitle := make(map[string]SavedERAnnotation)
+	for _, ra := range refPayload.Annotations {
+		if ra.Type == "groupZone" && strings.TrimSpace(ra.Data.Title) != "" {
+			refGroupByTitle[strings.ToLower(strings.TrimSpace(ra.Data.Title))] = ra
 		}
 	}
+	for i := range payload.Annotations {
+		a := &payload.Annotations[i]
+		if a.Type != "groupZone" || strings.TrimSpace(a.Data.Title) == "" {
+			continue
+		}
+		if rg, ok := refGroupByTitle[strings.ToLower(strings.TrimSpace(a.Data.Title))]; ok {
+			if rg.Data.Color != "" {
+				a.Data.Color = rg.Data.Color
+			}
+			if rg.Data.ZoneStyle != "" && a.Data.ZoneStyle == "box" {
+				a.Data.ZoneStyle = rg.Data.ZoneStyle
+			}
+		}
+	}
+
+	var warns []string
+	if aligned == 0 && len(payload.Nodes) > 0 {
+		warns = append(warns, fmt.Sprintf("参考图 %s (%s) 中未匹配到与当前画布同名的表节点，已退回常规自动排版", refRec.Name, refRec.ID))
+	}
+	return aligned, warns, nil
+}
+
+// applySyncedMetadataFromDiagram 按「严格目标画布闭包」从参考同构图同步共享元数据（绝不向目标图加表，绝不污染源图专属场景）
+func (s *Service) applySyncedMetadataFromDiagram(
+	ctx context.Context,
+	spec ERSyncMetadataFromInput,
+	payload *SavedERPayload,
+	existingScenarios []storage.ERScenario,
+	primaryDatabase, defaultSchema string,
+	relPlaceAnno map[string]RelativePlacement,
+	attachTargetByAnno map[string][2]string,
+	access storage.ERDiagramAccessContext,
+) ([]storage.ERScenario, []string, []string, error) {
+	if s.store == nil || payload == nil {
+		return nil, nil, nil, nil
+	}
+	srcRec, err := s.store.GetERDiagramForAccess(ctx, strings.TrimSpace(spec.DiagramID), access)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	srcPayload, pErr := ParseSavedERPayload(srcRec.PayloadJSON)
+	if pErr != nil {
+		return nil, nil, nil, core.NewError(core.CodeInternal, "解析参考 ER 图快照失败: "+pErr.Error(), pErr)
+	}
+
+	incTags, incEnums, incScenarios := true, true, true
+	if len(spec.Include) > 0 {
+		incTags, incEnums, incScenarios = false, false, false
+		for _, raw := range spec.Include {
+			switch strings.ToLower(strings.TrimSpace(raw)) {
+			case "column_tags", "tags":
+				incTags = true
+			case "enum_cards", "enums":
+				incEnums = true
+			case "scenarios":
+				incScenarios = true
+			}
+		}
+	}
+
+	// 建立目标画布表索引（按 schema.table 及唯一裸表名）
+	dstBySchemaTable := make(map[string]int, len(payload.Nodes))
+	dstByBare := make(map[string][]int, len(payload.Nodes))
+	for i, n := range payload.Nodes {
+		tblLow := strings.ToLower(strings.TrimSpace(n.Entity.Table))
+		schLow := strings.ToLower(strings.TrimSpace(n.Entity.Schema))
+		if tblLow == "" {
+			continue
+		}
+		if schLow != "" {
+			dstBySchemaTable[schLow+"."+tblLow] = i
+		}
+		dstByBare[tblLow] = append(dstByBare[tblLow], i)
+	}
+	findDstNodeIdx := func(srcSchema, srcTable string) (int, bool) {
+		tblLow := strings.ToLower(strings.TrimSpace(srcTable))
+		schLow := strings.ToLower(strings.TrimSpace(srcSchema))
+		if schLow != "" {
+			if idx, ok := dstBySchemaTable[schLow+"."+tblLow]; ok {
+				return idx, true
+			}
+		}
+		if hits := dstByBare[tblLow]; len(hits) == 1 {
+			return hits[0], true
+		}
+		return -1, false
+	}
+
+	var changes, warnings []string
+
+	// 1. 同步 column_tags（仅针对目标画布已存在的表与列）
+	if incTags {
+		syncedCols := 0
+		for _, sn := range srcPayload.Nodes {
+			dstIdx, ok := findDstNodeIdx(sn.Entity.Schema, sn.Entity.Table)
+			if !ok {
+				continue
+			}
+			dstCols := payload.Nodes[dstIdx].Entity.Columns
+			for _, sc := range sn.Entity.Columns {
+				if len(sc.SemanticTags) == 0 {
+					continue
+				}
+				for ci := range dstCols {
+					if !strings.EqualFold(dstCols[ci].Name, sc.Name) {
+						continue
+					}
+					if spec.Overwrite || len(dstCols[ci].SemanticTags) == 0 {
+						dstCols[ci].SemanticTags = NormalizeColumnSemanticTags(sc.SemanticTags)
+						syncedCols++
+					} else {
+						merged := append([]string{}, dstCols[ci].SemanticTags...)
+						merged = append(merged, sc.SemanticTags...)
+						norm := NormalizeColumnSemanticTags(merged)
+						if len(norm) != len(dstCols[ci].SemanticTags) {
+							dstCols[ci].SemanticTags = norm
+							syncedCols++
+						}
+					}
+					break
+				}
+			}
+			payload.Nodes[dstIdx].Entity.Columns = dstCols
+		}
+		if syncedCols > 0 {
+			changes = append(changes, fmt.Sprintf("从参考图 %s 同步 %d 列安全语义徽标", srcRec.ID, syncedCols))
+		}
+	}
+
+	// 2. 同步 enum_cards（仅同步附着于目标画布存在表的枚举卡，并交由 2D 零碰撞探位器落位）
+	if incEnums {
+		srcNodeByID := make(map[string]SavedERNode, len(srcPayload.Nodes))
+		for _, sn := range srcPayload.Nodes {
+			srcNodeByID[sn.ID] = sn
+		}
+		// 反查源图 enumCard 附着的目标节点
+		srcEnumTarget := make(map[string]string)
+		for _, se := range srcPayload.Edges {
+			if se.Data.Origin != "annotation" {
+				continue
+			}
+			if _, okS := srcNodeByID[se.Source]; okS {
+				srcEnumTarget[se.Target] = se.Source
+			} else if _, okT := srcNodeByID[se.Target]; okT {
+				srcEnumTarget[se.Source] = se.Target
+			}
+		}
+
+		// 建立目标画布已有枚举卡的自然键集合（targetNodeID::title 或 targetNodeID::targetColumn）
+		existingEnumIdx := make(map[string]int)
+		dstEnumTarget := make(map[string]string)
+		dstNodeSet := make(map[string]bool, len(payload.Nodes))
+		for _, dn := range payload.Nodes {
+			dstNodeSet[dn.ID] = true
+		}
+		for _, de := range payload.Edges {
+			if de.Data.Origin == "annotation" {
+				if dstNodeSet[de.Source] {
+					dstEnumTarget[de.Target] = de.Source
+				} else if dstNodeSet[de.Target] {
+					dstEnumTarget[de.Source] = de.Target
+				}
+			}
+		}
+		for i, da := range payload.Annotations {
+			if da.Type != "enumCard" {
+				continue
+			}
+			tn := dstEnumTarget[da.ID]
+			if k := strings.ToLower(tn + "::" + strings.TrimSpace(da.Data.Title)); k != "::" {
+				existingEnumIdx[k] = i
+			}
+			if tc := strings.ToLower(strings.TrimSpace(da.Data.TargetColumn)); tc != "" {
+				existingEnumIdx[strings.ToLower(tn+"::col:"+tc)] = i
+			}
+		}
+
+		syncedEnums := 0
+		for _, sa := range srcPayload.Annotations {
+			if sa.Type != "enumCard" {
+				continue
+			}
+			srcTgtID := srcEnumTarget[sa.ID]
+			srcTgtNode, okSrc := srcNodeByID[srcTgtID]
+			if !okSrc {
+				continue
+			}
+			dstIdx, okDst := findDstNodeIdx(srcTgtNode.Entity.Schema, srcTgtNode.Entity.Table)
+			if !okDst {
+				continue
+			}
+			dstNode := payload.Nodes[dstIdx]
+			if tc := strings.TrimSpace(sa.Data.TargetColumn); tc != "" {
+				if _, okCol := matchColumnExact(dstNode.Entity.Columns, tc); !okCol {
+					continue
+				}
+			}
+
+			keyByTitle := strings.ToLower(dstNode.ID + "::" + strings.TrimSpace(sa.Data.Title))
+			keyByCol := ""
+			if tc := strings.ToLower(strings.TrimSpace(sa.Data.TargetColumn)); tc != "" {
+				keyByCol = strings.ToLower(dstNode.ID + "::col:" + tc)
+			}
+			hitIdx, exists := existingEnumIdx[keyByTitle]
+			if !exists && keyByCol != "" {
+				hitIdx, exists = existingEnumIdx[keyByCol]
+			}
+
+			if exists {
+				if spec.Overwrite {
+					payload.Annotations[hitIdx].Data.Title = sa.Data.Title
+					payload.Annotations[hitIdx].Data.Color = sa.Data.Color
+					payload.Annotations[hitIdx].Data.EnumItems = append([]EREnumItem{}, sa.Data.EnumItems...)
+					syncedEnums++
+				}
+				continue
+			}
+
+			newID := sa.ID
+			idUsed := false
+			for _, da := range payload.Annotations {
+				if da.ID == newID {
+					idUsed = true
+					break
+				}
+			}
+			if newID == "" || idUsed {
+				newID = fmt.Sprintf("enum-sync-%s-%d", sanitizeIdentPart(dstNode.Entity.Table), len(payload.Annotations)+1)
+			}
+			cloned := sa
+			cloned.ID = newID
+			cloned.Position = ERPosition{} // 清空原图绝对坐标，强制走 2D 零碰撞探位防撞车
+			cloned.Data.EnumItems = append([]EREnumItem{}, sa.Data.EnumItems...)
+			payload.Annotations = append(payload.Annotations, cloned)
+			existingEnumIdx[keyByTitle] = len(payload.Annotations) - 1
+			if keyByCol != "" {
+				existingEnumIdx[keyByCol] = len(payload.Annotations) - 1
+			}
+
+			// 添加附着批注引导边并交由探位器自动寻找 0 碰撞空位
+			edgeID := "ann-edge-" + newID
+			payload.Edges = append(payload.Edges, SavedEREdge{
+				ID:     edgeID,
+				Source: dstNode.ID,
+				Target: newID,
+				Data: SavedEREdgeData{
+					Origin:       "annotation",
+					SourceColumn: strings.TrimSpace(cloned.Data.TargetColumn),
+				},
+			})
+			if relPlaceAnno != nil {
+				relPlaceAnno[newID] = RelativePlacement{Near: dstNode.ID, Side: "right", Gap: 44}
+			}
+			if attachTargetByAnno != nil {
+				attachTargetByAnno[newID] = [2]string{dstNode.ID, strings.TrimSpace(cloned.Data.TargetColumn)}
+			}
+			syncedEnums++
+		}
+		if syncedEnums > 0 {
+			changes = append(changes, fmt.Sprintf("从参考图 %s 同步 %d 张共享枚举字典卡", srcRec.ID, syncedEnums))
+		}
+	}
+
+	// 3. 同步 scenarios（严格目标画布闭合过滤：仅当场景引用的全部表 100% 落在目标画布内时才同步）
+	var syncedScenarios []storage.ERScenario
+	if incScenarios {
+		srcScs, _ := s.store.ListERScenarios(ctx, srcRec.ID, access, true)
+		existingTitles := make(map[string]bool, len(existingScenarios))
+		for _, es := range existingScenarios {
+			existingTitles[strings.ToLower(strings.TrimSpace(es.Title))] = true
+		}
+		var skippedTitles []string
+		for _, sc := range srcScs {
+			refs := collectScenarioTableRefs(sc)
+			if len(refs) == 0 {
+				continue
+			}
+			allInside := true
+			for _, ref := range refs {
+				if nid, _ := resolveTableNodeIDWithScope(*payload, primaryDatabase, defaultSchema, ref); nid == "" {
+					allInside = false
+					break
+				}
+			}
+			if !allInside {
+				skippedTitles = append(skippedTitles, sc.Title)
+				continue
+			}
+			if !spec.Overwrite && existingTitles[strings.ToLower(strings.TrimSpace(sc.Title))] {
+				continue
+			}
+			cp := sc
+			cp.ID = "" // 清空源图 ID，交由目标图按 title 幂等归并
+			cp.DiagramID = ""
+			syncedScenarios = append(syncedScenarios, cp)
+		}
+		if len(syncedScenarios) > 0 {
+			changes = append(changes, fmt.Sprintf("从参考图 %s 按目标表闭包同步 %d 个共享底座场景", srcRec.ID, len(syncedScenarios)))
+		}
+		if len(skippedTitles) > 0 {
+			warnings = append(warnings, fmt.Sprintf("sync_metadata_from 已自动跳过 %d 个包含源图专属表的场景（防脏同步）：%s", len(skippedTitles), strings.Join(skippedTitles, "、")))
+		}
+	}
+
+	return syncedScenarios, changes, warnings, nil
+}
+
+func collectScenarioTableRefs(sc storage.ERScenario) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			return
+		}
+		low := strings.ToLower(t)
+		if !seen[low] {
+			seen[low] = true
+			out = append(out, t)
+		}
+	}
+	for _, b := range sc.Bindings {
+		add(b.Target)
+	}
+	for _, ds := range sc.SampleDatasets {
+		add(ds.Table)
+	}
+	for _, st := range sc.Steps {
+		for _, ft := range st.FocusTables {
+			add(ft)
+		}
+		for k := range st.FocusColumns {
+			add(k)
+		}
+	}
+	return out
+}
+
+func mergeScenarioSlicesByTitle(base, override []storage.ERScenario) []storage.ERScenario {
+	if len(base) == 0 {
+		return override
+	}
+	if len(override) == 0 {
+		return base
+	}
+	out := make([]storage.ERScenario, 0, len(base)+len(override))
+	idxByTitle := make(map[string]int, len(base)+len(override))
+	for _, sc := range base {
+		k := strings.ToLower(strings.TrimSpace(sc.Title))
+		idxByTitle[k] = len(out)
+		out = append(out, sc)
+	}
+	for _, sc := range override {
+		k := strings.ToLower(strings.TrimSpace(sc.Title))
+		if pos, ok := idxByTitle[k]; ok {
+			out[pos] = sc
+		} else {
+			idxByTitle[k] = len(out)
+			out = append(out, sc)
+		}
+	}
+	return out
 }
 
 func optimizeAllEdgeHandles(payload *SavedERPayload, edgeSides map[string][2]string) {
@@ -2723,4 +3526,143 @@ func resolveAttachTargetWithScope(payload SavedERPayload, primaryDatabase, defau
 func resolveAttachTarget(payload SavedERPayload, attach, defaultSchema string) (targetID string, targetCol string) {
 	id, col, _ := resolveAttachTargetWithScope(payload, "", defaultSchema, attach)
 	return id, col
+}
+
+// upsertViewIntoPayload 按 ID 或视图名称幂等创建/更新单模型专题子视图（自动将表名/跨库自然键解析为规范节点 ID）
+func upsertViewIntoPayload(
+	payload *SavedERPayload,
+	input ERViewInput,
+	primaryDatabase, defaultSchema string,
+) (viewID string, created bool, warnings []string) {
+	name := strings.TrimSpace(input.Name)
+	rawID := strings.TrimSpace(input.ID)
+	if name == "" && rawID == "" {
+		return "", false, []string{"忽略无效专题子视图：name 与 id 均为空"}
+	}
+
+	matchIdx := -1
+	for i := range payload.Views {
+		if rawID != "" && strings.EqualFold(strings.TrimSpace(payload.Views[i].ID), rawID) {
+			matchIdx = i
+			break
+		}
+		if name != "" && strings.EqualFold(strings.TrimSpace(payload.Views[i].Name), name) {
+			matchIdx = i
+			break
+		}
+	}
+
+	seen := make(map[string]bool, len(input.Tables))
+	resolvedIDs := make([]string, 0, len(input.Tables))
+	for _, rawRef := range input.Tables {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		id, amb := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, ref)
+		if id == "" {
+			if len(amb) > 0 {
+				warnings = append(warnings, fmt.Sprintf("专题子视图 %q 中的表引用 %q 存在重名歧义（候选: %s），请使用 db.table 或 conn/db.table 消歧", name, ref, strings.Join(amb, ", ")))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("专题子视图 %q 引用的表或标注 %q 不存在于当前画布，已跳过", name, ref))
+			}
+			continue
+		}
+		if !seen[id] {
+			seen[id] = true
+			resolvedIDs = append(resolvedIDs, id)
+		}
+	}
+
+	// 允许已有子视图仅修改名称/描述/坐标时不传 tables；但新建视图必须至少命中 1 个可见节点
+	if len(resolvedIDs) == 0 {
+		if matchIdx >= 0 && len(input.Tables) == 0 {
+			resolvedIDs = append([]string(nil), payload.Views[matchIdx].VisibleNodeIDs...)
+		} else {
+			warnings = append(warnings, fmt.Sprintf("专题子视图 %q 未解析出任何有效的画布表节点，已跳过", nonEmpty(name, rawID)))
+			return "", false, warnings
+		}
+	}
+
+	visSet := make(map[string]bool, len(resolvedIDs))
+	for _, id := range resolvedIDs {
+		visSet[id] = true
+	}
+
+	var nextPositions map[string]ERPosition
+	if len(input.Positions) > 0 {
+		nextPositions = make(map[string]ERPosition, len(input.Positions))
+		for k, pos := range input.Positions {
+			id, amb := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, k)
+			if id == "" {
+				if len(amb) > 0 {
+					warnings = append(warnings, fmt.Sprintf("专题子视图 %q 坐标键 %q 存在重名歧义（候选: %s），已忽略", name, k, strings.Join(amb, ", ")))
+				}
+				continue
+			}
+			nextPositions[id] = pos
+		}
+	} else if matchIdx >= 0 && len(payload.Views[matchIdx].Positions) > 0 {
+		nextPositions = make(map[string]ERPosition, len(payload.Views[matchIdx].Positions))
+		for k, pos := range payload.Views[matchIdx].Positions {
+			if visSet[k] {
+				nextPositions[k] = pos
+			}
+		}
+	}
+
+	if matchIdx >= 0 {
+		v := &payload.Views[matchIdx]
+		if name != "" {
+			v.Name = name
+		}
+		if desc := strings.TrimSpace(input.Description); desc != "" {
+			v.Description = desc
+		}
+		v.VisibleNodeIDs = resolvedIDs
+		v.Positions = nextPositions
+		return v.ID, false, warnings
+	}
+
+	if rawID == "" {
+		rawID = "view-" + uuid.NewString()[:8]
+	}
+	if name == "" {
+		name = rawID
+	}
+	payload.Views = append(payload.Views, SavedERView{
+		ID:             rawID,
+		Name:           name,
+		Description:    strings.TrimSpace(input.Description),
+		VisibleNodeIDs: resolvedIDs,
+		Positions:      nextPositions,
+	})
+	return rawID, true, warnings
+}
+
+// removeViewsFromPayload 按子视图 ID 或精确名称批量移除专题子视图
+func removeViewsFromPayload(payload *SavedERPayload, keys []string) int {
+	if payload == nil || len(payload.Views) == 0 || len(keys) == 0 {
+		return 0
+	}
+	rmSet := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if t := strings.ToLower(strings.TrimSpace(k)); t != "" {
+			rmSet[t] = true
+		}
+	}
+	if len(rmSet) == 0 {
+		return 0
+	}
+	kept := make([]SavedERView, 0, len(payload.Views))
+	removed := 0
+	for _, v := range payload.Views {
+		if rmSet[strings.ToLower(strings.TrimSpace(v.ID))] || rmSet[strings.ToLower(strings.TrimSpace(v.Name))] {
+			removed++
+			continue
+		}
+		kept = append(kept, v)
+	}
+	payload.Views = kept
+	return removed
 }

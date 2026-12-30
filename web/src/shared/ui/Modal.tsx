@@ -31,6 +31,10 @@ interface ModalProps {
   allowNonModal?: boolean;
   /** 初始是否以非模态浮窗打开（需配合 allowNonModal） */
   defaultNonModal?: boolean;
+  /** 是否允许点击弹窗外部遮罩区域关闭（默认 false：强模态防误点丢失表单） */
+  closeOnOutsideClick?: boolean;
+  /** 是否允许按键盘 Esc 键关闭弹窗（默认 true） */
+  closeOnEscape?: boolean;
   children: ReactNode;
 }
 
@@ -51,6 +55,8 @@ export function Modal({
   resizable = true,
   allowNonModal = false,
   defaultNonModal = false,
+  closeOnOutsideClick = false,
+  closeOnEscape = true,
   children,
 }: ModalProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -59,6 +65,23 @@ export function Modal({
   const [size, setSize] = useState<{ w?: number; h?: number }>({});
   const [maximized, setMaximized] = useState(false);
   const [nonModal, setNonModal] = useState(Boolean(allowNonModal && defaultNonModal));
+  const [outsideBlockedPulse, setOutsideBlockedPulse] = useState(false);
+  const pulseTimerRef = useRef<number | null>(null);
+
+  const triggerBlockedPulse = () => {
+    setOutsideBlockedPulse(true);
+    if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => {
+      setOutsideBlockedPulse(false);
+      pulseTimerRef.current = null;
+    }, 220);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
 
   // 每次打开重置位置/最大化状态，避免切换分辨率或上次拖偏后找不到窗口
   useEffect(() => {
@@ -159,19 +182,30 @@ export function Modal({
           ref={contentRef}
           style={contentStyle}
           onInteractOutside={(e) => {
-            if (nonModal) e.preventDefault();
+            if (nonModal || !closeOnOutsideClick) {
+              e.preventDefault();
+              if (!nonModal) triggerBlockedPulse();
+            }
           }}
           onPointerDownOutside={(e) => {
-            if (nonModal) e.preventDefault();
+            if (nonModal || !closeOnOutsideClick) {
+              e.preventDefault();
+              if (!nonModal) triggerBlockedPulse();
+            }
+          }}
+          onEscapeKeyDown={(e) => {
+            if (!closeOnEscape) e.preventDefault();
           }}
           className={`fixed z-50 -translate-x-1/2 -translate-y-1/2 ${
             maximized || size.w ? '' : `w-[calc(100vw-2rem)] ${widthClass}`
           } ${
             maximized || size.h ? '' : 'max-h-[88vh]'
-          } flex flex-col rounded-xl border ${
-            nonModal
-              ? 'border-[var(--accent-primary)]/70 shadow-[0_18px_50px_rgba(0,0,0,0.65)]'
-              : 'border-[var(--border-strong)] shadow-2xl'
+          } flex flex-col rounded-xl border transition-shadow ${
+            outsideBlockedPulse
+              ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/45 shadow-2xl'
+              : nonModal
+                ? 'border-[var(--accent-primary)]/70 shadow-[0_18px_50px_rgba(0,0,0,0.65)]'
+                : 'border-[var(--border-strong)] shadow-2xl'
           } bg-[var(--bg-surface)] text-[var(--text-primary)] focus:outline-none`}
         >
           {/* 标题栏：支持拖拽移动、双击最大化、模态/非模态切换 */}

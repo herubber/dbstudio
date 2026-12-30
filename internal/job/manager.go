@@ -96,6 +96,9 @@ type Record struct {
 	Title         string        `json:"title"`
 	OwnerUserID   string        `json:"owner_user_id,omitempty"`
 	OwnerUsername string        `json:"owner_username,omitempty"`
+	SourceConnID  string        `json:"source_conn_id,omitempty"`
+	TargetConnID  string        `json:"target_conn_id,omitempty"`
+	BackupID      string        `json:"backup_id,omitempty"`
 	Status        Status        `json:"status" enum:"pending,running,completed,failed,cancelled"`
 	ProgressPct   int           `json:"progress_pct"`
 	RowsDone      int64         `json:"rows_done"`
@@ -194,6 +197,17 @@ func (r *Reporter) JobID() string {
 	return r.jobID
 }
 
+// SetBackupID 将任务产出的持久化受管备份 ID 写回任务快照，供调用方与前端一步关联恢复
+func (r *Reporter) SetBackupID(backupID string) {
+	bid := strings.TrimSpace(backupID)
+	if bid == "" {
+		return
+	}
+	r.mgr.mutate(r.jobID, true, func(rec *Record) {
+		rec.BackupID = bid
+	})
+}
+
 func (r *Reporter) SetArtifact(filePath, downloadName string) {
 	r.AddArtifact(inferArtifactKind(downloadName), filePath, downloadName)
 }
@@ -246,11 +260,21 @@ func (r *Reporter) SetAuditSummary(summary *AuditSummary) {
 	})
 }
 
+// SubmitMeta 任务提交时原子绑定的归属与关联连接元数据（消除 Submit 后异步 SetOwner 的竞态窗口）
+type SubmitMeta struct {
+	OwnerUserID   string
+	OwnerUsername string
+	SourceConnID  string
+	TargetConnID  string
+	BackupID      string
+}
+
 type jobEntry struct {
 	rec           Record
 	artifactPath  string
 	artifactFiles map[string]string
 	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
 // EventListener 用于对接 WS 广播层实时推送任务快照
@@ -303,28 +327,40 @@ func (m *Manager) Subscribe(fn EventListener) func() {
 
 // Submit 提交并异步执行一个后台任务，立即返回初始任务快照
 func (m *Manager) Submit(kind Kind, title string, run func(ctx context.Context, rep *Reporter) error) Record {
+	return m.SubmitWithMeta(kind, title, SubmitMeta{}, run)
+}
+
+// SubmitWithMeta 提交并异步执行一个后台任务，同时原子绑定发起主体与关联源/目标连接元数据
+func (m *Manager) SubmitWithMeta(kind Kind, title string, meta SubmitMeta, run func(ctx context.Context, rep *Reporter) error) Record {
 	id := "job-" + uuid.NewString()[:12]
 	now := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
 
 	rec := Record{
-		ID:          id,
-		Kind:        kind,
-		Title:       title,
-		Status:      StatusPending,
-		Warnings:    []string{},
-		Logs:        []string{fmt.Sprintf("[%s] 任务已创建：%s", now.Format("15:04:05"), title)},
-		CreatedAtMs: now.UnixMilli(),
+		ID:            id,
+		Kind:          kind,
+		Title:         title,
+		OwnerUserID:   strings.TrimSpace(meta.OwnerUserID),
+		OwnerUsername: strings.TrimSpace(meta.OwnerUsername),
+		SourceConnID:  strings.TrimSpace(meta.SourceConnID),
+		TargetConnID:  strings.TrimSpace(meta.TargetConnID),
+		BackupID:      strings.TrimSpace(meta.BackupID),
+		Status:        StatusPending,
+		Warnings:      []string{},
+		Logs:          []string{fmt.Sprintf("[%s] 任务已创建：%s", now.Format("15:04:05"), title)},
+		CreatedAtMs:   now.UnixMilli(),
 	}
 
 	m.mu.Lock()
-	m.jobs[id] = &jobEntry{rec: rec, artifactFiles: make(map[string]string), cancel: cancel}
+	m.jobs[id] = &jobEntry{rec: rec, artifactFiles: make(map[string]string), cancel: cancel, done: doneCh}
 	m.pruneOldLocked()
 	m.mu.Unlock()
 
 	m.broadcast(cloneRecord(rec))
 
 	go func() {
+		defer close(doneCh)
 		start := time.Now()
 		rep := &Reporter{mgr: m, jobID: id, startedAt: start}
 		m.mutate(id, true, func(r *Record) {
@@ -552,6 +588,82 @@ func (m *Manager) SetOwner(jobID, userID, username string) {
 		r.OwnerUserID = strings.TrimSpace(userID)
 		r.OwnerUsername = strings.TrimSpace(username)
 	})
+}
+
+// SetConnScope 为任务绑定关联的源/目标连接 ID，供分级令牌跨界隔离与审计校验
+func (m *Manager) SetConnScope(jobID, sourceConnID, targetConnID string) {
+	if strings.TrimSpace(jobID) == "" {
+		return
+	}
+	src := strings.TrimSpace(sourceConnID)
+	dst := strings.TrimSpace(targetConnID)
+	if src == "" && dst == "" {
+		return
+	}
+	m.mutate(jobID, false, func(r *Record) {
+		if src != "" {
+			r.SourceConnID = src
+		}
+		if dst != "" {
+			r.TargetConnID = dst
+		}
+	})
+}
+
+// ActiveHeavyCount 返回当前处于运行/排队中的重型数据搬运与备份任务总数（用于并发限流）
+func (m *Manager) ActiveHeavyCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cnt := 0
+	for _, ent := range m.jobs {
+		if ent.rec.Status == StatusPending || ent.rec.Status == StatusRunning {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+// Wait 有限时长等待指定任务结束（超时仅返回当前快照，绝不取消后台任务），返回 (最新快照, 是否已终态)
+func (m *Manager) Wait(ctx context.Context, jobID string, timeout time.Duration) (Record, bool) {
+	m.mu.RLock()
+	ent, ok := m.jobs[jobID]
+	if !ok {
+		m.mu.RUnlock()
+		return Record{}, false
+	}
+	doneCh := ent.done
+	snap := cloneRecord(ent.rec)
+	m.mu.RUnlock()
+
+	if snap.Status != StatusPending && snap.Status != StatusRunning {
+		return snap, true
+	}
+	if timeout <= 0 || doneCh == nil {
+		return snap, false
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-doneCh:
+		rec, exists := m.Get(jobID)
+		if !exists {
+			return snap, true
+		}
+		return rec, true
+	case <-timer.C:
+		rec, exists := m.Get(jobID)
+		if !exists {
+			return snap, false
+		}
+		return rec, rec.Status != StatusPending && rec.Status != StatusRunning
+	case <-ctx.Done():
+		rec, exists := m.Get(jobID)
+		if !exists {
+			return snap, false
+		}
+		return rec, rec.Status != StatusPending && rec.Status != StatusRunning
+	}
 }
 
 // ListForUser 按多账号权限过滤列出任务（管理员或免登录场景看全员，普通成员仅看本人任务）

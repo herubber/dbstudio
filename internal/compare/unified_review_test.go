@@ -455,7 +455,7 @@ func TestStreamSyncWithRowOverrides(t *testing.T) {
 				ExcludedKeys: [][]any{{2}}, // 跳过 id=2 不插入
 				PatchedRows: []DataRowPatchItem{
 					{Kind: "insert", KeyValues: []any{3}, RowValues: []any{3, "custom3"}}, // id=3 改写为 custom3
-					{Kind: "delete", KeyValues: []any{9}},                                  // 全局未开删，但单独勾删 id=9
+					{Kind: "delete", KeyValues: []any{9}},                                 // 全局未开删，但单独勾删 id=9
 				},
 			},
 		},

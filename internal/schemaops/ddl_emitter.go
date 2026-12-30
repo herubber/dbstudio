@@ -13,6 +13,7 @@ import (
 type DDLPlan struct {
 	Statements      []string `json:"statements" nullable:"false"`
 	Warnings        []string `json:"warnings" nullable:"false"`
+	BlockingErrors  []string `json:"blocking_errors,omitempty"` // 不可静默降级的方言硬冲突（如不支持部分索引的方言建部分唯一索引）
 	RequiresRebuild bool     `json:"requires_rebuild"`
 }
 
@@ -237,7 +238,10 @@ func EmitCreateTable(schema catalog.TableSchema, opts EmitOptions) DDLPlan {
 		if idx.Primary || len(idx.Columns) == 0 {
 			continue
 		}
-		plan.Statements = append(plan.Statements, formatCreateIndexStmts(schema.Schema, schema.Name, idx, opts)...)
+		idxStmts, idxWarns, idxBlocks := formatCreateIndexStmtsWithAudit(schema.Schema, schema.Name, idx, opts)
+		plan.Statements = append(plan.Statements, idxStmts...)
+		plan.Warnings = append(plan.Warnings, idxWarns...)
+		plan.BlockingErrors = append(plan.BlockingErrors, idxBlocks...)
 	}
 
 	// PG / Kingbase 建分区主表时附带的初始子分区
@@ -297,9 +301,11 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 
 	beforeChks := indexChecks(before.Checks)
 	afterChks := indexChecks(after.Checks)
+	hasCheckChange := false
 	for k, chk := range beforeChks {
 		if nchk, ok := afterChks[k]; !ok || !strings.EqualFold(strings.TrimSpace(chk.Expression), strings.TrimSpace(nchk.Expression)) {
 			if chk.Name != "" {
+				hasCheckChange = true
 				plan.Statements = append(plan.Statements, emitDropCheck(curRef, chk.Name, opts))
 			}
 		}
@@ -441,17 +447,30 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 	for k, chk := range afterChks {
 		if ochk, ok := beforeChks[k]; !ok || !strings.EqualFold(strings.TrimSpace(ochk.Expression), strings.TrimSpace(chk.Expression)) {
 			if strings.TrimSpace(chk.Expression) != "" {
+				hasCheckChange = true
+				notValidSuffix := ""
+				if chk.NotValid {
+					if isPGKernel(opts.Dialect) {
+						notValidSuffix = " NOT VALID"
+						plan.Warnings = append(plan.Warnings, fmt.Sprintf("检查约束 %q 使用 NOT VALID 避免全表排他扫描，建议低峰期补跑 ALTER TABLE %s VALIDATE CONSTRAINT %s", chk.Name, curRef, qIdent(chk.Name, opts)))
+					} else {
+						plan.Warnings = append(plan.Warnings, fmt.Sprintf("当前方言 %s 不支持 CHECK NOT VALID，已按常规立即校验模式生成", opts.Dialect))
+					}
+				}
 				if chk.Name != "" {
 					plan.Statements = append(plan.Statements, fmt.Sprintf(
-						"ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)", curRef, qIdent(chk.Name, opts), chk.Expression,
+						"ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)%s", curRef, qIdent(chk.Name, opts), chk.Expression, notValidSuffix,
 					))
 				} else {
 					plan.Statements = append(plan.Statements, fmt.Sprintf(
-						"ALTER TABLE %s ADD CHECK (%s)", curRef, chk.Expression,
+						"ALTER TABLE %s ADD CHECK (%s)%s", curRef, chk.Expression, notValidSuffix,
 					))
 				}
 			}
 		}
+	}
+	if hasCheckChange && fam == core.FamilyMySQLLike && opts.Dialect != core.DialectMariaDB && opts.ServerVersionNum > 0 && opts.ServerVersionNum < 80016 {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf("目标 MySQL 版本号 (%d) 低于 8.0.16：内核会解析但静默忽略 CHECK 约束且不支持 DROP CHECK，建议升级至 MySQL 8.0.16+ 或使用触发器校验", opts.ServerVersionNum))
 	}
 
 	for k, idx := range afterIdxs {
@@ -459,7 +478,10 @@ func EmitAlterTable(before, after catalog.TableSchema, opts EmitOptions) DDLPlan
 			continue
 		}
 		if oidx, ok := beforeIdxs[k]; !ok || !idxEqual(oidx, idx, fam) {
-			plan.Statements = append(plan.Statements, formatCreateIndexStmts(after.Schema, curName, idx, opts)...)
+			idxStmts, idxWarns, idxBlocks := formatCreateIndexStmtsWithAudit(after.Schema, curName, idx, opts)
+			plan.Statements = append(plan.Statements, idxStmts...)
+			plan.Warnings = append(plan.Warnings, idxWarns...)
+			plan.BlockingErrors = append(plan.BlockingErrors, idxBlocks...)
 		}
 	}
 
@@ -1032,6 +1054,42 @@ func formatCreateIndex(schema, table string, idx catalog.IndexDef, opts EmitOpti
 	}
 }
 
+func dialectSupportsPartialIndex(d core.DialectId) bool {
+	if isPGKernel(d) {
+		return true
+	}
+	switch d.Family() {
+	case core.FamilySQLite, core.FamilyTSQL:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatCreateIndexStmtsWithAudit(schema, table string, idx catalog.IndexDef, opts EmitOptions) (stmts []string, warns []string, blocks []string) {
+	whereClause := strings.TrimSpace(idx.Where)
+	if whereClause != "" && !dialectSupportsPartialIndex(opts.Dialect) {
+		if idx.Unique {
+			blocks = append(blocks, fmt.Sprintf(
+				"方言 %s 不支持部分唯一索引（WHERE %s）：若静默忽略 WHERE 将建成全表 UNIQUE 索引锁死软删除/条件唯一业务，已阻断！请改用虚拟生成列（GENERATED COLUMN）+ 普通 UNIQUE 索引方案",
+				opts.Dialect, whereClause,
+			))
+			return nil, warns, blocks
+		}
+		warns = append(warns, fmt.Sprintf(
+			"方言 %s 不支持条件/部分索引（WHERE %s），已忽略 WHERE 子句改为全表普通索引 %q，请核对存储与写入开销",
+			opts.Dialect, whereClause, idx.Name,
+		))
+	}
+	if idx.Concurrently && !isPGKernel(opts.Dialect) {
+		warns = append(warns, fmt.Sprintf("方言 %s 不支持 CREATE INDEX CONCURRENTLY，已按常规建索引语法生成 %q", opts.Dialect, idx.Name))
+	}
+	if strings.TrimSpace(idx.OpClass) != "" && !isPGKernel(opts.Dialect) && opts.Dialect.Family() != core.FamilyOracleLike {
+		warns = append(warns, fmt.Sprintf("方言 %s 不支持索引操作符类 op_class=%q，已自动忽略", opts.Dialect, idx.OpClass))
+	}
+	return formatCreateIndexStmts(schema, table, idx, opts), warns, blocks
+}
+
 func formatCreateIndexStmts(schema, table string, idx catalog.IndexDef, opts EmitOptions) []string {
 	stmts := []string{formatCreateIndex(schema, table, idx, opts)}
 	if opts.Dialect.Family() == core.FamilyPGLike && strings.TrimSpace(idx.Comment) != "" {
@@ -1066,7 +1124,7 @@ func emitDropFK(tblRef, fkName string, opts EmitOptions) string {
 }
 
 func emitDropCheck(tblRef, chkName string, opts EmitOptions) string {
-	if opts.Dialect.Family() == core.FamilyMySQLLike {
+	if opts.Dialect.Family() == core.FamilyMySQLLike && opts.Dialect != core.DialectMariaDB {
 		return fmt.Sprintf("ALTER TABLE %s DROP CHECK %s", tblRef, qIdent(chkName, opts))
 	}
 	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", tblRef, qIdent(chkName, opts))
@@ -1155,7 +1213,7 @@ func sqliteNeedsRebuild(before, after catalog.TableSchema) bool {
 	if !strSliceEqualFold(resolvePrimaryKey(before), resolvePrimaryKey(after)) {
 		return true
 	}
-	if len(before.ForeignKeys) != len(after.ForeignKeys) || len(before.Checks) != len(after.Checks) {
+	if !fksEqual(before.ForeignKeys, after.ForeignKeys) || !checksEqual(before.Checks, after.Checks) {
 		return true
 	}
 	beforeCols := make(map[string]catalog.ColumnDef, len(before.Columns))
@@ -1410,13 +1468,46 @@ func idxEqual(a, b catalog.IndexDef, fam core.DialectFamily) bool {
 func indexChecks(list []catalog.CheckDef) map[string]catalog.CheckDef {
 	m := make(map[string]catalog.CheckDef, len(list))
 	for _, item := range list {
-		k := strings.ToLower(item.Name)
+		k := strings.ToLower(strings.TrimSpace(item.Name))
 		if k == "" {
-			k = strings.ToLower(strings.TrimSpace(item.Expression))
+			k = normalizeIndexWhere(item.Expression)
 		}
 		m[k] = item
 	}
 	return m
+}
+
+func checksEqual(a, b []catalog.CheckDef) bool {
+	am := indexChecks(a)
+	bm := indexChecks(b)
+	if len(am) != len(bm) {
+		return false
+	}
+	for k, ca := range am {
+		cb, ok := bm[k]
+		if !ok {
+			return false
+		}
+		if normalizeIndexWhere(ca.Expression) != normalizeIndexWhere(cb.Expression) {
+			return false
+		}
+	}
+	return true
+}
+
+func fksEqual(a, b []catalog.ForeignKeyDef) bool {
+	am := indexFKs(a)
+	bm := indexFKs(b)
+	if len(am) != len(bm) {
+		return false
+	}
+	for k, fa := range am {
+		fb, ok := bm[k]
+		if !ok || !fkEqual(fa, fb) {
+			return false
+		}
+	}
+	return true
 }
 
 func findPrimaryIndexName(ts catalog.TableSchema) string {

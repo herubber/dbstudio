@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -100,19 +101,20 @@ type SavedERDiagramIDPath struct {
 
 type SaveERDiagramRequest struct {
 	Body struct {
-		ID                  string `json:"id,omitempty" doc:"可选：传入已有 ID 时执行覆盖更新或重命名"`
-		ExpectedUpdatedAtMs int64  `json:"expected_updated_at_ms,omitempty" doc:"可选乐观锁：更新已有图时校验最新时间戳防静默覆盖"`
-		ChangeSummary       string `json:"change_summary,omitempty" doc:"可选：写入历史修订的变更摘要"`
-		Name                string `json:"name" doc:"ER 图保存名称"`
-		Description         string `json:"description,omitempty" doc:"可选：ER 图用途说明"`
-		ConnID              string `json:"conn_id,omitempty" doc:"归属连接 ID"`
-		ConnName            string `json:"conn_name,omitempty" doc:"归属连接名称"`
-		Driver              string `json:"driver,omitempty" doc:"数据库方言"`
-		Database            string `json:"database,omitempty" doc:"归属数据库名"`
-		Schema              string `json:"schema,omitempty" doc:"归属模式名"`
-		NodeCount           int    `json:"node_count,omitempty" doc:"表节点数量"`
-		EdgeCount           int    `json:"edge_count,omitempty" doc:"连线数量（含物理外键与自定义连线）"`
-		PayloadJSON         string `json:"payload_json,omitempty" doc:"ER 画布快照 JSON（仅重命名时可留空以保留原画布）"`
+		ID                   string `json:"id,omitempty" doc:"可选：传入已有 ID 时执行覆盖更新或重命名"`
+		CloneScenariosFromID string `json:"clone_scenarios_from_id,omitempty" doc:"可选：另存为新图时同步克隆源 ER 图的全部业务场景用例"`
+		ExpectedUpdatedAtMs  int64  `json:"expected_updated_at_ms,omitempty" doc:"可选乐观锁：更新已有图时校验最新时间戳防静默覆盖"`
+		ChangeSummary        string `json:"change_summary,omitempty" doc:"可选：写入历史修订的变更摘要"`
+		Name                 string `json:"name" doc:"ER 图保存名称"`
+		Description          string `json:"description,omitempty" doc:"可选：ER 图用途说明"`
+		ConnID               string `json:"conn_id,omitempty" doc:"归属连接 ID"`
+		ConnName             string `json:"conn_name,omitempty" doc:"归属连接名称"`
+		Driver               string `json:"driver,omitempty" doc:"数据库方言"`
+		Database             string `json:"database,omitempty" doc:"归属数据库名"`
+		Schema               string `json:"schema,omitempty" doc:"归属模式名"`
+		NodeCount            int    `json:"node_count,omitempty" doc:"表节点数量"`
+		EdgeCount            int    `json:"edge_count,omitempty" doc:"连线数量（含物理外键与自定义连线）"`
+		PayloadJSON          string `json:"payload_json,omitempty" doc:"ER 画布快照 JSON（仅重命名时可留空以保留原画布）"`
 	}
 }
 
@@ -151,10 +153,92 @@ type ApplyERDDLHTTPResponse struct {
 type ExportERDiagramHTTPRequest struct {
 	DiagramID string `path:"diagram_id" doc:"要导出的已保存 ER 图 ID"`
 	Body      struct {
-		Format        string `json:"format" enum:"mermaid,svg,ddl,markdown" doc:"导出格式"`
-		TargetDialect string `json:"target_dialect,omitempty" doc:"format=ddl 时的目标方言 ID"`
-		DDLScope      string `json:"ddl_scope,omitempty" enum:"draft_only,all" doc:"DDL 导出范围"`
+		Format             string `json:"format" enum:"mermaid,svg,png,ddl,markdown,html,xlsx,docx" doc:"导出格式"`
+		TargetDialect      string `json:"target_dialect,omitempty" doc:"format=ddl 时的目标方言 ID"`
+		DDLScope           string `json:"ddl_scope,omitempty" enum:"draft_only,all" doc:"DDL 导出范围"`
+		Theme              string `json:"theme,omitempty" enum:"dark,light" doc:"SVG/PNG/HTML 导出主题"`
+		IncludeLegend      bool   `json:"include_legend,omitempty" doc:"是否在底部附带全语义矢量图例"`
+		IncludeVisualAudit bool   `json:"include_visual_audit,omitempty" doc:"是否附带几何与视觉自检报告"`
+		ScenarioID         string `json:"scenario_id,omitempty" doc:"可选：按指定业务场景 ID 或标题切片导出聚焦子图"`
+		ViewID             string `json:"view_id,omitempty" doc:"可选：按指定单模型专题子视图 ID 或名称切片导出"`
 	}
+}
+
+type LintERPayloadHTTPRequest struct {
+	Body struct {
+		DiagramID string                    `json:"diagram_id,omitempty" doc:"可选：按已保存 ER 图 ID 执行体检"`
+		Driver    string                    `json:"driver,omitempty" doc:"目标数据库方言 ID（留空默认 postgres）"`
+		Payload   *schemaops.SavedERPayload `json:"payload,omitempty" doc:"可选：无状态实时画布快照（优先于 diagram_id，支持未保存画布实时体检）"`
+	}
+}
+
+type LintERPayloadHTTPResponse struct {
+	Body schemaops.ERLintReport
+}
+
+type ListERColumnTemplatesHTTPResponse struct {
+	Body struct {
+		Templates []storage.ERColumnTemplate `json:"templates" nullable:"false"`
+	}
+}
+
+type UpsertERColumnTemplateHTTPRequest struct {
+	Body storage.ERColumnTemplate
+}
+
+type UpsertERColumnTemplateHTTPResponse struct {
+	Body storage.ERColumnTemplate
+}
+
+type DeleteERColumnTemplateHTTPRequest struct {
+	ID string `path:"id" doc:"自定义标准列组模板 ID"`
+}
+
+type ListERScenariosHTTPRequest struct {
+	DiagramID     string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+	IncludeDetail bool   `query:"include_detail" default:"true" doc:"是否返回完整 Markdown 正文与示例数据行（默认 true）"`
+}
+
+type ListERScenariosHTTPResponse struct {
+	Body struct {
+		Scenarios  []storage.ERScenario                 `json:"scenarios" nullable:"false"`
+		Validation schemaops.ERScenarioValidationReport `json:"validation"`
+	}
+}
+
+type UpsertERScenariosHTTPRequest struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+	Body      struct {
+		Scenarios []storage.ERScenario `json:"scenarios" doc:"待新增或按 ID/标题幂等更新的业务场景用例列表"`
+		DryRun    bool                 `json:"dry_run,omitempty" doc:"true 时仅做防漂移校验，不落盘"`
+	}
+}
+
+type UpsertERScenariosHTTPResponse struct {
+	Body schemaops.ERScenarioUpsertResult
+}
+
+type DeleteERScenarioHTTPRequest struct {
+	DiagramID  string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+	ScenarioID string `path:"scenario_id" doc:"要删除的场景用例 ID"`
+}
+
+type DeleteERScenarioHTTPResponse struct {
+	Body struct {
+		DeletedCount         int   `json:"deleted_count"`
+		ScenariosUpdatedAtMs int64 `json:"scenarios_updated_at_ms"`
+	}
+}
+
+type ValidateERScenariosHTTPRequest struct {
+	DiagramID string `path:"diagram_id" doc:"已保存 ER 图唯一 ID"`
+	Body      struct {
+		Scenarios []storage.ERScenario `json:"scenarios,omitempty" doc:"可选：待校验的场景草稿；留空则校验库中已保存的全部场景"`
+	}
+}
+
+type ValidateERScenariosHTTPResponse struct {
+	Body schemaops.ERScenarioValidationReport
 }
 
 type ExportERDiagramHTTPResponse struct {
@@ -200,7 +284,7 @@ type DictionaryExportRequest struct {
 	Body struct {
 		SessionID string   `json:"session_id"`
 		Schema    string   `json:"schema,omitempty"`
-		Format    string   `json:"format" enum:"markdown,html"`
+		Format    string   `json:"format" enum:"markdown,html,xlsx,docx"`
 		Tables    []string `json:"tables,omitempty"`
 	}
 }
@@ -219,6 +303,14 @@ type LayoutERPayloadHTTPRequest struct {
 
 type LayoutERPayloadHTTPResponse struct {
 	Body schemaops.LayoutERPayloadResult
+}
+
+type CompareERDiagramsHTTPRequest struct {
+	Body schemaops.CompareERDiagramsRequest
+}
+
+type CompareERDiagramsHTTPResponse struct {
+	Body schemaops.ERDiagramCompareResult
 }
 
 func (s *Server) registerSchemaOpsRoutes() {
@@ -400,9 +492,10 @@ func (s *Server) registerSchemaOpsRoutes() {
 			},
 			PayloadJSON: req.Body.PayloadJSON,
 		}, s.erAccessContext(ctx), storage.SaveERDiagramOptions{
-			ExpectedUpdatedAtMs: req.Body.ExpectedUpdatedAtMs,
-			ChangeSummary:       req.Body.ChangeSummary,
-			ActorUsername:       actor.Username,
+			ExpectedUpdatedAtMs:  req.Body.ExpectedUpdatedAtMs,
+			ChangeSummary:        req.Body.ChangeSummary,
+			ActorUsername:        actor.Username,
+			CloneScenariosFromID: req.Body.CloneScenariosFromID,
 		})
 		if err != nil {
 			return nil, mapHumaError(err)
@@ -522,19 +615,129 @@ func (s *Server) registerSchemaOpsRoutes() {
 		if s.store == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
 		}
-		rec, err := s.store.GetERDiagramForAccess(ctx, req.DiagramID, s.erAccessContext(ctx))
+		access := s.erAccessContext(ctx)
+		rec, err := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		scenarios, _ := s.store.ListERScenarios(ctx, rec.ID, access, true)
 		out, err := schemaops.ExportERDiagram(rec, schemaops.ExportERDiagramOptions{
-			Format:        req.Body.Format,
-			TargetDialect: core.DialectId(req.Body.TargetDialect),
-			DDLScope:      req.Body.DDLScope,
+			Format:             req.Body.Format,
+			TargetDialect:      core.DialectId(req.Body.TargetDialect),
+			DDLScope:           req.Body.DDLScope,
+			Theme:              req.Body.Theme,
+			IncludeLegend:      req.Body.IncludeLegend,
+			IncludeVisualAudit: req.Body.IncludeVisualAudit,
+			ScenarioID:         req.Body.ScenarioID,
+			ViewID:             req.Body.ViewID,
+			Scenarios:          scenarios,
 		})
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
 		return &ExportERDiagramHTTPResponse{Body: out}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listERScenarios",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/scenarios",
+		Summary:     "查询指定 ER 图的全部业务场景用例及实时防漂移校验报告",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *ListERScenariosHTTPRequest) (*ListERScenariosHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		items, report, err := s.schemaOps.ListERScenariosWithValidation(ctx, req.DiagramID, req.IncludeDetail, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &ListERScenariosHTTPResponse{}
+		resp.Body.Scenarios = items
+		resp.Body.Validation = report
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "upsertERScenarios",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/scenarios",
+		Summary:     "批量新增或幂等更新 ER 图业务场景用例与联动示例数据（与画布坐标独立存储，零乐观锁冲突）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *UpsertERScenariosHTTPRequest) (*UpsertERScenariosHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		access := s.erAccessContext(ctx)
+		res, err := s.schemaOps.UpsertERScenarios(ctx, req.DiagramID, req.Body.Scenarios, req.Body.DryRun, access)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		if !res.DryRun && s.wsHub != nil && s.store != nil {
+			if rec, gErr := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access); gErr == nil {
+				s.wsHub.broadcastERChanged(ERUpdatedWSEvent{
+					Action:      "updated",
+					Scope:       "scenarios",
+					DiagramID:   rec.ID,
+					Name:        rec.Name,
+					ConnID:      rec.ConnID,
+					OwnerUserID: rec.OwnerUserID,
+					UpdatedAtMs: res.ScenariosUpdatedAtMs,
+				})
+			}
+		}
+		return &UpsertERScenariosHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "deleteERScenario",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/scenarios/{scenario_id}",
+		Summary:     "删除指定 ER 图下的单条业务场景用例",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *DeleteERScenarioHTTPRequest) (*DeleteERScenarioHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		access := s.erAccessContext(ctx)
+		removed, ts, err := s.schemaOps.DeleteERScenarios(ctx, req.DiagramID, []string{req.ScenarioID}, access)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		if removed > 0 && s.wsHub != nil && s.store != nil {
+			if rec, gErr := s.store.GetERDiagramForAccess(ctx, req.DiagramID, access); gErr == nil {
+				s.wsHub.broadcastERChanged(ERUpdatedWSEvent{
+					Action:      "updated",
+					Scope:       "scenarios",
+					DiagramID:   rec.ID,
+					Name:        rec.Name,
+					ConnID:      rec.ConnID,
+					OwnerUserID: rec.OwnerUserID,
+					UpdatedAtMs: ts,
+				})
+			}
+		}
+		resp := &DeleteERScenarioHTTPResponse{}
+		resp.Body.DeletedCount = removed
+		resp.Body.ScenariosUpdatedAtMs = ts
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "validateERScenarios",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/saved/{diagram_id}/scenarios/validate",
+		Summary:     "对指定 ER 图的场景用例执行只读防漂移体检（检查表/列/枚举值/Markdown 行内引用漂移）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *ValidateERScenariosHTTPRequest) (*ValidateERScenariosHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		res, err := s.schemaOps.UpsertERScenarios(ctx, req.DiagramID, req.Body.Scenarios, true, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &ValidateERScenariosHTTPResponse{Body: res.Validation}, nil
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
@@ -670,7 +873,13 @@ func (s *Server) registerSchemaOpsRoutes() {
 		Summary:     "无状态实时渲染当前 ER 画布为离线矢量 SVG（支持暗色/浅色与矢量图例）、Mermaid、47 方言权威 DDL 或架构设计 Markdown（支持未保存与编辑中画布）",
 		Tags:        []string{"SchemaOps"},
 	}, func(ctx context.Context, req *RenderERPayloadHTTPRequest) (*ExportERDiagramHTTPResponse, error) {
-		out, err := schemaops.RenderERPayload(req.Body)
+		body := req.Body
+		if body.DiagramID != "" && len(body.Scenarios) == 0 && s.store != nil {
+			if scs, sErr := s.store.ListERScenarios(ctx, body.DiagramID, s.erAccessContext(ctx), true); sErr == nil {
+				body.Scenarios = scs
+			}
+		}
+		out, err := schemaops.RenderERPayload(body)
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
@@ -689,10 +898,113 @@ func (s *Server) registerSchemaOpsRoutes() {
 	})
 
 	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "compareERDiagrams",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/compare",
+		Summary:     "纯快照毫秒级对比两张已保存 ER 图的表结构、索引、CHECK、外键、安全语义徽标与业务场景差异（零数据库连接开销，供双 ER 图并排视口联动 Diff 视图使用）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *CompareERDiagramsHTTPRequest) (*CompareERDiagramsHTTPResponse, error) {
+		if s.schemaOps == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "结构运维服务未初始化", nil))
+		}
+		res, err := s.schemaOps.DiffERDiagrams(ctx, req.Body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &CompareERDiagramsHTTPResponse{Body: res}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "lintERPayload",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/lint",
+		Summary:     "对当前 ER 画布或已保存 ER 图执行 9 条表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名保留字/冗余前缀索引等），返回健康分与可定位告警清单",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *LintERPayloadHTTPRequest) (*LintERPayloadHTTPResponse, error) {
+		var payload schemaops.SavedERPayload
+		driver := core.DialectId(strings.TrimSpace(req.Body.Driver))
+		if req.Body.Payload != nil {
+			payload = *req.Body.Payload
+		} else if strings.TrimSpace(req.Body.DiagramID) != "" {
+			if s.store == nil {
+				return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+			}
+			rec, err := s.store.GetERDiagramForAccess(ctx, req.Body.DiagramID, s.erAccessContext(ctx))
+			if err != nil {
+				return nil, mapHumaError(err)
+			}
+			parsed, err := schemaops.ParseSavedERPayload(rec.PayloadJSON)
+			if err != nil {
+				return nil, mapHumaError(err)
+			}
+			payload = parsed
+			if driver == "" {
+				driver = core.DialectId(rec.Driver)
+			}
+		} else {
+			return nil, mapHumaError(core.NewError(core.CodeBadRequest, "必须提供 payload 或 diagram_id", nil))
+		}
+		report := schemaops.LintERPayload(payload, schemaops.ERLintOptions{Driver: driver})
+		return &LintERPayloadHTTPResponse{Body: report}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "listERColumnTemplates",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/schema/er/column-templates",
+		Summary:     "列出内置只读与当前用户自定义的标准列组模板（字段域、审计列组、国密三件套等）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, _ *struct{}) (*ListERColumnTemplatesHTTPResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		items, err := s.store.ListERColumnTemplates(ctx, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &ListERColumnTemplatesHTTPResponse{}
+		resp.Body.Templates = items
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "upsertERColumnTemplate",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schema/er/column-templates",
+		Summary:     "新建或按 ID 更新自定义标准列组模板（禁止改写内置只读模板）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *UpsertERColumnTemplateHTTPRequest) (*UpsertERColumnTemplateHTTPResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		saved, err := s.store.UpsertERColumnTemplate(ctx, req.Body, s.erAccessContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &UpsertERColumnTemplateHTTPResponse{Body: saved}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "deleteERColumnTemplate",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/schema/er/column-templates/{id}",
+		Summary:     "删除指定的自定义标准列组模板（仅创建者或管理员可删，内置模板受保护）",
+		Tags:        []string{"SchemaOps"},
+	}, func(ctx context.Context, req *DeleteERColumnTemplateHTTPRequest) (*struct{}, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		if err := s.store.DeleteERColumnTemplate(ctx, req.ID, s.erAccessContext(ctx)); err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &struct{}{}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "exportDictionary",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/schema/dictionary",
-		Summary:     "批量自省并导出 Markdown 或 100% 离线自包含 HTML 数据字典",
+		Summary:     "批量自省并导出 Markdown、离线自包含 HTML、原生 Excel (.xlsx) 或 Word (.docx) 数据字典",
 		Tags:        []string{"SchemaOps"},
 	}, func(ctx context.Context, req *DictionaryExportRequest) (*DictionaryExportResponse, error) {
 		if s.schemaOps == nil {

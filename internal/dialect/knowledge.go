@@ -481,3 +481,162 @@ func EvaluatePackForVersion(id core.DialectId, serverVersion string) EvaluatedDi
 		Functions:          evalFns,
 	}
 }
+
+// DialectCompactProfile 面向 MCP Resource (dbstudio://dialects/{dialect}) 的超轻量方言核心摘要（< 3KB，防 360KB 全包爆上下文）
+type DialectCompactProfile struct {
+	Dialect       core.DialectId     `json:"dialect"`
+	Label         string             `json:"label"`
+	Family        core.DialectFamily `json:"family"`
+	PackKey       string             `json:"pack_key"`
+	QuoteStyle    QuoteStyle         `json:"quote_style"`
+	UnquotedFold  CaseFold           `json:"unquoted_fold"`
+	ConcatOp      string             `json:"concat_op"`
+	DataTypes     []string           `json:"data_types"`
+	Snippets      []DialectSnippet   `json:"snippets"`
+	FunctionCount int                `json:"function_count"`
+	TopPitfalls   []FunctionDoc      `json:"top_pitfalls,omitempty"`
+}
+
+// SummarizeDialectProfile 生成指定方言的精简核心契约与高频踩坑函数概览
+func SummarizeDialectProfile(id core.DialectId) DialectCompactProfile {
+	pack := KnowledgePackFor(id)
+	spec := SpecFor(id)
+	var pitfalls []FunctionDoc
+	for _, fn := range pack.Functions {
+		if strings.TrimSpace(fn.Pitfall) != "" {
+			pitfalls = append(pitfalls, FunctionDoc{
+				Name:       fn.Name,
+				Category:   fn.Category,
+				Summary:    fn.Summary,
+				Since:      fn.Since,
+				Deprecated: fn.Deprecated,
+				Example:    fn.Example,
+				Pitfall:    fn.Pitfall,
+				Overloads:  []FuncOverload{},
+			})
+			if len(pitfalls) >= 15 {
+				break
+			}
+		}
+	}
+	types := pack.DataTypes
+	if len(types) > 45 {
+		types = types[:45]
+	}
+	snips := pack.Snippets
+	if len(snips) > 15 {
+		snips = snips[:15]
+	}
+	return DialectCompactProfile{
+		Dialect:       id,
+		Label:         spec.Label,
+		Family:        id.Family(),
+		PackKey:       pack.PackKey,
+		QuoteStyle:    spec.QuoteStyle,
+		UnquotedFold:  spec.UnquotedFold,
+		ConcatOp:      spec.ConcatOp,
+		DataTypes:     types,
+		Snippets:      snips,
+		FunctionCount: len(pack.Functions),
+		TopPitfalls:   pitfalls,
+	}
+}
+
+// KnowledgeSearchResult 按关键词受控检索方言函数与模板结果（封顶 ≤ 8KB）
+type KnowledgeSearchResult struct {
+	Dialect      core.DialectId         `json:"dialect"`
+	DialectName  string                 `json:"dialect_name"`
+	Keyword      string                 `json:"keyword,omitempty"`
+	TotalMatches int                    `json:"total_matches"`
+	Functions    []EvaluatedFunctionDoc `json:"functions" nullable:"false"`
+	Snippets     []DialectSnippet       `json:"snippets,omitempty"`
+}
+
+// SearchKnowledge 按关键词或踩坑过滤在目标方言知识库中精确检索 Top-N 函数与语法模板
+func SearchKnowledge(id core.DialectId, serverVersion, keyword string, pitfallsOnly bool, limit int) KnowledgeSearchResult {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 25 {
+		limit = 25
+	}
+	eval := EvaluatePackForVersion(id, serverVersion)
+	kw := strings.ToLower(strings.TrimSpace(keyword))
+
+	type scoredFn struct {
+		fn    EvaluatedFunctionDoc
+		score int
+	}
+	var hits []scoredFn
+	for _, fn := range eval.Functions {
+		if pitfallsOnly && strings.TrimSpace(fn.Pitfall) == "" && !fn.IsDeprecatedOrUnsupported {
+			continue
+		}
+		score := 0
+		if kw == "" {
+			if strings.TrimSpace(fn.Pitfall) != "" {
+				score = 10
+			} else {
+				score = 1
+			}
+		} else {
+			nameLow := strings.ToLower(fn.Name)
+			if nameLow == kw {
+				score = 100
+			} else if strings.HasPrefix(nameLow, kw) {
+				score = 70
+			} else if strings.Contains(nameLow, kw) {
+				score = 50
+			} else if strings.Contains(strings.ToLower(fn.Category), kw) {
+				score = 35
+			} else if strings.Contains(strings.ToLower(fn.Pitfall), kw) {
+				score = 30
+			} else if strings.Contains(strings.ToLower(fn.Summary), kw) || strings.Contains(strings.ToLower(fn.Example), kw) {
+				score = 20
+			}
+		}
+		if score > 0 {
+			hits = append(hits, scoredFn{fn: fn, score: score})
+		}
+	}
+
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].fn.Name < hits[j].fn.Name
+	})
+
+	total := len(hits)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	outFns := make([]EvaluatedFunctionDoc, 0, len(hits))
+	for _, h := range hits {
+		outFns = append(outFns, h.fn)
+	}
+
+	var outSnips []DialectSnippet
+	if kw != "" {
+		for _, sn := range eval.Snippets {
+			if strings.Contains(strings.ToLower(sn.Prefix), kw) ||
+				strings.Contains(strings.ToLower(sn.Label), kw) ||
+				strings.Contains(strings.ToLower(sn.Doc), kw) ||
+				strings.Contains(strings.ToLower(sn.InsertText), kw) {
+				outSnips = append(outSnips, sn)
+				if len(outSnips) >= 8 {
+					break
+				}
+			}
+		}
+	}
+
+	return KnowledgeSearchResult{
+		Dialect:      id,
+		DialectName:  eval.DialectName,
+		Keyword:      keyword,
+		TotalMatches: total,
+		Functions:    outFns,
+		Snippets:     outSnips,
+	}
+}

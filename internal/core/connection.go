@@ -67,6 +67,8 @@ type ConnectionProfile struct {
 	IdentifierQuoteMode QuoteMode         `json:"identifier_quote_mode,omitempty" enum:"auto,always,never" doc:"标识符引号策略"`
 	Group               string            `json:"group,omitempty" doc:"连接分组名称"`
 	Color               string            `json:"color,omitempty" doc:"颜色标签（如 #ef4444 生产）"`
+	EnvTag              string            `json:"env_tag,omitempty" enum:",dev,test,uat,staging,prod" doc:"环境标签（dev/test/uat/staging/prod）"`
+	ReadOnly            bool              `json:"read_only,omitempty" doc:"连接级只读安全硬锁（开启后禁止通过 MCP/自动化工具对该连接执行写操作）"`
 	Visibility          string            `json:"visibility,omitempty" enum:"shared,private" doc:"可见性：shared 团队共享 / private 个人私有"`
 	OwnerUserID         string            `json:"owner_user_id,omitempty" doc:"所属用户 ID（私有连接及审计归属）"`
 	OwnerUsername       string            `json:"owner_username,omitempty" doc:"所属用户名"`

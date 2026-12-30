@@ -113,6 +113,17 @@ func (s *Store) MergeSavedSecretsForTest(
 	userID string,
 	isAdmin, authEnabled bool,
 ) error {
+	return s.MergeSavedSecretsForTestWithPolicy(ctx, prof, userID, isAdmin, authEnabled, false)
+}
+
+// MergeSavedSecretsForTestWithPolicy 在测试已有连接或补齐凭据时执行防外带校验；
+// 当 policyRestricted=true（如携带 dbs_pat_ 策略令牌，即使由管理员签发）时，一律强制按非特权沙盒拦截任何主机/端口/驱动/用户/SSH/路径篡改。
+func (s *Store) MergeSavedSecretsForTestWithPolicy(
+	ctx context.Context,
+	prof *core.ConnectionProfile,
+	userID string,
+	isAdmin, authEnabled, policyRestricted bool,
+) error {
 	cid := strings.TrimSpace(prof.ConnID)
 	if cid == "" {
 		return nil
@@ -125,26 +136,29 @@ func (s *Store) MergeSavedSecretsForTest(
 		return core.NewError(core.CodeForbidden, "无权访问他人的私有连接", nil)
 	}
 
-	// 防凭据借壳外带：若调用者不是管理员且不是该连接所有者（如普通成员测试共享连接），严禁在复用凭据时修改 driver/host/port/ssh 目标
-	isOwnerOrAdmin := !authEnabled || isAdmin || (stored.Visibility == "private" && stored.OwnerUserID == userID)
+	// 防凭据借壳外带：若调用者处于策略令牌沙盒，或不是管理员且不是该连接所有者，严禁在复用凭据时修改目标地址/端口/驱动/SSH/本地路径
+	isOwnerOrAdmin := !policyRestricted && (!authEnabled || isAdmin || (stored.Visibility == "private" && stored.OwnerUserID == userID))
 	if !isOwnerOrAdmin {
 		if prof.Driver != "" && prof.Driver != stored.Driver {
-			return core.NewError(core.CodeForbidden, "无权在复用共享连接凭据时修改数据库驱动", nil)
+			return core.NewError(core.CodeForbidden, "无权在复用已保存连接凭据时修改数据库驱动", nil)
 		}
 		if strings.TrimSpace(prof.Host) != "" && !strings.EqualFold(strings.TrimSpace(prof.Host), strings.TrimSpace(stored.Host)) {
-			return core.NewError(core.CodeForbidden, "无权在复用共享连接凭据时修改目标主机地址（防凭据外带）", nil)
+			return core.NewError(core.CodeForbidden, "无权在复用已保存连接凭据时修改目标主机地址（防凭据外带）", nil)
 		}
 		if prof.Port > 0 && stored.Port > 0 && prof.Port != stored.Port {
-			return core.NewError(core.CodeForbidden, "无权在复用共享连接凭据时修改目标端口（防凭据外带）", nil)
+			return core.NewError(core.CodeForbidden, "无权在复用已保存连接凭据时修改目标端口（防凭据外带）", nil)
+		}
+		if strings.TrimSpace(prof.Username) != "" && strings.TrimSpace(prof.Username) != strings.TrimSpace(stored.Username) {
+			return core.NewError(core.CodeForbidden, "无权在复用已保存连接凭据时修改登录用户名（防凭据外带）", nil)
 		}
 		if strings.TrimSpace(prof.FilePath) != "" && strings.TrimSpace(prof.FilePath) != strings.TrimSpace(stored.FilePath) {
-			return core.NewError(core.CodeForbidden, "无权在复用共享连接时修改本地文件路径", nil)
+			return core.NewError(core.CodeForbidden, "无权在复用已保存连接时修改本地文件路径", nil)
 		}
 		if prof.SSH != nil && prof.SSH.Enabled {
 			if stored.SSH == nil || !stored.SSH.Enabled ||
 				(strings.TrimSpace(prof.SSH.Host) != "" && !strings.EqualFold(strings.TrimSpace(prof.SSH.Host), strings.TrimSpace(stored.SSH.Host))) ||
 				(prof.SSH.Port > 0 && stored.SSH.Port > 0 && prof.SSH.Port != stored.SSH.Port) {
-				return core.NewError(core.CodeForbidden, "无权在复用共享连接凭据时篡改 SSH 跳板机地址", nil)
+				return core.NewError(core.CodeForbidden, "无权在复用已保存连接凭据时篡改 SSH 跳板机地址", nil)
 			}
 		}
 	}

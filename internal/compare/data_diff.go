@@ -302,7 +302,10 @@ func (s *Service) StartDataCompareJob(req DataCompareRequest) (job.Record, error
 	} else if len(req.Tables) > 1 {
 		title = fmt.Sprintf("数据比对 (%d 张表)", len(req.Tables))
 	}
-	rec := s.jobs.Submit(job.KindDataCompare, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindDataCompare, title, job.SubmitMeta{
+		SourceConnID: req.Source.ConnID,
+		TargetConnID: req.Target.ConnID,
+	}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("初始化源端与目标端只读连接与表结构")
 		report, err := s.compareDataInternal(ctx, req, rep)
 		if err != nil {
@@ -810,6 +813,14 @@ func (s *Service) PreviewDataSyncSQL(ctx context.Context, req DataSyncRequest) (
 
 // StartDataSyncJob 将数据差异同步提交到 Job Center 后台流式执行（统一支持 database / file / dbbak → database，支持前置 .dbbak 备份、行级覆写、SAVEPOINT 容错、自引用外键收敛、后置 SQL 与结构化审计摘要）
 func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
+	return s.StartDataSyncJobWithMeta(req, job.SubmitMeta{
+		SourceConnID: req.Source.ConnID,
+		TargetConnID: req.Target.ConnID,
+	})
+}
+
+// StartDataSyncJobWithMeta 提交数据差异同步任务并原子绑定归属与源/目标连接元数据
+func (s *Service) StartDataSyncJobWithMeta(req DataSyncRequest, meta job.SubmitMeta) (job.Record, error) {
 	if s.jobs == nil {
 		return job.Record{}, core.NewError(core.CodeInternal, "Job Center 未初始化", nil)
 	}
@@ -830,8 +841,14 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 	} else if len(req.Tables) > 1 {
 		title = fmt.Sprintf("数据同步 · %d 张表", len(req.Tables))
 	}
+	if strings.TrimSpace(meta.SourceConnID) == "" {
+		meta.SourceConnID = strings.TrimSpace(req.Source.ConnID)
+	}
+	if strings.TrimSpace(meta.TargetConnID) == "" {
+		meta.TargetConnID = strings.TrimSpace(req.Target.ConnID)
+	}
 
-	rec := s.jobs.Submit(job.KindDataSync, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindDataSync, title, meta, func(ctx context.Context, rep *job.Reporter) error {
 		jobStart := time.Now()
 		rep.SetStage("初始化源端与目标端独立同步连接")
 		env, cleanup, err := s.openUnifiedCompareEnv(ctx, req.Source, req.Target)
@@ -893,19 +910,33 @@ func (s *Service) StartDataSyncJob(req DataSyncRequest) (job.Record, error) {
 				}
 				if len(bakTables) > 0 {
 					rep.SetStage(fmt.Sprintf("同步前自动备份目标库 %d 张表 (.dbbak)", len(bakTables)))
-					bakPath, bakName, bErr := s.pipeline.RunBackupToArtifact(ctx, pipeline.BackupRequest{
+					bakReq := pipeline.BackupRequest{
 						ConnID:             req.Target.ConnID,
 						Database:           req.Target.Database,
 						Schema:             req.Target.Schema,
 						Tables:             bakTables,
 						ConsistentSnapshot: true,
-					}, rep, "pre_sync_backup")
-					if bErr != nil {
-						return core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止同步以保护目标库", bErr)
 					}
-					audit.BackupArtifact = bakName
-					rep.AddArtifact("backup", bakPath, bakName)
-					rep.Log("已完成同步前目标库备份：%s", bakName)
+					if s.pipeline.HasManagedStore() {
+						bakRec, _, bErr := s.pipeline.RunManagedBackup(ctx, bakReq, rep, pipeline.ManagedBackupMeta{
+							OwnerUserID:   meta.OwnerUserID,
+							OwnerUsername: meta.OwnerUsername,
+							TriggerKind:   "pre_sync",
+						})
+						if bErr != nil {
+							return core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止同步以保护目标库", bErr)
+						}
+						audit.BackupArtifact = bakRec.Filename
+						rep.Log("已完成同步前目标库受管备份：%s (%s)", bakRec.BackupID, bakRec.Filename)
+					} else {
+						bakPath, bakName, bErr := s.pipeline.RunBackupToArtifact(ctx, bakReq, rep, "pre_sync_backup")
+						if bErr != nil {
+							return core.NewError(core.CodeInternal, "同步前自动备份目标表失败，已中止同步以保护目标库", bErr)
+						}
+						audit.BackupArtifact = bakName
+						rep.AddArtifact("backup", bakPath, bakName)
+						rep.Log("已完成同步前目标库备份：%s", bakName)
+					}
 				}
 			}
 		}

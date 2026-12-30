@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dialect"
 	"github.com/herubber/dbstudio/internal/driver"
@@ -46,6 +47,7 @@ type OpenOptions struct {
 	Database      string                  // 可选：覆盖目标数据库名
 	Schema        string                  // 可选：目标默认模式名（支持会话搜索路径的方言将自动切换）
 	OwnerClientID string                  // 可选：当前所属 WS 客户端标识
+	RequireWrite  bool                    // 可选：是否要求对该连接具备写权限（用于策略令牌会话层兜底校验）
 }
 
 // OpenResult 会话打开/收养返回快照
@@ -194,52 +196,60 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 		sid = "sess-" + uuid.NewString()
 	}
 
-	// 1. 快速路径：同锁检查是否可收养或正被占用/建连中
+	// 1. 快速路径：同锁检查是否可收养或正被占用/建连中（收养前必须先校验策略令牌对目标连接的权限，防越权收养宽限期会话）
 	m.mu.Lock()
 	if existing, ok := m.sessions[sid]; ok {
-		existing.metaMu.Lock()
-		if existing.orphanUntil == nil {
-			// 同一个客户端重复确认（如心跳重检或幂等收养）直接返回当前会话，不同客户端则拒绝抢占
-			if opts.OwnerClientID != "" && existing.ownerClientID == opts.OwnerClientID {
-				res := OpenResult{
-					SessionID:     existing.id,
-					ConnID:        existing.connID,
-					Mode:          existing.mode,
-					Dialect:       existing.dialect,
-					Database:      existing.currentDatabase,
-					Schema:        existing.currentSchema,
-					ServerVersion: existing.serverVersion,
-					Capabilities:  existing.capabilities,
-					Adopted:       true,
-					Tx:            existing.tx.clone(),
+		existingConnID := existing.connID
+		m.mu.Unlock()
+		if err := m.enforceContextPolicy(ctx, opts, existingConnID); err != nil {
+			return OpenResult{}, err
+		}
+		m.mu.Lock()
+		if existing, ok = m.sessions[sid]; ok {
+			existing.metaMu.Lock()
+			if existing.orphanUntil == nil {
+				// 同一个客户端重复确认（如心跳重检或幂等收养）直接返回当前会话，不同客户端则拒绝抢占
+				if opts.OwnerClientID != "" && existing.ownerClientID == opts.OwnerClientID {
+					res := OpenResult{
+						SessionID:     existing.id,
+						ConnID:        existing.connID,
+						Mode:          existing.mode,
+						Dialect:       existing.dialect,
+						Database:      existing.currentDatabase,
+						Schema:        existing.currentSchema,
+						ServerVersion: existing.serverVersion,
+						Capabilities:  existing.capabilities,
+						Adopted:       true,
+						Tx:            existing.tx.clone(),
+					}
+					existing.metaMu.Unlock()
+					m.mu.Unlock()
+					return res, nil
 				}
 				existing.metaMu.Unlock()
 				m.mu.Unlock()
-				return res, nil
+				return OpenResult{}, core.NewError(core.CodeConflict, "会话正在使用中，禁止重复打开: "+sid, nil)
+			}
+			// 收养：原子取消宽限期并归属新客户端
+			existing.orphanUntil = nil
+			existing.ownerClientID = opts.OwnerClientID
+			res := OpenResult{
+				SessionID:     existing.id,
+				ConnID:        existing.connID,
+				Mode:          existing.mode,
+				Dialect:       existing.dialect,
+				Database:      existing.currentDatabase,
+				Schema:        existing.currentSchema,
+				ServerVersion: existing.serverVersion,
+				Capabilities:  existing.capabilities,
+				Adopted:       true,
+				Tx:            existing.tx.clone(),
 			}
 			existing.metaMu.Unlock()
 			m.mu.Unlock()
-			return OpenResult{}, core.NewError(core.CodeConflict, "会话正在使用中，禁止重复打开: "+sid, nil)
+			slog.Info("已收养宽限期会话", "session_id", sid, "tx_state", res.Tx.State)
+			return res, nil
 		}
-		// 收养：原子取消宽限期并归属新客户端
-		existing.orphanUntil = nil
-		existing.ownerClientID = opts.OwnerClientID
-		res := OpenResult{
-			SessionID:     existing.id,
-			ConnID:        existing.connID,
-			Mode:          existing.mode,
-			Dialect:       existing.dialect,
-			Database:      existing.currentDatabase,
-			Schema:        existing.currentSchema,
-			ServerVersion: existing.serverVersion,
-			Capabilities:  existing.capabilities,
-			Adopted:       true,
-			Tx:            existing.tx.clone(),
-		}
-		existing.metaMu.Unlock()
-		m.mu.Unlock()
-		slog.Info("已收养宽限期会话", "session_id", sid, "tx_state", res.Tx.State)
-		return res, nil
 	}
 	if _, busy := m.opening[sid]; busy {
 		m.mu.Unlock()
@@ -253,6 +263,11 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 		delete(m.opening, sid)
 		m.mu.Unlock()
 	}()
+
+	// 1.5 锁外建连前执行策略令牌领域层兜底校验（封堵未保存 Profile 直连与 REST 旁路）
+	if err := m.enforceContextPolicy(ctx, opts, opts.ConnID); err != nil {
+		return OpenResult{}, err
+	}
 
 	// 2. 锁外读取连接配置（含解密凭据）
 	profile, err := m.resolveProfile(ctx, opts)
@@ -326,22 +341,63 @@ func (m *Manager) Open(ctx context.Context, opts OpenOptions) (OpenResult, error
 	}, nil
 }
 
+// enforceContextPolicy 在领域会话打开与收养前统一兜底校验 API 策略令牌的连接作用域与读写级别
+func (m *Manager) enforceContextPolicy(ctx context.Context, opts OpenOptions, targetConnID string) error {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || p.TokenPolicy == nil {
+		return nil
+	}
+	pol := p.TokenPolicy.Normalize()
+	if opts.Profile != nil {
+		return core.NewError(core.CodeForbidden, "策略 API 令牌禁止使用未保存的临时连接配置直连（请使用已授权的 conn_id）", nil)
+	}
+	if !pol.HasAnyScope(storage.ScopeDBRead, storage.ScopeOpsBackup, storage.ScopeOpsSync, storage.ScopeDBAControl, storage.ScopeSchemaMigrate, storage.ScopeDBWrite) {
+		return core.NewError(core.CodeForbidden, "当前 API 令牌未授予任何数据库访问 Scope", nil)
+	}
+	cid := strings.TrimSpace(targetConnID)
+	if cid == "" {
+		return core.NewError(core.CodeForbidden, "策略 API 令牌打开会话必须绑定已保存的 conn_id", nil)
+	}
+	if m.store == nil {
+		if pol.DefaultAccess == "denied" {
+			return core.NewError(core.CodeForbidden, "当前 API 令牌未授权访问连接: "+cid, nil)
+		}
+		if opts.RequireWrite && pol.DefaultAccess != "read_write" {
+			return core.NewError(core.CodeForbidden, "当前 API 令牌对该连接仅具只读权限", nil)
+		}
+		return nil
+	}
+	prof, err := m.store.GetConnection(ctx, cid)
+	if err != nil {
+		return err
+	}
+	lvl, _ := pol.EffectiveConnAccess(prof)
+	if lvl == "denied" {
+		return core.NewError(core.CodeForbidden, fmt.Sprintf("当前 API 令牌未授权访问连接 %q (%s)", prof.Name, cid), nil)
+	}
+	if opts.RequireWrite && lvl != "read_write" {
+		return core.NewError(core.CodeForbidden, fmt.Sprintf("当前 API 令牌对连接 %q (%s) 不具备写权限", prof.Name, cid), nil)
+	}
+	return nil
+}
+
 func (m *Manager) resolveProfile(ctx context.Context, opts OpenOptions) (core.ConnectionProfile, error) {
 	if opts.Profile != nil {
 		p := opts.Profile.Clone()
-		// 若携带了 conn_id 且密码留空，从加密库补齐凭据（支持修改部分字段直连测试）
-		if p.ConnID != "" && p.Password == "" && m.store != nil {
-			if stored, err := m.store.GetConnectionWithSecrets(ctx, p.ConnID); err == nil {
-				if p.Password == "" {
-					p.Password = stored.Password
-				}
-				if p.SSH != nil && p.SSH.Enabled && p.SSH.Secret == "" && stored.SSH != nil {
-					p.SSH.Secret = stored.SSH.Secret
-					p.SSH.Passphrase = stored.SSH.Passphrase
-				}
-				if p.SSL != nil && p.SSL.ClientKey == "" && stored.SSL != nil {
-					p.SSL.ClientKey = stored.SSL.ClientKey
-				}
+		// 若携带了 conn_id，必须经过统一防凭据借壳外带守卫补齐凭据，严禁篡改目标主机/端口外带库内加密密码
+		if p.ConnID != "" && m.store != nil {
+			userID := ""
+			isAdmin := true
+			authOn := false
+			policyRestricted := false
+			if actor, ok := auth.PrincipalFromContext(ctx); ok {
+				userID = actor.UserID
+				isAdmin = actor.IsAdmin()
+				authOn = true
+				policyRestricted = actor.TokenPolicy != nil
+			}
+			if err := m.store.MergeSavedSecretsForTestWithPolicy(ctx, &p, userID, isAdmin, authOn, policyRestricted); err != nil {
+				return core.ConnectionProfile{}, err
 			}
 		}
 		return p, nil

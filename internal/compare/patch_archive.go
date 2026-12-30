@@ -173,14 +173,14 @@ type PatchRecord struct {
 
 // PatchArchiveWriter 流式分片 .dbpatch 写入器（并发安全、O(1) 内存、仅在 COMMIT 成功后记录）
 type PatchArchiveWriter struct {
-	mu        sync.Mutex
-	filePath  string
-	file      *os.File
-	zw        *zip.Writer
-	manifest  PatchManifest
-	buf       []PatchRecord
-	chunkSeq  int
-	closed    bool
+	mu       sync.Mutex
+	filePath string
+	file     *os.File
+	zw       *zip.Writer
+	manifest PatchManifest
+	buf      []PatchRecord
+	chunkSeq int
+	closed   bool
 }
 
 func NewPatchArchiveWriter(
@@ -482,7 +482,7 @@ type PatchApplyRequest struct {
 	UploadID         string      `json:"upload_id,omitempty"`
 	Target           EndpointRef `json:"target"`
 	Direction        string      `json:"direction" enum:"forward,rollback"` // forward=正向重放 | rollback=严格 LIFO 精确回滚
-	Tables           []string    `json:"tables,omitempty"`                 // 可选：仅重放或回滚勾选的表（留空=全部表）
+	Tables           []string    `json:"tables,omitempty"`                  // 可选：仅重放或回滚勾选的表（留空=全部表）
 	SkipErrors       bool        `json:"skip_errors,omitempty"`
 	DisableFKChecks  bool        `json:"disable_fk_checks,omitempty"`
 	BackupBeforeSync bool        `json:"backup_before_sync,omitempty"` // 执行重放/回滚前先对目标涉及表自动 .dbbak 备份
@@ -999,7 +999,9 @@ func (s *Service) StartPatchApplyJob(req PatchApplyRequest) (job.Record, error) 
 		title = fmt.Sprintf("变更包精确回滚 · %d 表 (%d 行)", len(activeTableNames), expectedRows)
 	}
 
-	rec := s.jobs.Submit(kind, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(kind, title, job.SubmitMeta{
+		TargetConnID: req.Target.ConnID,
+	}, func(ctx context.Context, rep *job.Reporter) error {
 		jobStart := time.Now()
 		rep.SetRows(0, expectedRows)
 		rep.SetTables(0, len(activeTableNames))

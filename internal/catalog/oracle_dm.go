@@ -281,6 +281,27 @@ func (p oracleDMProvider) IntrospectTable(ctx context.Context, conn driver.Conn,
 		}
 	}
 
+	// 检查约束（排除系统自动为 NOT NULL 生成的 "COL" IS NOT NULL 伪检查项）
+	chkSQL := fmt.Sprintf(`
+		SELECT CONSTRAINT_NAME, SEARCH_CONDITION
+		FROM ALL_CONSTRAINTS
+		WHERE OWNER = '%s' AND TABLE_NAME = '%s' AND CONSTRAINT_TYPE = 'C'
+		ORDER BY CONSTRAINT_NAME`, owner, tbl)
+	if chkRows, err := queryAllRows(ctx, conn, chkSQL); err == nil {
+		for _, r := range chkRows {
+			cname := strings.TrimSpace(valStr(r, 0))
+			expr := strings.TrimSpace(valStr(r, 1))
+			if expr == "" {
+				continue
+			}
+			upExpr := strings.ToUpper(expr)
+			if strings.HasSuffix(upExpr, " IS NOT NULL") && !strings.Contains(upExpr, " AND ") && !strings.Contains(upExpr, " OR ") {
+				continue
+			}
+			ts.Checks = append(ts.Checks, CheckDef{Name: cname, Expression: expr})
+		}
+	}
+
 	// 分区主表元数据自省（权限受限时静默忽略）
 	if isPartitioned {
 		if ptRows, err := queryAllRows(ctx, conn, fmt.Sprintf(`

@@ -58,10 +58,11 @@ type wsHubClient struct {
 	send    func(msgType, id string, payload any)
 }
 
-// wsBroadcastHub 轻量 WS 全局事件广播中心（支持按多账号身份定向推送 Job 事件，防止越权可见）
+// wsBroadcastHub 轻量 WS 全局事件广播中心（支持按多账号身份与私有连接可见性定向推送，防止越权可见）
 type wsBroadcastHub struct {
-	mu      sync.RWMutex
-	clients map[string]wsHubClient
+	mu              sync.RWMutex
+	clients         map[string]wsHubClient
+	connOwnerLookup func(connID string) (isPrivate bool, ownerUserID string)
 }
 
 func newWSBroadcastHub() *wsBroadcastHub {
@@ -107,22 +108,43 @@ func (h *wsBroadcastHub) broadcastJob(rec job.Record) {
 	}
 }
 
-// ERUpdatedWSEvent ER 图创建/修改/删除/回滚后的 WebSocket 实时刷新载荷
+// ERUpdatedWSEvent ER 图创建/修改/删除/回滚/场景更新后的 WebSocket 实时刷新载荷
 type ERUpdatedWSEvent struct {
-	Action      string `json:"action"` // created | updated | deleted | rolled_back
+	Action      string `json:"action"`          // created | updated | deleted | rolled_back
+	Scope       string `json:"scope,omitempty"` // canvas(默认) | scenarios | all
 	DiagramID   string `json:"diagram_id"`
 	Name        string `json:"name,omitempty"`
 	ConnID      string `json:"conn_id,omitempty"`
 	OwnerUserID string `json:"owner_user_id,omitempty"`
 	UpdatedAtMs int64  `json:"updated_at_ms,omitempty"`
+	ConnPrivate bool   `json:"-"` // 内部隐私过滤标记：若绑定的是个人 private 连接，仅推送给拥有者本人
 }
 
-// broadcastERChanged 按多账号归属定向推送 ER 图刷新事件（保护私有草稿图不泄漏给其他成员）
+// broadcastERChanged 按多账号归属与连接可见性定向推送 ER 图刷新事件（保护私有草稿图与私有连接关联图不泄漏给其他成员）
 func (h *wsBroadcastHub) broadcastERChanged(ev ERUpdatedWSEvent) {
+	isPriv := ev.ConnPrivate
+	privOwner := ev.OwnerUserID
+	if ev.ConnID != "" && !isPriv && h.connOwnerLookup != nil {
+		if p, owner := h.connOwnerLookup(ev.ConnID); p {
+			isPriv = true
+			if owner != "" {
+				privOwner = owner
+			}
+		}
+	}
+
 	h.mu.RLock()
 	fns := make([]func(msgType, id string, payload any), 0, len(h.clients))
 	for _, cl := range h.clients {
-		if cl.isAdmin || ev.OwnerUserID == "" || cl.userID == ev.OwnerUserID || ev.ConnID != "" {
+		var allow bool
+		if isPriv {
+			allow = privOwner != "" && cl.userID == privOwner
+		} else if ev.ConnID != "" {
+			allow = true
+		} else {
+			allow = cl.isAdmin || ev.OwnerUserID == "" || cl.userID == ev.OwnerUserID
+		}
+		if allow {
 			fns = append(fns, cl.send)
 		}
 	}

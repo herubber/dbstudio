@@ -373,31 +373,42 @@ func (c *Completer) Diagnose(ctx context.Context, req DiagnoseRequest) (Diagnose
 	if strings.TrimSpace(req.Schema) == "" {
 		req.Schema = sess.Schema
 	}
-	dial := sess.Dialect
+	// 读取已缓存的表集合（仅利用缓存，避免诊断接口在敲字时阻塞查询数据库）
+	knownTables := c.snapshotKnownTableSet(req.SessionID, req.Schema)
+	return DiagnoseResponse{
+		Diagnostics: DiagnoseSQL(sess.Dialect, sess.ServerVersion, req.SQL, knownTables),
+	}, nil
+}
+
+// DiagnoseSQL 无状态纯函数 SQL 静态词法与方言版本诊断（同时支持前端会话实时校验与 MCP 离线/在线诊断）
+func DiagnoseSQL(dial core.DialectId, serverVersion, sqlText string, knownTables map[string]bool) []DiagnosticItem {
+	if dial == "" {
+		dial = core.DialectPostgres
+	}
 	hashComment := dial.Family() == core.FamilyMySQLLike
 
 	var parsedVer *dialect.DbVersion
-	if sess.ServerVersion != "" {
-		if v, vok := dialect.ParseServerVersion(dial, sess.ServerVersion); vok {
+	if strings.TrimSpace(serverVersion) != "" {
+		if v, vok := dialect.ParseServerVersion(dial, serverVersion); vok {
 			parsedVer = &v
 		}
 	}
 
 	diags := []DiagnosticItem{}
-	if strings.TrimSpace(req.SQL) == "" {
-		return DiagnoseResponse{Diagnostics: diags}, nil
+	if strings.TrimSpace(sqlText) == "" {
+		return diags
 	}
 
 	// 1. 全局未闭合引号与未闭合圆括号检查（零误报）
-	allToks, unclosedPos, unclosedCh := lexSQLTokensWithOffsets(req.SQL, hashComment)
+	allToks, unclosedPos, unclosedCh := lexSQLTokensWithOffsets(sqlText, hashComment)
 	if unclosedPos >= 0 {
 		msg := fmt.Sprintf("存在未闭合的引号 %q", unclosedCh)
 		if unclosedCh == '*' {
 			msg = "存在未闭合的块注释 /* ... */"
 		}
 		end := unclosedPos + 1
-		if end > len(req.SQL) {
-			end = len(req.SQL)
+		if end > len(sqlText) {
+			end = len(sqlText)
 		}
 		diags = append(diags, DiagnosticItem{
 			From:     unclosedPos,
@@ -406,7 +417,7 @@ func (c *Completer) Diagnose(ctx context.Context, req DiagnoseRequest) (Diagnose
 			Code:     "UNCLOSED_QUOTE",
 			Message:  msg,
 		})
-		return DiagnoseResponse{Diagnostics: diags}, nil
+		return diags
 	}
 
 	var parenStack []posTok
@@ -437,11 +448,8 @@ func (c *Completer) Diagnose(ctx context.Context, req DiagnoseRequest) (Diagnose
 		})
 	}
 
-	// 读取已缓存的表集合（仅利用缓存，避免诊断接口在敲字时阻塞查询数据库）
-	knownTables := c.snapshotKnownTableSet(req.SessionID, req.Schema)
-
 	// 2. 逐条语句检查：高危无 WHERE DML、版本不兼容函数、未知表/列、SELECT * 可展开提示
-	spans := SplitSQL(dial, req.SQL)
+	spans := SplitSQL(dial, sqlText)
 	for _, sp := range spans {
 		toks, _, _ := lexSQLTokensWithOffsets(sp.SQL, hashComment)
 		if len(toks) == 0 {
@@ -563,7 +571,7 @@ func (c *Completer) Diagnose(ctx context.Context, req DiagnoseRequest) (Diagnose
 	if len(diags) > 40 {
 		diags = diags[:40]
 	}
-	return DiagnoseResponse{Diagnostics: diags}, nil
+	return diags
 }
 
 // ExpandStar 将光标所在语句中的 `SELECT *` 或 `alias.*` 展开为带方言引号的完整列清单

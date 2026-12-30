@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/dba"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
@@ -527,4 +529,197 @@ func TestMCPFullWorkflowErrorsPromptsAndSkillInstall(t *testing.T) {
 	if len(res5) != 1 || res5[0].Status != "uninstalled" {
 		t.Fatalf("Uninstall 应卸载成功: %+v", res5)
 	}
+}
+
+func TestMCPPlatformToolsAndCompactDescribe(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.Open(dir, nil)
+	if err != nil {
+		t.Fatalf("打开配置库失败: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, 30*time.Second)
+	defer sessions.CloseAll(t.Context())
+	cat := catalog.NewService(sessions)
+	dbaSvc := dba.NewService(store, sessions, nil, nil, dir)
+
+	bizDir := t.TempDir()
+	c1, _ := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "db-a",
+		Driver:   core.DialectSQLite,
+		FilePath: filepath.Join(bizDir, "a.db"),
+	})
+	c2, _ := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "db-b",
+		Driver:   core.DialectSQLite,
+		FilePath: filepath.Join(bizDir, "b.db"),
+	})
+
+	srv := NewServer(store, sessions, cat, dbaSvc, nil, Options{
+		AllowWrite:      true,
+		AllowLocalPaths: true,
+		Drivers:         drivers,
+	})
+	ctx := t.Context()
+
+	// 在 db-a 创建带 CHECK 约束和条件唯一索引的表并写入种子数据；db-b 少一列且数据差 1 行
+	_, _ = srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_sql","arguments":{"conn_id":"`+c1.ConnID+`","sql":"CREATE TABLE biz_category (code TEXT PRIMARY KEY, status INT NOT NULL DEFAULT 0, is_del INT NOT NULL DEFAULT 0, CONSTRAINT ck_category_status CHECK (status IN (0, 1))); CREATE UNIQUE INDEX uk_category_active ON biz_category(code) WHERE is_del = 0; INSERT INTO biz_category VALUES ('C101', 0, 0), ('C102', 1, 0);"}}} `))
+	_, _ = srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_sql","arguments":{"conn_id":"`+c2.ConnID+`","sql":"CREATE TABLE biz_category (code TEXT PRIMARY KEY, status INT NOT NULL DEFAULT 0); INSERT INTO biz_category VALUES ('C101', 0);"}}} `))
+
+	// 1. 验证 dbstudio://dialects/kingbase 精简资源 (< 12KB，不爆上下文)
+	resDial, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"dbstudio://dialects/kingbase"}}`))
+	if strings.Contains(string(resDial), `"error"`) || len(resDial) > 12000 || !strings.Contains(string(resDial), `kingbase`) {
+		t.Fatalf("dbstudio://dialects/kingbase 资源异常 (len=%d): %s", len(resDial), string(resDial))
+	}
+
+	// 2. 验证离线 diagnose_sql（高危无 WHERE DELETE + Kingbase 函数检索）
+	resDiag, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"diagnose_sql","arguments":{"dialect":"kingbase","sql":"DELETE FROM sys_org","lookup_keyword":"json"}}}`))
+	if !strings.Contains(string(resDiag), "DANGEROUS_DML") || !strings.Contains(string(resDiag), "JSONB_AGG") {
+		t.Fatalf("diagnose_sql 离线诊断或函数检索不符合预期: %s", string(resDiag))
+	}
+
+	// 3. 验证批量紧凑 describe_table(mode=compact) 提取 CHECK 约束与部分唯一索引 WHERE 谓词
+	resDesc, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"describe_table","arguments":{"conn_id":"`+c1.ConnID+`","mode":"compact"}}}`))
+	if !strings.Contains(string(resDesc), "ck_category_status") || !strings.Contains(string(resDesc), "is_del = 0") {
+		t.Fatalf("describe_table(compact) 应完整返回 CHECK 约束与部分索引 WHERE 谓词: %s", string(resDesc))
+	}
+
+	// 4. 验证 test_sql_in_rollback_tx 试跑后强制回滚零污染
+	resSb, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"test_sql_in_rollback_tx","arguments":{"conn_id":"`+c1.ConnID+`","sql":"DELETE FROM biz_category WHERE code = 'C102';","assertions":["SELECT COUNT(*) FROM biz_category"]}}}`))
+	if strings.Contains(string(resSb), `"isError":true`) || !strings.Contains(string(resSb), `\"rolled_back\": true`) {
+		t.Fatalf("test_sql_in_rollback_tx 失败: %s", string(resSb))
+	}
+	resVerify, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_readonly_sql","arguments":{"conn_id":"`+c1.ConnID+`","sql":"SELECT COUNT(*) FROM biz_category"}}}`))
+	if !strings.Contains(string(resVerify), `\"2\"`) {
+		t.Fatalf("沙盒回滚后原表应仍保留 2 行: %s", string(resVerify))
+	}
+
+	// 5. 验证 compare_endpoints(schema & data)
+	resCmpSch, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"compare_endpoints","arguments":{"kind":"schema","source":{"conn_id":"`+c1.ConnID+`"},"target":{"conn_id":"`+c2.ConnID+`"}}}}`))
+	if strings.Contains(string(resCmpSch), `"isError":true`) || !strings.Contains(string(resCmpSch), `is_del`) {
+		t.Fatalf("compare_endpoints(schema) 应检出缺失列 is_del: %s", string(resCmpSch))
+	}
+
+	resCmpData, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"compare_endpoints","arguments":{"kind":"data","source":{"conn_id":"`+c1.ConnID+`"},"target":{"conn_id":"`+c2.ConnID+`"},"tables":["biz_category"]}}}`))
+	if strings.Contains(string(resCmpData), `"isError":true`) || !strings.Contains(string(resCmpData), `C102`) {
+		t.Fatalf("compare_endpoints(data) 应检出差异行 C102: %s", string(resCmpData))
+	}
+
+	// 6. 验证 dba_inspect
+	resDBA, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"dba_inspect","arguments":{"conn_id":"`+c1.ConnID+`"}}}`))
+	if strings.Contains(string(resDBA), `"isError":true`) {
+		t.Fatalf("dba_inspect 失败: %s", string(resDBA))
+	}
+}
+
+func TestMCPProfileTableAndAnalyzeColumnImpact(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.Open(dir, nil)
+	if err != nil {
+		t.Fatalf("打开配置库失败: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, 30*time.Second)
+	defer sessions.CloseAll(t.Context())
+	cat := catalog.NewService(sessions)
+	dbaSvc := dba.NewService(store, sessions, nil, nil, dir)
+
+	bizDir := t.TempDir()
+	conn, _ := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "iam-sqlite",
+		Driver:   core.DialectSQLite,
+		FilePath: filepath.Join(bizDir, "iam.db"),
+	})
+
+	srv := NewServer(store, sessions, cat, dbaSvc, nil, Options{
+		AllowWrite:      true,
+		AllowLocalPaths: true,
+		Drivers:         drivers,
+	})
+	ctx := t.Context()
+
+	setupSQL := `
+		CREATE TABLE sys_user (
+			id INTEGER PRIMARY KEY,
+			mobile TEXT,
+			password_hash TEXT NOT NULL,
+			status INT NOT NULL DEFAULT 0,
+			is_del INT NOT NULL DEFAULT 0,
+			CONSTRAINT ck_user_status CHECK (status IN (0, 1))
+		);
+		CREATE UNIQUE INDEX uk_user_mobile_active ON sys_user(mobile) WHERE is_del = 0;
+		CREATE TABLE sys_membership (
+			id INTEGER PRIMARY KEY,
+			user_id INTEGER NOT NULL REFERENCES sys_user(id),
+			org_code TEXT NOT NULL
+		);
+		CREATE VIEW v_active_user AS SELECT id, mobile, status FROM sys_user WHERE status = 0 AND is_del = 0;
+		INSERT INTO sys_user VALUES
+			(1001, '13812345678', 'argon2id$rawsecret1', 0, 0),
+			(1002, '13987654321', 'argon2id$rawsecret2', 1, 0),
+			(1003, NULL,          'argon2id$rawsecret3', 0, 0);
+	`
+	_, _ = srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_sql","arguments":{"conn_id":"`+conn.ConnID+`","sql":`+mustJSONQuote(setupSQL)+`}}}`))
+
+	// 1. 验证 profile_table：精确行数=3、mobile NULL 率、status 低基数枚举分布、且密码哈希红抹 + 手机号打码绝不泄露明文
+	resProf, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"profile_table","arguments":{"conn_id":"`+conn.ConnID+`","table":"sys_user"}}}`))
+	profStr := string(resProf)
+	if strings.Contains(profStr, `"isError":true`) {
+		t.Fatalf("profile_table 执行报错: %s", profStr)
+	}
+	if strings.Contains(profStr, "13812345678") || strings.Contains(profStr, "rawsecret1") {
+		t.Fatalf("profile_table 发生敏感信息泄露！output=%s", profStr)
+	}
+	if !strings.Contains(profStr, "[REDACTED]") || !strings.Contains(profStr, `\"is_low_cardinality\": true`) {
+		t.Fatalf("profile_table 缺少红抹标记或低基数枚举识别: %s", profStr)
+	}
+
+	// 2. 创建带场景用例与枚举字典卡的 ER 图，测试 analyze_column_impact 三层全栈反查
+	createERArgs := `{"name":"IAM 用户模型","conn_id":"` + conn.ConnID + `","introspect_tables":["sys_user","sys_membership"],"annotations":[{"type":"enumCard","title":"用户状态","attach_to":"sys_user.status","enum_items":[{"code":"0","label":"正常"},{"code":"1","label":"禁用"}]}],"scenarios":[{"title":"用例：有效用户鉴权","bindings":[{"target":"sys_user","columns":["id","status"],"role":"主体表"}],"markdown":"仅允许 [[sys_user.status]] = 0 登录"}]}`
+	resER, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_er_diagram","arguments":`+createERArgs+`}}`))
+	if strings.Contains(string(resER), `"isError":true`) {
+		t.Fatalf("create_er_diagram 失败: %s", string(resER))
+	}
+
+	// 2a. 反查 sys_user.status：应同时命中 CHECK(ck_user_status) + 视图(v_active_user) + ER enum_card + ER scenario
+	resImpStatus, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"analyze_column_impact","arguments":{"conn_id":"`+conn.ConnID+`","table":"sys_user","column":"status"}}}`))
+	impStatusStr := string(resImpStatus)
+	if strings.Contains(impStatusStr, `"isError":true`) ||
+		!strings.Contains(impStatusStr, "ck_user_status") ||
+		!strings.Contains(impStatusStr, "v_active_user") ||
+		!strings.Contains(impStatusStr, "enum_card") ||
+		!strings.Contains(impStatusStr, "用例：有效用户鉴权") {
+		t.Fatalf("analyze_column_impact(sys_user.status) 未完整检出三层依赖: %s", impStatusStr)
+	}
+
+	// 2b. 反查 sys_user.is_del：应检出部分唯一索引 WHERE is_del = 0 的引用 (uk_user_mobile_active)
+	resImpDel, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"analyze_column_impact","arguments":{"conn_id":"`+conn.ConnID+`","table":"sys_user","column":"is_del"}}}`))
+	if !strings.Contains(string(resImpDel), "uk_user_mobile_active") {
+		t.Fatalf("analyze_column_impact(sys_user.is_del) 应检出部分索引 WHERE 引用: %s", string(resImpDel))
+	}
+
+	// 2c. 反查 sys_user.id：应检出入向子表物理外键 sys_membership.user_id
+	resImpID, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"analyze_column_impact","arguments":{"conn_id":"`+conn.ConnID+`","table":"sys_user","column":"id"}}}`))
+	if !strings.Contains(string(resImpID), "sys_membership") {
+		t.Fatalf("analyze_column_impact(sys_user.id) 应检出入向子表外键 sys_membership: %s", string(resImpID))
+	}
+
+	// 3. 验证 manage_snippets 收藏夹保存、检索与删除闭环
+	resSaveSnip, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"manage_snippets","arguments":{"action":"save","title":"巡检：孤儿任职记录","category":"一致性巡检","dialect":"sqlite","sql":"SELECT m.* FROM sys_membership m LEFT JOIN sys_user u ON u.id = m.user_id WHERE u.id IS NULL;"}}}`))
+	if strings.Contains(string(resSaveSnip), `"isError":true`) || !strings.Contains(string(resSaveSnip), "snp-") {
+		t.Fatalf("manage_snippets(save) 失败: %s", string(resSaveSnip))
+	}
+	resListSnip, _ := srv.HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"manage_snippets","arguments":{"action":"list","keyword":"孤儿任职"}}}`))
+	if !strings.Contains(string(resListSnip), "一致性巡检") {
+		t.Fatalf("manage_snippets(list) 未检索到刚保存的片段: %s", string(resListSnip))
+	}
+}
+
+func mustJSONQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

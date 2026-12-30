@@ -47,16 +47,16 @@ type ActivitySnapshot struct {
 
 // UserRoleEntry 用户/角色与权限矩阵条目
 type UserRoleEntry struct {
-	Name        string            `json:"name"`
-	Host        string            `json:"host,omitempty"`
-	Superuser   bool              `json:"superuser"`
-	CanLogin    bool              `json:"can_login"`
-	CreateDB    bool              `json:"create_db"`
-	CreateRole  bool              `json:"create_role"`
-	Locked      bool              `json:"locked"`
-	ConnLimit   int               `json:"conn_limit"`
-	Privileges  string            `json:"privileges,omitempty"`
-	Extra       map[string]string `json:"extra,omitempty"`
+	Name       string            `json:"name"`
+	Host       string            `json:"host,omitempty"`
+	Superuser  bool              `json:"superuser"`
+	CanLogin   bool              `json:"can_login"`
+	CreateDB   bool              `json:"create_db"`
+	CreateRole bool              `json:"create_role"`
+	Locked     bool              `json:"locked"`
+	ConnLimit  int               `json:"conn_limit"`
+	Privileges string            `json:"privileges,omitempty"`
+	Extra      map[string]string `json:"extra,omitempty"`
 }
 
 // UserPrivilegeMatrix 用户与权限矩阵结果

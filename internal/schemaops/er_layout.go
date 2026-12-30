@@ -44,20 +44,31 @@ type ERGroupOverflowIssue struct {
 	Suggestion string `json:"suggestion"`
 }
 
+// ERGroupBorderIssue 前景元素（表/枚举卡/便签/徽章）压住分组标题栏或骑墙跨压分组边框线的几何缺陷
+type ERGroupBorderIssue struct {
+	GroupID    string `json:"group_id"`
+	GroupTitle string `json:"group_title"`
+	ElementID  string `json:"element_id"`
+	Kind       string `json:"kind"` // header_collision | border_crossing
+	Suggestion string `json:"suggestion"`
+}
+
 // ERDiagnostics 创建/更新后反馈给 Agent 的全维度几何与模型质量体检报告
 type ERDiagnostics struct {
-	CanvasWidth      float64                `json:"canvas_width"`
-	CanvasHeight     float64                `json:"canvas_height"`
-	AspectRatio      float64                `json:"aspect_ratio"`
-	TruncatedTables  int                    `json:"truncated_tables,omitempty"`
-	IsolatedTables   []string               `json:"isolated_tables" nullable:"false"`
-	TablesWithoutPK  []string               `json:"tables_without_pk" nullable:"false"`
-	Overlaps         []EROverlapIssue       `json:"overlaps" nullable:"false"`
-	GroupOverflows   []ERGroupOverflowIssue `json:"group_overflows" nullable:"false"`
-	Warnings         []string               `json:"warnings" nullable:"false"`
-	Skipped          []string               `json:"skipped" nullable:"false"`
-	NodeBounds       []ERRect               `json:"node_bounds" nullable:"false"`
-	AnnotationBounds []ERRect               `json:"annotation_bounds" nullable:"false"`
+	CanvasWidth           float64                `json:"canvas_width"`
+	CanvasHeight          float64                `json:"canvas_height"`
+	AspectRatio           float64                `json:"aspect_ratio"`
+	TruncatedTables       int                    `json:"truncated_tables,omitempty"`
+	IsolatedTables        []string               `json:"isolated_tables" nullable:"false"`
+	TablesWithoutPK       []string               `json:"tables_without_pk" nullable:"false"`
+	Overlaps              []EROverlapIssue       `json:"overlaps" nullable:"false"`
+	GroupOverflows        []ERGroupOverflowIssue `json:"group_overflows" nullable:"false"`
+	GroupHeaderCollisions []ERGroupBorderIssue   `json:"group_header_collisions" nullable:"false"`
+	BorderCrossings       []ERGroupBorderIssue   `json:"border_crossings" nullable:"false"`
+	Warnings              []string               `json:"warnings" nullable:"false"`
+	Skipped               []string               `json:"skipped" nullable:"false"`
+	NodeBounds            []ERRect               `json:"node_bounds" nullable:"false"`
+	AnnotationBounds      []ERRect               `json:"annotation_bounds" nullable:"false"`
 }
 
 // RelativePlacement 供外部 Agent 使用的语义相对定位语法（零心算像素）
@@ -100,6 +111,47 @@ func ClipDisplayText(s string, maxUnits int) string {
 		cur += rw
 	}
 	return b.String() + "…"
+}
+
+// WrapDisplayText 按 CJK 双宽感知将多行文本按 maxUnits 软折行，确保中文横幅与便签不被生硬截断为省略号
+func WrapDisplayText(text string, maxUnits int) []string {
+	if maxUnits < 4 {
+		maxUnits = 4
+	}
+	rawLines := strings.Split(text, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		if raw == "" {
+			out = append(out, "")
+			continue
+		}
+		if DisplayWidth(raw) <= maxUnits {
+			out = append(out, raw)
+			continue
+		}
+		var cur strings.Builder
+		curW := 0
+		for _, r := range raw {
+			rw := 1
+			if isWideRune(r) {
+				rw = 2
+			}
+			if curW > 0 && curW+rw > maxUnits {
+				out = append(out, cur.String())
+				cur.Reset()
+				curW = 0
+			}
+			cur.WriteRune(r)
+			curW += rw
+		}
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+		}
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
 }
 
 func isWideRune(r rune) bool {
@@ -191,7 +243,24 @@ func EstimateAnnotationSize(a SavedERAnnotation) (float64, float64) {
 		}
 	case "enumCard":
 		if w < 236 {
-			w = 248
+			// 短枚举维持精确 248px（零偏移）；长枚举码+中文说明自动拓宽至 [248, 360] 避免左右列挤压
+			estW := 248.0
+			for _, it := range a.Data.EnumItems {
+				codeU := min(DisplayWidth(it.Code), 20)
+				lbl := it.Label
+				if it.Note != "" {
+					lbl += " · " + it.Note
+				}
+				lblU := min(DisplayWidth(lbl), 28)
+				rowW := math.Ceil(float64(codeU)*6.6 + float64(lblU)*6.0 + 38.0)
+				if rowW > estW {
+					estW = rowW
+				}
+			}
+			if estW > 360 {
+				estW = 360
+			}
+			w = estW
 		}
 		rowCount := len(a.Data.EnumItems)
 		if rowCount < 1 {
@@ -202,16 +271,58 @@ func EstimateAnnotationSize(a SavedERAnnotation) (float64, float64) {
 			h = est
 		}
 	default: // textNote
+		fs := 13.0
+		switch strings.ToLower(strings.TrimSpace(a.Data.FontSize)) {
+		case "sm":
+			fs = 11
+		case "lg":
+			fs = 16
+		case "xl":
+			fs = 20
+		}
+		unitPx := fs * 0.56
+		if unitPx < 6.8 {
+			unitPx = 6.8
+		}
+		maxAutoW := 520.0
+		if a.Data.Variant == "text" {
+			// 画布大标题横幅允许自适应拓宽至 960px，避免中文标题被折行或省略号截断
+			maxAutoW = 960.0
+		}
 		if w < 100 {
-			w = 240
+			maxLineUnits := 0
+			for _, ln := range strings.Split(a.Data.Text, "\n") {
+				if du := DisplayWidth(ln); du > maxLineUnits {
+					maxLineUnits = du
+				}
+			}
+			estW := math.Ceil(float64(maxLineUnits)*unitPx) + 28.0
+			if estW < 240 {
+				estW = 240
+			}
+			if estW > maxAutoW {
+				estW = maxAutoW
+			}
+			w = estW
 		}
 		if h < 44 {
-			lines := strings.Count(a.Data.Text, "\n") + 1
-			est := float64(lines)*22.0 + 28.0
-			if est < 76 {
-				est = 76
+			maxUnitsPerLine := int(math.Floor((w - 24.0) / unitPx))
+			if maxUnitsPerLine < 10 {
+				maxUnitsPerLine = 10
 			}
-			h = est
+			wrapped := WrapDisplayText(a.Data.Text, maxUnitsPerLine)
+			lineStep := fs + 5.5
+			if lineStep < 18 {
+				lineStep = 18
+			}
+			est := float64(len(wrapped))*lineStep + 26.0
+			if a.Data.Variant == "text" {
+				est = float64(len(wrapped))*lineStep + 18.0
+			}
+			if est < 52 {
+				est = 52
+			}
+			h = math.Ceil(est)
 		}
 	}
 	return w, h
@@ -848,15 +959,17 @@ func BuildElementRectMap(payload SavedERPayload) map[string]ERRect {
 // AnalyzeERDiagnostics 对完整画布快照执行几何碰撞、分组溢出、孤立表与主键完整性体检
 func AnalyzeERDiagnostics(payload SavedERPayload, truncatedTables int, warnings, skipped []string) ERDiagnostics {
 	diag := ERDiagnostics{
-		TruncatedTables:  truncatedTables,
-		IsolatedTables:   []string{},
-		TablesWithoutPK:  []string{},
-		Overlaps:         []EROverlapIssue{},
-		GroupOverflows:   []ERGroupOverflowIssue{},
-		Warnings:         warnings,
-		Skipped:          skipped,
-		NodeBounds:       []ERRect{},
-		AnnotationBounds: []ERRect{},
+		TruncatedTables:       truncatedTables,
+		IsolatedTables:        []string{},
+		TablesWithoutPK:       []string{},
+		Overlaps:              []EROverlapIssue{},
+		GroupOverflows:        []ERGroupOverflowIssue{},
+		GroupHeaderCollisions: []ERGroupBorderIssue{},
+		BorderCrossings:       []ERGroupBorderIssue{},
+		Warnings:              warnings,
+		Skipped:               skipped,
+		NodeBounds:            []ERRect{},
+		AnnotationBounds:      []ERRect{},
 	}
 	if diag.Warnings == nil {
 		diag.Warnings = []string{}
@@ -961,6 +1074,51 @@ func AnalyzeERDiagnostics(payload SavedERPayload, truncatedTables int, warnings,
 		}
 	}
 
+	// 前景元素与 groupZone 顶部 34px 标题栏压盖及四周边框骑墙跨压检测
+	for _, a := range payload.Annotations {
+		if a.Type != "groupZone" {
+			continue
+		}
+		gr := rectByID[a.ID]
+		headerRect := ERRect{ID: a.ID, X: gr.X, Y: gr.Y, Width: gr.Width, Height: 34}
+		for _, fg := range fgRects {
+			// 1. 顶部标题栏热区压盖检测（无论是否属于该组，任何前景元素都不应压住 34px 分组标题栏）
+			how := math.Min(fg.X+fg.Width, headerRect.X+headerRect.Width) - math.Max(fg.X, headerRect.X)
+			hoh := math.Min(fg.Y+fg.Height, headerRect.Y+headerRect.Height) - math.Max(fg.Y, headerRect.Y)
+			if how > 2 && hoh > 2 && len(diag.GroupHeaderCollisions) < 25 {
+				moveDown := math.Ceil((headerRect.Y + headerRect.Height + 10) - fg.Y)
+				moveUp := math.Ceil((fg.Y + fg.Height) - (headerRect.Y - 12))
+				diag.GroupHeaderCollisions = append(diag.GroupHeaderCollisions, ERGroupBorderIssue{
+					GroupID:    a.ID,
+					GroupTitle: a.Data.Title,
+					ElementID:  fg.ID,
+					Kind:       "header_collision",
+					Suggestion: fmt.Sprintf("元素 %s 压住了分组 %q 的标题栏，建议下移 %.0fpx（y=%.0f）放入内容区，或上移 %.0fpx（y=%.0f）移出分组外",
+						fg.ID, a.Data.Title, moveDown, math.Round(headerRect.Y+headerRect.Height+10), moveUp, math.Round(headerRect.Y-fg.Height-12)),
+				})
+				continue
+			}
+
+			// 2. 分组边框骑墙跨压检测：与分组框相交但既未完全内含也未完全外置
+			ix := math.Min(fg.X+fg.Width, gr.X+gr.Width) - math.Max(fg.X, gr.X)
+			iy := math.Min(fg.Y+fg.Height, gr.Y+gr.Height) - math.Max(fg.Y, gr.Y)
+			if ix > 2 && iy > 2 {
+				fullyInside := fg.X >= gr.X+4 && fg.Y >= gr.Y+30 &&
+					fg.X+fg.Width <= gr.X+gr.Width-4 && fg.Y+fg.Height <= gr.Y+gr.Height-4
+				if !fullyInside && len(diag.BorderCrossings) < 25 {
+					diag.BorderCrossings = append(diag.BorderCrossings, ERGroupBorderIssue{
+						GroupID:    a.ID,
+						GroupTitle: a.Data.Title,
+						ElementID:  fg.ID,
+						Kind:       "border_crossing",
+						Suggestion: fmt.Sprintf("元素 %s 骑墙跨压了分组 %q 边框（分组范围 x=[%.0f,%.0f], y=[%.0f,%.0f]），请完全收进分组内容区或完全移出边框 16px 外",
+							fg.ID, a.Data.Title, gr.X, gr.X+gr.Width, gr.Y+36, gr.Y+gr.Height),
+					})
+				}
+			}
+		}
+	}
+
 	if truncatedTables > 0 {
 		diag.Warnings = append(diag.Warnings, fmt.Sprintf("该模式表数量超过单次自省上限，已截断 %d 张表；可通过 introspect_tables 显式指定目标子集", truncatedTables))
 	}
@@ -969,4 +1127,316 @@ func AnalyzeERDiagnostics(payload SavedERPayload, truncatedTables int, warnings,
 	}
 
 	return diag
+}
+
+// PlaceAnnotationsCollisionFree 为附着型标注（enumCard / 带 attach_to 的便签）与无坐标自由标注执行 2D 零碰撞空位探测与分区归位：
+// 1. 同表挂接多张枚举卡时，每确定一张立即动态累加到障碍物表，彻底杜绝多枚举卡叠在同一位置；
+// 2. 探测候选位严格禁止误入非锚定表所属的其他 groupZone 包围盒（防跨业务域串门）；
+// 3. 字段级 attach_to="table.col" 自动对齐到目标字段行 Y 坐标，连线最短最直；
+// 4. 无坐标且无 attach_to 的自由大标题（variant="text"）自动置于画布顶部居中，自由便签/图形自动按多列瀑布排入底部空白带，根除 (0,0) 堆叠。
+func PlaceAnnotationsCollisionFree(
+	payload *SavedERPayload,
+	pinnedAnnos map[string]bool,
+	relPlaceAnno map[string]RelativePlacement,
+	attachTargetByAnno map[string][2]string, // annoID -> [targetNodeID, targetCol]
+	primaryDatabase, defaultSchema string,
+	avoidOverlaps bool,
+) {
+	if payload == nil || len(payload.Annotations) == 0 {
+		return
+	}
+
+	linkedByNode := CollectLinkedColumnsByNode(payload.Edges)
+	obstacles := make([]ERRect, 0, len(payload.Nodes)+len(payload.Annotations))
+	tableRectByID := make(map[string]ERRect, len(payload.Nodes))
+	tableColYByID := make(map[string]map[string]float64, len(payload.Nodes))
+
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	trackBounds := func(r ERRect) {
+		minX = math.Min(minX, r.X)
+		minY = math.Min(minY, r.Y)
+		maxX = math.Max(maxX, r.X+r.Width)
+		maxY = math.Max(maxY, r.Y+r.Height)
+	}
+
+	for _, n := range payload.Nodes {
+		w, h, colY := EstimateERCardSize(n, payload.Options, linkedByNode[n.ID])
+		r := ERRect{ID: n.ID, Kind: "table", Label: n.Entity.Table, X: n.Position.X, Y: n.Position.Y, Width: w, Height: h}
+		obstacles = append(obstacles, r)
+		tableRectByID[n.ID] = r
+		tableColYByID[n.ID] = colY
+		trackBounds(r)
+	}
+
+	// 记录所有 groupZone 包围盒及成员归属，用于防止附着枚举卡跨组串门
+	type groupBox struct {
+		id      string
+		rect    ERRect
+		members map[string]bool
+	}
+	var groups []groupBox
+	for _, a := range payload.Annotations {
+		w, h := EstimateAnnotationSize(a)
+		r := ERRect{ID: a.ID, Kind: a.Type, X: a.Position.X, Y: a.Position.Y, Width: w, Height: h}
+		if a.Type == "groupZone" {
+			mSet := make(map[string]bool, len(a.Data.Members))
+			for _, m := range a.Data.Members {
+				mSet[m] = true
+			}
+			groups = append(groups, groupBox{id: a.ID, rect: r, members: mSet})
+			if len(mSet) > 0 || pinnedAnnos[a.ID] {
+				trackBounds(r)
+			}
+			continue
+		}
+		// 已显式指定绝对 Position（且非待解析相对定位）的标注直接作为固定障碍物保护
+		_, hasRel := relPlaceAnno[a.ID]
+		if pinnedAnnos[a.ID] && !hasRel {
+			obstacles = append(obstacles, r)
+			trackBounds(r)
+		}
+	}
+
+	if math.IsInf(minX, 1) {
+		minX, minY, maxX, maxY = 60, 60, 860, 420
+	}
+
+	rectsConflict := func(a, b ERRect, pad float64) bool {
+		return a.X < b.X+b.Width+pad &&
+			a.X+a.Width+pad > b.X &&
+			a.Y < b.Y+b.Height+pad &&
+			a.Y+a.Height+pad > b.Y
+	}
+
+	isSlotFree := func(cand ERRect, ownerTableID string) bool {
+		for _, obs := range obstacles {
+			if obs.ID == cand.ID {
+				continue
+			}
+			if rectsConflict(cand, obs, 18) {
+				return false
+			}
+		}
+		// 对 groupZone 执行严格几何纪律：
+		// - 非锚定表所属的外部业务域分组：严禁跨组误入（保持 14px 外边距）；
+		// - 锚定表所属的同组 groupZone：强制执行「二选一不骑墙定律」——要么完全落入内容区（避开顶部 34px 标题栏 + 四边 10px 留白），要么完全置于分组框 16px 以外。
+		for _, g := range groups {
+			if ownerTableID != "" && g.members[ownerTableID] {
+				fullyInside := cand.X >= g.rect.X+10 &&
+					cand.Y >= g.rect.Y+36 &&
+					cand.X+cand.Width <= g.rect.X+g.rect.Width-10 &&
+					cand.Y+cand.Height <= g.rect.Y+g.rect.Height-10
+				fullyOutside := !rectsConflict(cand, g.rect, 16)
+				if !fullyInside && !fullyOutside {
+					return false
+				}
+				continue
+			}
+			if rectsConflict(cand, g.rect, 14) {
+				return false
+			}
+		}
+		return true
+	}
+
+	resolver := func(raw string) string {
+		id, _ := resolveAnyElementIDWithScope(*payload, primaryDatabase, defaultSchema, raw)
+		return id
+	}
+
+	// 第一遍：放置所有带相对定位（place / attach_to）的标注
+	for i := range payload.Annotations {
+		a := &payload.Annotations[i]
+		if a.Type == "groupZone" {
+			continue
+		}
+		place, hasRel := relPlaceAnno[a.ID]
+		if !hasRel {
+			continue
+		}
+		selfW, selfH := EstimateAnnotationSize(*a)
+		rectMap := BuildElementRectMap(*payload)
+		basePos, okBase := ResolveRelativePosition(place, selfW, selfH, rectMap, resolver)
+		if !okBase {
+			basePos = ERPosition{X: math.Round(maxX + 48), Y: math.Round(minY)}
+		}
+
+		attachInfo := attachTargetByAnno[a.ID]
+		targetNodeID := attachInfo[0]
+		targetCol := strings.ToLower(strings.TrimSpace(attachInfo[1]))
+		if targetNodeID == "" {
+			targetNodeID = resolver(place.Near)
+		}
+
+		// 若绑定了具体列，将首选 Y 对齐到该字段行，使贝塞尔附着线最短且水平
+		anchorY := basePos.Y
+		if tRect, okT := tableRectByID[targetNodeID]; okT && targetCol != "" {
+			if cy, okC := tableColYByID[targetNodeID][targetCol]; okC {
+				aligned := math.Round(tRect.Y + cy - math.Min(28, selfH/3))
+				if strings.EqualFold(place.Side, "right") || strings.EqualFold(place.Side, "left") || place.Side == "" {
+					basePos.Y = aligned
+					anchorY = aligned
+				}
+			}
+		}
+
+		chosen := basePos
+		if avoidOverlaps {
+			baseCand := ERRect{ID: a.ID, Kind: a.Type, X: basePos.X, Y: basePos.Y, Width: selfW, Height: selfH}
+			if !isSlotFree(baseCand, targetNodeID) {
+				var candidates []ERPosition
+				gap := place.Gap
+				if gap <= 0 {
+					gap = 44
+				}
+				if tRect, okT := tableRectByID[targetNodeID]; okT {
+					// 1. 紧邻目标表的四向候选位（优先对齐字段行 Y）
+					candidates = append(candidates,
+						ERPosition{X: math.Round(tRect.X + tRect.Width + gap), Y: anchorY},
+						ERPosition{X: math.Round(tRect.X + tRect.Width + gap), Y: math.Round(tRect.Y)},
+						ERPosition{X: math.Round(tRect.X), Y: math.Round(tRect.Y + tRect.Height + 36)},
+						ERPosition{X: math.Round(tRect.X - gap - selfW), Y: anchorY},
+						ERPosition{X: math.Round(tRect.X - gap - selfW), Y: math.Round(tRect.Y)},
+						ERPosition{X: math.Round(tRect.X), Y: math.Round(tRect.Y - 36 - selfH)},
+					)
+					// 2. 若目标表在某个 groupZone 内，探测该 groupZone 的右/左/下外侧近邻空隙（既贴近本组又不撞组内邻表）
+					for _, g := range groups {
+						if g.members[targetNodeID] {
+							gr := g.rect
+							candidates = append(candidates,
+								ERPosition{X: math.Round(gr.X + gr.Width + 32), Y: anchorY},
+								ERPosition{X: math.Round(gr.X - 32 - selfW), Y: anchorY},
+								ERPosition{X: math.Round(tRect.X), Y: math.Round(gr.Y + gr.Height + 28)},
+							)
+						}
+					}
+					// 3. 围绕首选点向外螺旋步进扫描（保证 100% 必能找到 0 碰撞空位）
+					for ring := 1; ring <= 10; ring++ {
+						stepX := float64(ring) * 140.0
+						stepY := float64(ring) * 86.0
+						for dyMul := -ring; dyMul <= ring; dyMul++ {
+							y := math.Round(anchorY + float64(dyMul)*86.0)
+							candidates = append(candidates,
+								ERPosition{X: math.Round(tRect.X + tRect.Width + gap + stepX), Y: y},
+								ERPosition{X: math.Round(tRect.X - gap - selfW - stepX), Y: y},
+							)
+						}
+						candidates = append(candidates,
+							ERPosition{X: math.Round(tRect.X), Y: math.Round(tRect.Y + tRect.Height + 36 + stepY)},
+						)
+					}
+				} else {
+					for ring := 1; ring <= 10; ring++ {
+						candidates = append(candidates,
+							ERPosition{X: math.Round(basePos.X + float64(ring)*160), Y: basePos.Y},
+							ERPosition{X: basePos.X, Y: math.Round(basePos.Y + float64(ring)*110)},
+						)
+					}
+				}
+
+				bestScore := math.Inf(1)
+				foundFree := false
+				refCX := basePos.X + selfW/2
+				refCY := anchorY + selfH/2
+				if tRect, okT := tableRectByID[targetNodeID]; okT {
+					refCX = tRect.X + tRect.Width/2
+				}
+				for _, pt := range candidates {
+					cand := ERRect{ID: a.ID, Kind: a.Type, X: pt.X, Y: pt.Y, Width: selfW, Height: selfH}
+					if !isSlotFree(cand, targetNodeID) {
+						continue
+					}
+					dist := math.Abs((pt.X+selfW/2)-refCX) + math.Abs((pt.Y+selfH/2)-refCY)*1.15
+					if dist < bestScore {
+						bestScore = dist
+						chosen = pt
+						foundFree = true
+					}
+				}
+				if !foundFree {
+					chosen = ERPosition{X: math.Round(maxX + 56), Y: math.Round(minY)}
+				}
+			}
+		}
+
+		a.Position = chosen
+		placedRect := ERRect{ID: a.ID, Kind: a.Type, X: chosen.X, Y: chosen.Y, Width: selfW, Height: selfH}
+		obstacles = append(obstacles, placedRect)
+		trackBounds(placedRect)
+	}
+
+	// 第二遍：将既无显式坐标、又无 attach_to/place 的自由标注从 (0,0) 分区归位
+	var freeTitles []int
+	var freeNotes []int
+	for i := range payload.Annotations {
+		a := &payload.Annotations[i]
+		if a.Type == "groupZone" || pinnedAnnos[a.ID] {
+			continue
+		}
+		if _, hasRel := relPlaceAnno[a.ID]; hasRel {
+			continue
+		}
+		if a.Position.X == 0 && a.Position.Y == 0 {
+			if a.Type == "textNote" && a.Data.Variant == "text" {
+				freeTitles = append(freeTitles, i)
+			} else {
+				freeNotes = append(freeNotes, i)
+			}
+		} else {
+			w, h := EstimateAnnotationSize(*a)
+			r := ERRect{ID: a.ID, Kind: a.Type, X: a.Position.X, Y: a.Position.Y, Width: w, Height: h}
+			obstacles = append(obstacles, r)
+			trackBounds(r)
+		}
+	}
+
+	// 2a. 自由大标题（variant="text"）置于画布正上方居中
+	curTopY := minY - 28.0
+	canvasCenterX := (minX + maxX) / 2.0
+	for _, idx := range freeTitles {
+		a := &payload.Annotations[idx]
+		w, h := EstimateAnnotationSize(*a)
+		curTopY -= h
+		pos := ERPosition{
+			X: math.Round(canvasCenterX - w/2.0),
+			Y: math.Round(curTopY),
+		}
+		cand := ERRect{ID: a.ID, Kind: a.Type, X: pos.X, Y: pos.Y, Width: w, Height: h}
+		for !isSlotFree(cand, "") {
+			cand.Y -= 32
+		}
+		a.Position = ERPosition{X: cand.X, Y: cand.Y}
+		curTopY = cand.Y - 20.0
+		obstacles = append(obstacles, cand)
+		trackBounds(cand)
+	}
+
+	// 2b. 自由便签 / 徽章 / 未附着枚举卡按多列紧凑瀑布排入画布底部空白带
+	if len(freeNotes) > 0 {
+		bandMaxRight := math.Max(maxX, minX+960.0)
+		curX := minX
+		curY := maxY + 56.0
+		rowMaxH := 0.0
+		for _, idx := range freeNotes {
+			a := &payload.Annotations[idx]
+			w, h := EstimateAnnotationSize(*a)
+			if curX > minX && curX+w > bandMaxRight {
+				curX = minX
+				curY += rowMaxH + 32.0
+				rowMaxH = 0
+			}
+			cand := ERRect{ID: a.ID, Kind: a.Type, X: math.Round(curX), Y: math.Round(curY), Width: w, Height: h}
+			for !isSlotFree(cand, "") {
+				cand.Y += 44.0
+			}
+			a.Position = ERPosition{X: cand.X, Y: cand.Y}
+			obstacles = append(obstacles, cand)
+			trackBounds(cand)
+			if h > rowMaxH {
+				rowMaxH = h
+			}
+			curX = cand.X + w + 36.0
+		}
+	}
 }

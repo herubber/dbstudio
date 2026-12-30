@@ -274,6 +274,7 @@ interface WorkbenchState {
   editingConnId: string | null;
   connDraftPrefill: ConnectionDraft | null;
   securityModalOpen: boolean;
+  mcpGrantModal: { open: boolean; mode: 'grant' | 'paste'; requestId: string | null };
   historyDrawerOpen: boolean;
   jobDrawerOpen: boolean;
   aiDrawerOpen: boolean;
@@ -342,6 +343,8 @@ interface WorkbenchState {
   openConnectionDialogWithDraft: (draft: ConnectionDraft) => void;
   closeConnectionDialog: () => void;
   setSecurityModalOpen: (open: boolean) => void;
+  openMCPGrantModal: (opts: { mode: 'grant' | 'paste'; requestId?: string | null }) => void;
+  closeMCPGrantModal: () => void;
   openSourceViewer: (title: string, dialect: string, sql: string) => void;
   closeSourceViewer: () => void;
 
@@ -375,6 +378,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   editingConnId: null,
   connDraftPrefill: null,
   securityModalOpen: false,
+  mcpGrantModal: { open: false, mode: 'grant', requestId: null },
   historyDrawerOpen: false,
   jobDrawerOpen: false,
   aiDrawerOpen: false,
@@ -507,6 +511,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   closeConnectionDialog: () =>
     set({ connDialogOpen: false, editingConnId: null, connDraftPrefill: null }),
   setSecurityModalOpen: (open) => set({ securityModalOpen: open }),
+  openMCPGrantModal: (opts) =>
+    set({ mcpGrantModal: { open: true, mode: opts.mode, requestId: opts.requestId ?? null } }),
+  closeMCPGrantModal: () =>
+    set({ mcpGrantModal: { open: false, mode: 'grant', requestId: null } }),
 
   openSourceViewer: (title, dialect, sql) =>
     set({ sourceViewer: { open: true, title, dialect, sql } }),

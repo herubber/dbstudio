@@ -1,20 +1,221 @@
 package schemaops
 
 import (
+	"encoding/base64"
 	"fmt"
 	"html"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/herubber/dbstudio/internal/catalog"
+	"github.com/herubber/dbstudio/internal/core"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
-// DictionaryResult 数据字典导出产出
+// DictionaryResult 数据字典导出产出（同时支持 Markdown、离线 HTML、原生 Excel .xlsx 与 Word .docx）
 type DictionaryResult struct {
-	Format     string `json:"format" enum:"markdown,html"`
-	Filename   string `json:"filename"`
-	TableCount int    `json:"table_count"`
-	Content    string `json:"content"`
+	Format                   string   `json:"format" enum:"markdown,html,xlsx,docx"`
+	MimeType                 string   `json:"mime_type,omitempty"`
+	Filename                 string   `json:"filename"`
+	TableCount               int      `json:"table_count"`
+	SizeBytes                int      `json:"size_bytes,omitempty"`
+	SHA256                   string   `json:"sha256,omitempty"`
+	Content                  string   `json:"content"`
+	ContentOmitted           bool     `json:"content_omitted,omitempty"`
+	BinaryBase64             string   `json:"binary_base64,omitempty"`
+	SavedPath                string   `json:"saved_path,omitempty"`
+	DownloadTicket           string   `json:"download_ticket,omitempty"`
+	DownloadURL              string   `json:"download_url,omitempty"`
+	DownloadCommand          string   `json:"download_command,omitempty"`
+	DownloadExpiresInSeconds int64    `json:"download_expires_in_seconds,omitempty"`
+	Warnings                 []string `json:"warnings,omitempty"`
+}
+
+// ExportDictionaryOptions 数据字典导出扩展选项（供 REST 与 MCP 共用）
+type ExportDictionaryOptions struct {
+	Schema            string
+	Format            string // markdown | html | xlsx | docx
+	Tables            []string
+	Dialect           core.DialectId
+	ConnName          string
+	OutputPath        string
+	AllowLocalOutput  bool
+	OmitInlineContent bool
+}
+
+// BuildTemporaryERPayloadFromTableSchemas 将批量自省出的真实表结构转为零副作用临时 SavedERPayload，
+// 供原生 Excel (.xlsx) 与 Word (.docx) 数据字典导出复用权威 OOXML 渲染管线。
+func BuildTemporaryERPayloadFromTableSchemas(database, schema string, tables []catalog.TableSchema) SavedERPayload {
+	diag := BuildERDiagram(database, schema, tables)
+	nodes := make([]SavedERNode, 0, len(diag.Nodes))
+	for _, ent := range diag.Nodes {
+		nodes = append(nodes, SavedERNode{
+			ID:     ent.ID,
+			Entity: ent,
+		})
+	}
+	edges := make([]SavedEREdge, 0, len(diag.Edges))
+	for _, e := range diag.Edges {
+		edges = append(edges, SavedEREdge{
+			ID:     e.ID,
+			Source: e.SourceNodeID,
+			Target: e.TargetNodeID,
+			Data: SavedEREdgeData{
+				Origin:       "fk",
+				SourceColumn: e.SourceColumn,
+				TargetColumn: e.TargetColumn,
+				ColumnPairs: []ERColumnPair{
+					{SourceColumn: e.SourceColumn, TargetColumn: e.TargetColumn},
+				},
+				FKName:   e.Name,
+				OnDelete: e.OnDelete,
+				OnUpdate: e.OnUpdate,
+			},
+		})
+	}
+	return SavedERPayload{
+		Version: 1,
+		Nodes:   nodes,
+		Edges:   edges,
+		Options: SavedEROptions{ShowComments: true, EdgeLabelMode: "compact"},
+	}
+}
+
+// RenderDictionaryBundle 统一将权威 TableSchema 列表渲染为指定格式的数据字典（含可选本地写盘与 SHA-256 摘要）
+func RenderDictionaryBundle(database, schema string, tables []catalog.TableSchema, opts ExportDictionaryOptions) (DictionaryResult, error) {
+	format := strings.ToLower(strings.TrimSpace(opts.Format))
+	if format == "" {
+		format = "markdown"
+	}
+	if strings.TrimSpace(opts.OutputPath) != "" && !opts.AllowLocalOutput {
+		return DictionaryResult{}, core.NewError(core.CodeForbidden, "当前上下文禁止将数据字典写入服务端本地路径 output_path", nil)
+	}
+
+	baseName := sanitizeFilenamePart(database)
+	if baseName == "" {
+		baseName = "database"
+	}
+	if schPart := sanitizeFilenamePart(schema); schPart != "" {
+		baseName += "_" + schPart
+	}
+
+	writeOptFile := func(targetPath string, raw []byte) (string, error) {
+		p := strings.TrimSpace(targetPath)
+		if p == "" {
+			return "", nil
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return "", core.NewError(core.CodeInternal, "创建导出目录失败: "+err.Error(), err)
+		}
+		if err := os.WriteFile(abs, raw, 0o644); err != nil {
+			return "", core.NewError(core.CodeInternal, "写入导出文件失败: "+err.Error(), err)
+		}
+		return abs, nil
+	}
+
+	title := database
+	if schema != "" {
+		if title != "" {
+			title += " · " + schema
+		} else {
+			title = schema
+		}
+	}
+	if title == "" {
+		title = "数据库数据字典"
+	}
+
+	makeOfficeRec := func() storage.SavedERDiagram {
+		return storage.SavedERDiagram{
+			SavedERDiagramSummary: storage.SavedERDiagramSummary{
+				Name:        title,
+				Description: "基于真实数据库系统目录实时自省生成的数据字典",
+				ConnName:    strings.TrimSpace(opts.ConnName),
+				Driver:      string(opts.Dialect),
+				Database:    database,
+				Schema:      schema,
+				NodeCount:   len(tables),
+			},
+		}
+	}
+
+	var (
+		res DictionaryResult
+		raw []byte
+	)
+
+	switch format {
+	case "markdown", "md":
+		md := RenderDictionaryMarkdown(database, schema, tables)
+		raw = []byte(md)
+		res = DictionaryResult{
+			Format:     "markdown",
+			MimeType:   "text/markdown; charset=utf-8",
+			Filename:   baseName + "_dictionary.md",
+			TableCount: len(tables),
+			Content:    md,
+		}
+	case "html":
+		htmlDoc := RenderDictionaryHTML(database, schema, tables)
+		raw = []byte(htmlDoc)
+		res = DictionaryResult{
+			Format:     "html",
+			MimeType:   "text/html; charset=utf-8",
+			Filename:   baseName + "_dictionary.html",
+			TableCount: len(tables),
+			Content:    htmlDoc,
+		}
+	case "xlsx":
+		payload := BuildTemporaryERPayloadFromTableSchemas(database, schema, tables)
+		xlsxBytes, err := RenderERDataDictionaryXLSX(makeOfficeRec(), payload, nil)
+		if err != nil {
+			return DictionaryResult{}, err
+		}
+		raw = xlsxBytes
+		res = DictionaryResult{
+			Format:       "xlsx",
+			MimeType:     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+			Filename:     baseName + "_dictionary.xlsx",
+			TableCount:   len(tables),
+			BinaryBase64: base64.StdEncoding.EncodeToString(xlsxBytes),
+		}
+	case "docx":
+		payload := BuildTemporaryERPayloadFromTableSchemas(database, schema, tables)
+		docxBytes, err := RenderERArchitectureDOCX(makeOfficeRec(), payload, nil)
+		if err != nil {
+			return DictionaryResult{}, err
+		}
+		raw = docxBytes
+		res = DictionaryResult{
+			Format:       "docx",
+			MimeType:     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			Filename:     baseName + "_dictionary.docx",
+			TableCount:   len(tables),
+			BinaryBase64: base64.StdEncoding.EncodeToString(docxBytes),
+		}
+	default:
+		return DictionaryResult{}, core.NewError(core.CodeBadRequest, "不支持的数据字典格式: "+format+"（支持 markdown / html / xlsx / docx）", nil)
+	}
+
+	savedPath, err := writeOptFile(opts.OutputPath, raw)
+	if err != nil {
+		return DictionaryResult{}, err
+	}
+	res.SavedPath = savedPath
+	res.SizeBytes = len(raw)
+	res.SHA256 = computeBytesSHA256(raw)
+	if opts.OmitInlineContent && res.SavedPath != "" {
+		res.Content = ""
+		res.BinaryBase64 = ""
+		res.ContentOmitted = true
+	}
+	return res, nil
 }
 
 // RenderDictionaryMarkdown 将权威 TableSchema 列表渲染为结构清晰的标准 Markdown 数据字典

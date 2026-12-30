@@ -1,81 +1,101 @@
 ---
 name: dbstudio-mcp
-description: 通过 DBStudio 内置 MCP Server 操作 47 种数据库（建连、测活、建库/建模式、自省、只读查询、执行计划、受控 SQL 执行），并完成专业级单库与跨库/跨连接 ER 关系图建模（主库自省表 + 跨库外部只读引用表 + 设计态草稿表 + 业务弱关联/规划外键 + 分层泳道/枚举字典/鸦足记法 + 几何体检 + 精确勾选落库转正 + 多格式导出）。当用户要求分析数据库、设计表结构、画单库或跨库 ER 图、梳理表关系、建库建表或导出数据库设计文档时激活。
+description: 通过 DBStudio 内置 MCP Server 操作 47 种数据库（建连、测活、整模式紧凑自省、自动脱敏画像、方言诊断、内核只读真执行计划、事务回滚沙盒验算、双端结构/数据比对与一键同步、受管逻辑备份/恢复/流式跨库传输、列变更影响面反查与受控 SQL 执行），并完成专业级 ER 2.0 建模（主库自省 + 跨库外部引用表 + 草稿表 + 一等业务场景用例 scenarios + 零碰撞自动避让布局 + 跨图同构对齐 + PNG 视觉自检 + 精确勾选落库 + 多格式导出）。当用户要求分析数据库、排障比对、备份恢复、跨库迁移同步、验证迁移脚本、设计表结构、画带业务用例与示例数据的 ER 图或导出数据库架构手册时激活。
 ---
 
 # DBStudio MCP 专家使用指南
 
 DBStudio 是一体化跨平台 47 方言数据库查询分析、ER 建模与运维平台。所有数据库凭据由本地 SQLite + AES-256-GCM 加密保管，自动复用内置纯 Go SSH 隧道与 SSL 配置，绝不向模型暴露明文密码或私钥。
 
-## 零、自发现与 T3 Code 环境自检接入
+## 零、接入模式与分级权限令牌（`dbs_pat_`）
 
-- **命令行快速自省**：如不确定当前环境可用的命令或工具，可随时运行 `dbstudio --help`、`dbstudio mcp --help` 或 `dbstudio mcp tools --allow-write --json`（纯无锁静态输出，不触碰数据库）。
-- **T3 Code 宿主检测**：如果当前对话里尚未看到 `dbstudio` 提供的 MCP 工具（如 `list_connections` / `create_er_diagram`），在 T3 Code 环境中可先用 `t3_mcp_servers_read` 检查是否已注册；若未注册，可在征得用户确认后调用 `t3_mcp_server_update` 注册本地 stdio 服务：
-  - 默认安全模式（业务库只读 + ER 画布可写）：`command: "<path/to/dbstudio>"`, `args: ["mcp"]`
-  - 完整读写闭环（解锁建连、建库、写 SQL 与 ER 一键落库转正）：`args: ["mcp", "--allow-write"]`
-  - 或接入已开启 `--enable-mcp-http` 的远端服务 URL（`http://<host>:8520/mcp`）。
+- **命令行自发现**：运行 `dbstudio mcp --help` 或 `dbstudio mcp tools --allow-write --json` 可无锁查看全量工具 Schema。
+- **三种接入拓扑**：
+  1. **无锁透明远程代理（服务常驻/跨系统用户/Docker/VPS 首选）**：
+     当 DBStudio 以独立用户（如 `dbstudio`）常驻运行 Web 服务时，使用 `dbstudio mcp --remote http://127.0.0.1:8520 --token-env DBSTUDIO_API_TOKEN` 透明转发到服务端 `/mcp`，完全不碰本地 `data/` 锁，无缝共享 Web UI 里的全部连接与 ER 图。
+  2. **Streamable HTTP 直连**：连接 `http://<host>:8520/mcp` 并携带 `Authorization: Bearer dbs_pat_...`（Web 设置页可一键热开启 `/mcp` 端点）。
+  3. **单机本地直连 stdio**：`dbstudio mcp`（默认业务库只读 + ER 画布/片段收藏夹可写；加 `--allow-write` 解锁业务库写能力）。
+- **GitHub 风格细粒度权限令牌（`dbs_pat_` V2）与「一键预填短链审批流」**：
+  - 管理员可在 Web「访问安全 → MCP 接入」按 5 大预设或 **8 大原子 Scope**（`db:read` / `workspace:write` / `schema:migrate` / `db:write` / `ops:backup` / `ops:sync` / `dba:control` / `admin:connections`）+ **环境/连接规则** + **硬件级破坏锁 `allow_destructive`** 签发令牌。MCP `tools/list` 按「Scope × 可见连接真实读写/脱敏能力」双重动态裁剪。
+  - **强烈推荐 · 帮用户免去手动勾选的「短链权限申请 API」**（冷启动取首枚令牌与**原令牌原地扩容/续期**均适用，**严禁索要登录密码**）：
+    1. 向 `POST <DBSTUDIO_URL>/api/v1/mcp/grant-requests` 提交精简最小权限 JSON（含 `name`、`reason`、`scopes` / `preset`、`default_access`、`default_mask`、`env_rules`、`conn_hints: [{"match":"app_dev","level":"read_write","mask_sensitive":false}]`、`allow_destructive: false`、`ttl_days: 30`、`expires_in_seconds?: 1800`）；若已持有未吊销（含自然过期）的现有 `dbs_pat_`，附带 `-H "Authorization: Bearer <原令牌>"` 即可自动绑定**原地扩容/续期（同归属人确认后免更换 Token 立即热生效）**；
+    2. 服务端免登录返回 `<70` 字符的极短链接 `approve_url`（默认 30 分钟有效，过期后 24 小时内登录仍可查看申请摘要并一键转手动签发，防终端截断、零数据库连接名泄露）；
+    3. 把 `approve_url` 发给用户在浏览器点开登录，Web 会自动预填勾选并智能匹配真实连接（扩容时高亮前后策略 Diff），人工审阅一键确认即可热更新原令牌或复制新 `dbs_pat_` 与配置；
+    4. 若当前处于无网纯聊天环境无法执行 `curl`，直接将同一份 JSON 代码块输出给用户，请其打开 `<DBSTUDIO_URL>/?open=mcp-grant` 粘贴一键预填确认。
 
-## 一、权限边界与起手探查
+## 一、高效探查与零破坏 SQL 验算闭环（少走 80% 弯路）
 
-1. **默认安全策略**：
-   - **数据库只读**：默认可调用 `list_connections`、`test_connection(conn_id)`、`list_databases`、`list_schemas`、`list_tables`、`describe_table`、`list_routines`、`get_routine_source`、`run_readonly_sql`、`explain_sql`。
-   - **ER 画布默认可写**：`create_er_diagram`、`update_er_diagram`、`delete_er_diagram`、`rollback_er_diagram` 仅写入 DBStudio 本地画布，绝不改动业务数据库，默认即开启（可用 `--allow-er-write=false` 关闭）。
-   - **业务库写操作（需显式开启 `--allow-write`）**：开启后额外解锁 `save_connection`、`create_database_or_schema`、`execute_sql`、`apply_er_ddl` 及 `test_connection` 临时参数探测。
-2. **先查后建**：
-   - 总是先调用 `list_connections` 或读取资源 `dbstudio://connections`、`dbstudio://er-diagrams` 了解现状；
-   - 查阅全部 47 种准确方言 ID（如 `postgres`/`mysql`/`sqlite`/`dm`/`kingbase`/`mssql`/`oracle`）可读取资源 `dbstudio://dialects`。
+1. **批量高密度自省与免建图直出数据字典（1 次替代 30 次）**：
+   - 先调 `list_connections` 获取 `conn_id`；
+   - **面对多表或整模式**：直接调 `describe_table(conn_id, mode="compact")`（或传 `tables=[...]`，单次上限 50 表，PG/Kingbase/MySQL 自动启用 6-SQL 批量加速），一次拿齐紧凑列签名、主键、**部分唯一索引 `WHERE` 谓词与操作符类 `OpClass`**、外键、**`CHECK` 约束表达式**、近似行数与注释！
+   - 需要单表完整 JSON 与权威 `CREATE TABLE` DDL 时调 `describe_table(conn_id, table="xxx", mode="full")`。
+   - **直接交付真库数据字典（仅需 `db:read`，无需先建 ER 图）**：调 `export_data_dictionary(conn_id, database?, schema?, tables?, format="xlsx"|"docx"|"html"|"markdown", output_path?)`，纯元数据自省零业务行接触，原生直出 4 Sheet Excel 或 Word 架构说明书（`--remote` 代理与本地 stdio 自动本机落盘零 Token，远端直连自动生成 5 分钟下载票据）。
+2. **单表画像 `profile_table` & 跨表顺藤摸瓜脱敏采样 `sample_entity_graph`**：
+   - 摸清单表数据分布：调 `profile_table(conn_id, table)` 零全表扫描返回行数、NULL 率、低基数枚举 Top 频次、索引极值范围及自动脱敏样例；
+   - **跨表排障或造 ER 场景示例数据**：调 `sample_entity_graph(conn_id, anchor_table, anchor_key={"id": 1001}, diagram_id?, max_hops=1..2)`，自动沿物理外键 + ER 逻辑弱关联做分层 BFS 批量 `IN` 采样，内置无索引反向大表自动熔断与确定性脱敏（保留跨表同值联动高亮），直接输出兼容 `upsert_er_scenarios` 的 `sample_datasets`！
+3. **方言踩坑预检与 DBA 巡检**：
+   - 写国产库（`kingbase`、`dm`、`opengauss`、`oceanbase-mysql` 等）迁移 SQL 前，先读资源 `dbstudio://dialects/<dialect>` 或调 `diagnose_sql(dialect, sql, lookup_keyword)` 获取方言特有规则（如 `varchar_pattern_ops`、空串变 NULL、隐式提交）与静态反模式体检；
+   - 调 `dba_inspect(conn_id)` 一次查清数据库排序规则/字符集核心变量、活跃锁等待会话与当前账号权限边界。
+4. **双端环境比对 `compare_endpoints`**：
+   - 核对跨 Schema 或开发 vs UAT/生产差异时，调 `compare_endpoints(kind="schema"|"data", source={...}, target={...})` 直接产出结构差异或字典表行级差异（大表无 `WHERE` 自动安全熔断，敏感连接差异行自动脱敏）。
+5. **内核只读真执行计划 & 事务回滚沙盒（迁移脚本神器）**：
+   - **实测索引命中**：调 `explain_sql(conn_id, sql, analyze=true, timeout_ms=3000)`，后端自动包裹数据库内核级 `READ ONLY` 事务 + 强制 `ROLLBACK` + 超时真取消，安全返回真实扫描行数与 Buffers；
+   - **零残留迁移脚本验算**：对已授权 `read_write` 的开发/测试库，调 `test_sql_in_rollback_tx(conn_id, sql, assertions=[...])`。后端在独占新物理连接上开启 2s 锁超时事务，试跑整段 DDL/DML 脚本与断言查询，返回影响行数或精确报错行号/约束名后 **100% 强制 `ROLLBACK` 并断连**（PG/Kingbase/openGauss/SQLite/MSSQL 支持事务内常规 DDL 回滚；MySQL/Oracle/达梦自动硬拦截隐式提交 DDL）。
+6. **变更影响面全景反查 `analyze_column_impact`**：
+   - 修改或删除表/列前调用一次，同时反查三层依赖：① 物理层（入向子表外键、含部分索引 `WHERE` 的索引、`CHECK`、生成列）；② 代码层（依赖它的视图/物化视图/触发器/函数/存储过程，PG/Kingbase 直查 `pg_depend` 目录级精确依赖）；③ 文档层（所有引用它的 ER 弱关联、枚举卡与 `scenarios` 业务场景用例）。
+7. **沉淀巡检片段与历史回溯（`manage_snippets` / `search_sql_history`）**：
+   - 排查完复杂问题后，调 `manage_snippets(action="save", title="...", sql="...")` 把常用一致性巡检 SQL 存入 DBStudio 收藏夹；需要追溯历史排查记录时调 `search_sql_history(keyword=..., conn_id=...)`（严格本人隔离，敏感连接自动输出脱敏 SQL 指纹）。
+8. **结构化安全改表、过程编译/试跑与 DBA 应急止血**：
+   - **47 方言结构化改表**：调 `alter_table_schema(conn_id, table, add_columns/modify_columns/rename_columns/drop_columns/add_indexes[含 op_class/where_clause/concurrently/with_params]/add_checks[含 not_valid]/drop_checks/add_foreign_keys, dry_run=true)` 走权威 `TableSchema Diff + DdlEmitter` 正向生成安全 DDL（删列受 `allow_destructive` 硬件锁保护；不支持部分唯一索引的方言自动阻断防建出全表唯一索引）；
+   - **存储过程/函数编译与沙盒试跑**：调 `compile_routine` 编译函数/过程并获取精准行号诊断，调 `test_routine` 参数化试跑（默认 `rollback_after=true` 事务回滚，敏感连接结果自动脱敏）；
+   - **DBA 精准止血（`dba:control`）**：无需写表权限即可在发现锁阻塞/慢查询时调 `dba_terminate_session(conn_id, pid, mode="cancel"|"terminate")` 取消查询或强断会话（生产强断须 `confirm_prod_terminate=true`）。
 
-## 二、全流程操作闭环（可从任意中间环节切入）
+## 二、受管备份、恢复、跨库传输、比对同步与后台任务（运维闭环）
 
-1. **建立与验证连接**：
-   - 已有连接：调用 `test_connection(conn_id)` 验证连通性、服务端版本与延迟。
-   - 新建连接（需 `--allow-write`）：调用 `save_connection`，默认开启 `test_before_save: true` 先测活再加密保存；支持 `ssl` 与内置纯 Go `ssh` 隧道配置。
-2. **创建数据库或模式（需 `--allow-write`）**：
-   - 调用 `create_database_or_schema(conn_id, kind="database"|"schema", name, dry_run=true)` 预览 47 方言权威 DDL，确认后 `dry_run=false` 执行。
-   - PostgreSQL 系建库自动走维护库会话（无需目标库已存在）；SQLite/Oracle/达梦不支持的语法会返回准确的 `code=UNSUPPORTED` 与 `hint`。
-3. **在线自省与分析**：
-   - `list_databases` → `list_schemas` → `list_tables` → `describe_table`；
-   - `run_readonly_sql` 仅允许单条只读查询（上限 1000 行）；`explain_sql` 输出执行计划与反模式诊断。
-4. **专业级 ER 关系图建模**：
-   - **纯设计态（无需连接）**：`create_er_diagram` 省略 `conn_id`，设置目标 `driver`（如 `postgres`），传入 `draft_tables`、`relations`（`planned_fk` 规划外键 / `logical` 业务弱关联）、`annotations`（`groupZone` 分组框或 `zone_style="lane"` 横向泳道、`enumCard` 枚举字典、`textNote` 便签、`shapeBadge` 外部组件徽章）。
-   - **线上实库 + 混合演进**：传入 `conn_id` + `introspect_tables`（支持 `schema.table` 跨模式）+ `draft_tables` + `relations`。先跑 `infer_er_relations` 可基于命名与类型族启发式推荐缺失弱关联（支持已含跨库表的 ER 图）。
-   - **跨库 / 跨连接架构方案拼图**：
-     - **混合落库图**（有待建新表的主库）：顶层传主库 `conn_id`/`database`，用 `draft_tables` 规划本库新表，用 `external_tables` 引入其他库/其他连接的只读外部引用表（同实例跨库可省略 `external_tables[].conn_id`；`introspect_all` 默认 `false` 防误拉大库，显式开启上限 50 表）；
-     - **独立全景架构图**（多微服务平等梳理）：省略顶层 `conn_id`，全部来源均通过多组 `external_tables` 引入（每组显式传 `conn_id` 与 `database`）；
-     - **跨库自然键与防歧义规则**：在 `relations` / `annotations.members` / `node_styles` / `attach_to` / `remove_tables` 中，推荐写 `<db>.<table>`（跨连接连库名也相同时写 `<conn_name>.<db>.<table>`），主库重名表写 `<primary_db>.<table>` 或 `local.<table>`；无重名时裸表名也可直接命中，跨库重名会拒绝瞎猜并返回精确候选提示；涉及外部引用表的连线强制锁定为 `logical`（业务弱关联，不生成物理外键）。
-     - 精简示例：
-       ```json
-       {
-         "name": "订单联动用户中心方案",
-         "conn_id": "conn-order",
-         "database": "order_db",
-         "introspect_tables": ["orders"],
-         "external_tables": [{"conn_id": "conn-user", "database": "user_db", "tables": ["users"]}],
-         "relations": [{"source": "order_db.orders", "target": "user_db.users", "source_column": "user_id", "target_column": "id", "relation_kind": "logical", "cardinality": "N:1"}]
-       }
-       ```
-   - **先演练再落盘**：强烈建议先 `dry_run: true` 检查返回的 `diagnostics`（节点重叠、分组溢出、孤立表、重名歧义、引用不存在列名），零问题后再 `dry_run: false` 落盘，Web 工作台会通过 WebSocket 实时热刷新。
-   - **可视化表达建议**：
-     - 给不同业务域核心表配置 `accent_color`（`blue|emerald|purple|amber|rose|cyan|slate`）；
-     - 关键状态码字段配置 `enumCard` 并用 `attach_to: "orders.status"`（或跨库 `"user_db.users.status"`）精准锚定到对应列；
-     - 专业数据库评审可开启 `options.notation: "crowsfoot"` 鸦足记法。
-   - **安全增量修改与回滚**：使用 `update_er_diagram` 按自然键幂等修改，默认 100% 保留已有坐标；支持 `add_external_tables` 增量引入跨库表；`refresh_from_db: true` **仅增量刷新画布已有主库及多源外部表（绝不拉入无关表冲爆专题图，且保护保留缺失表快照）**；传入 `expected_updated_at_ms` 防并发覆盖，随时可 `rollback_er_diagram`。
-5. **从 ER 蓝图一键安全落库与自动转正（需 `--allow-write`）**：
-   - 独立草案图可直接在 `apply_er_ddl` 或 `update_er_diagram` 中后绑定 `conn_id`/`database`/`schema`；
-   - **只操作主连接主库**：跨库外部只读引用表自动跳过（列入 `skipped_external_tables`），绝不混入主库建表脚本；
-   - 先执行 `diff_er_with_db` 或 `apply_er_ddl(diagram_id, dry_run=true)` 审阅待建草稿表、规划外键与 `has_destructive` 高危标记；
-   - 默认 `scope: "safe_additive"` 仅执行新增草稿表与规划外键；也支持 `explicit_selection: true` + `selected_table_ids` + `selected_fk_edge_ids` 精确勾选子集落库（后端自动拓扑重算 DDL，剥离指向未勾选草稿父表的悬空外键）；
-   - 执行成功后默认 `auto_refresh: true`，自动将已落库草稿表转正为真实物理表并刷新画布。
-6. **多语句 SQL 执行（需 `--allow-write`）**：
-   - `execute_sql` 按目标方言词法切分多语句并顺序执行（支持 PG `$$`、`RETURNING` 返回前 200 行）；某条报错立即中止并返回 `executed_count`、`failed_index`、`failed_sql` 与完整 `db_error`（含 `sql_state`/`vendor_code`/`detail`/`hint`/`constraint`）。
-7. **多格式交付导出**：
-   - 调用 `export_er_diagram` 导出 `mermaid`（跨库实体自动洗净为 `db__table`）、`svg`（离线纯矢量含跨库来源徽标）、`ddl`（47 方言权威 DDL，自动跳过 `logical` 弱关联与外部只读引用表）、`markdown`（含拓扑、弱关联矩阵、带来源标注的数据字典与业务枚举字典）。
+按细粒度原子 Scope 独立授权，全部内建严格安全护栏：
+- **纯只读从库巡检备份（`ops:backup`）**：`backup_database` 与 `manage_backups` 仅需 `ops:backup` + 源库只读（非脱敏）权限，无需给业务库开放写权限；
+- **写入/恢复/跨库同步（`ops:sync` / `schema:migrate`）**：`restore_database`、`transfer_data`、`apply_compare_sync` 需对应 Scope 与目标库 `read_write` 权限，且受令牌级硬件破坏锁 `allow_destructive` 制约。
 
-## 三、推荐内置 Prompts
+1. **防「两跳洗白」源端脱敏硬红线**：
+   - 若源连接启用了 `mask_sensitive=true`，服务端硬拦截 `backup_database`、`transfer_data(include_data=true)`、`apply_compare_sync(kind="data")` 以及对对应历史明文备份的预检/恢复，防止敏感数据经由非脱敏开发库明文流出（纯表结构迁移 `include_data=false` / `kind="schema"` 仍可放行）。
+2. **持久化受管备份与恢复（`backup_database` / `manage_backups` / `restore_database`）**：
+   - 备份产物统一原子持久化在服务端受管目录 `<dataDir>/backups/<backup_id>.dbbak`（自带周期性磁盘剩余水位熔断，绝不接收/泄露宿主机绝对路径），Web 端与本地 stdio 互通；
+   - 大变更前先调 `backup_database(conn_id, tables=[...])` 获取 `backup_id`；恢复前先调 `manage_backups(action="inspect", backup_id=...)` 或 `restore_database(..., dry_run=true)` 预览目标方言 DDL 与行数；
+   - 涉及删表（`drop_if_exists=true`）须显式传 `allow_destructive=true`；目标连接标记 `env_tag="prod"` 时强制要求 `confirm_prod_write=true` 经用户确认防源/目填反。
+3. **跨库流式传输与双端比对同步（`transfer_data` / `apply_compare_sync`）**：
+   - `transfer_data` 支持整库/多表/单表改名克隆（`target_table`）及 `insert` / `skip` / `upsert` 冲突策略；
+   - `apply_compare_sync(kind="schema"|"data")` 内部实时重跑权威 Diff（绝不接收手拼 SQL）：`schema` 默认跳过所有 `DROP`（需 `allow_destructive=true` 解锁）；`data` 默认开启 **`backup_before_sync=true`**（自动登记受管 `pre_backup_id`）、默认关闭 `include_delete`、自带大表无 `WHERE` 熔断，完成后返回结构化 `audit_summary` 与前 15 条 LIFO `undo_preview_sql` 摘要。
+4. **智能短等待（`wait_seconds`）与后台任务管控（`manage_jobs`）**：
+   - 重型工具默认等待 `wait_seconds=10` 秒（范围 `0~30`）：短任务 1 次调用直接返回终态结果；长任务超时**绝不中断后台执行**，平滑返回 `completed: false` 与 `job_id`，随后通过 `manage_jobs(action="get"|"cancel"|"list"|"delete")` 跟进。
+   - **生命周期提示**：本地 `stdio` 进程内运行的后台任务会随客户端关闭管道自动结束；跨会话长耗时迁移或需与 Web 任务中心共享实时进度时，推荐使用 HTTP `/mcp` 或 `dbstudio mcp --remote`。
 
-支持 MCP Prompts 的客户端可直接调用以下预设工作流：
-- `er-full-lifecycle`：从建连/建库/建表到建模/落库转正的完整闭环
-- `er-cross-db-architecture`：跨微服务 / 跨数据库 / 数仓分层 ER 架构方案设计
-- `er-from-codebase`：结合代码与实库自省补全业务弱关联与枚举字典
-- `er-design-blueprint`：设计阶段纯离线 ER 蓝图建模
-- `er-audit-and-polish`：既有 ER 图碰撞体检、漂移比对与精修交付
+## 三、专业级 ER 2.0 建模（含一等场景用例、零碰撞布局与视觉自检）
+
+1. **一等业务场景用例与联动示例数据（`scenarios[]`）**：
+   - 在 `create_er_diagram(scenarios=[...])` 一步带齐，或用独立工具 `upsert_er_scenarios` / `list_er_scenarios` / `delete_er_scenarios` 批量维护（**底层独立表存储，绝不触发主画布 `updated_at_ms` 乐观锁冲突**，Web 端局部无打扰热刷新）：
+     - `bindings`：多对多绑定 `{target, columns[], role}`。用户在 Web 右侧抽屉点开该用例时，左侧画布自动激活 **零重渲染 CSS 聚光灯**（无关表暗化、高亮绑定表与关联边、并在紧凑模式下自动临时展开聚焦列）；
+     - `markdown`：支持 GFM 表格、`sql` 代码块（Web 端带一键跳查询台试跑）及 **`[[table]]` / `[[table.column]]` / `[[table.column|别名]]` 行内引用**（点击画布自动平滑飞镜居中并脉冲闪烁该列）；
+     - `sample_datasets`：结构化多表联动示例数据 `{table, caption, highlight_columns[], rows[]}`（Web 端点击任意主键值自动跨表高亮所有关联外键单元格，且后端自动校验列名与 `enumCard` 枚举码值防漂移！）；
+     - `steps[]`：可选分步演练故事板 `{title, note, focus_tables[], focus_columns[], highlight_datasets[], row_highlights?: [{dataset_index, row_index, kind:"added"|"modified"|"deprecated", changed_columns[], note?}]}`，Web 右侧抽屉与离线 HTML 均支持行级绿增/黄改单列/灰删删除线演示，并配合「仅看相关」聚光隔离一键隐藏无关表。
+   - **字段安全语义徽标与中文注释**：草稿表列或 `update_er_diagram(column_tags=[...])` 支持给列标注 `encrypted`（密文）、`blind_index`（盲索引）、`masked`（脱敏）、`immutable`（不可变）、`business_key`（稳定业务键），`refresh_from_db` 自动保留，画布与 SVG/Markdown/HTML 导出全链路可见；Web 端单表/全图「备注」开关与右侧检视抽屉直接读取数据库 `COMMENT ON TABLE / COLUMN`（及草稿表 `comment`），AI 建表或建草稿时应尽量补齐中文 `comment` 以便人机协同阅图；用户在 Web 端设置的单对象锁定（`locked`）、无框组合（`bundleId`）与画布布局锁（`options.layoutLocked`）在 `update_er_diagram` 增量更新时自动无损保留。
+2. **零碰撞自动避让、跨图同构对齐与闭包元数据同步**：
+   - `create_er_diagram` / `update_er_diagram` 默认开启 `avoid_overlaps: true`：附着 `enumCard` 自动遵守「同组要么全内含避开标题栏、要么全外置不骑墙」定律，`textNote` 按中文宽度 `[240, 520]` 自适应并软折行，`visual_audit` 同步检测 `group_header_collisions` 与 `border_crossings`；
+   - 维护多套同构图（如多微服务共享底座或 `v1` vs `v2` 演进图）时，可同时传入 `align_layout_from_diagram_id`（复用坐标与分组色系）与 `sync_metadata_from: {diagram_id, include:["column_tags","enum_cards","scenarios"]}`（按目标画布严格闭包继承共享安全徽标、枚举卡与共享底座场景，自动跳过源图专属表场景防脏同步），并可在 Web 打开**双 ER 图并排视口联动 Diff 视图**。
+3. **单模型多子视图（Saved Lenses）与全局字段域标准列组模板**：
+   - **单模型专题子视图**：画完 30+ 表大图后，可在 `create_er_diagram(views=[...])` 或 `update_er_diagram(upsert_views=[...], remove_view_ids=[...])` 中按表名/跨库自然键创建多个专题子视图（如「仅 RBAC」「仅订单域」），底层与全量画布 100% 共享表定义、支持子视图专属坐标覆写，调用 `get_er_diagram` 可查看 `views[]` 摘要，`export_er_diagram(view_id="...")` 支持按子视图一键导出聚焦 PNG/SVG/HTML/Excel/Word；
+   - **全局字段域与标准列组模板**：建草稿表前先调 `manage_er_column_templates(action="list")` 或读资源 `dbstudio://er-column-templates`，对齐团队内置 5 套只读列组（雪花主键、审计四件套、逻辑删除+乐观锁、多租户归属、国密敏感字段三件套）及自定义列组规范；也可通过 `manage_er_column_templates(action="upsert"|"delete")` 为团队沉淀新的标准列组模板。
+4. **跨库 / 跨连接拼图与自然键消歧**：
+   - 顶层 `conn_id` 管主库表与 `draft_tables`，`external_tables` 引入跨库/跨连接只读外部引用表（不混入主库 DDL）；跨库重名表用 `<db>.<table>`、`<conn_name>.<db>.<table>` 或 `local.<table>` 消歧。
+5. **多模态视觉自检、规范体检、单场景/子视图切片与零截断大产物落盘**：
+   - 画完大图后可调用 `get_er_diagram(diagram_id, view="summary", include_diagnostics=true, include_lint=true)` 一次拿齐拓扑、子视图清单、几何碰撞与 9 项表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名保留字/冗余前缀索引）；调用 `export_er_diagram(diagram_id, format="png")` 获取 PNG `image` 与 `visual_audit`；传 `scenario_id` 或 `view_id` 可将 30+ 表大图切片导出；
+   - **原生交付级 `.xlsx` / `.docx` 与大产物零截断省 Token**：`export_er_diagram` 与 `export_data_dictionary` 均支持 `format="xlsx"`（4 工作表数据字典）与 `format="docx"`（Word 架构说明书，`export_er_diagram` 自动包含分组、枚举与业务场景示例数据）。本地 stdio 与 **`dbstudio mcp --remote` 代理模式**均支持传 `output_path` 直接在本机流式落盘（自动校验 SHA-256 并省略超大 `content`/`binary_base64`）；远端 HTTP 直连导出二进制 Office 文档或超 `160KB` 大文本自动切换为 5 分钟高熵安全下载票据 `/mcp/downloads/{ticket}` + 一行 `curl` 落盘命令！
+6. **从 ER 蓝图安全落库转正（需业务库写权限）**：
+   - 先调 `diff_er_with_db(diagram_id)` 审阅差异，再调 `apply_er_ddl`（支持 `scope="safe_additive"` 或 `explicit_selection=true` 精确勾选子集），落库后自动转正草稿表并同步重映射场景引用零断链。
+
+## 四、推荐内置 Prompts
+
+- `er-full-lifecycle`：从建连/建库/建表到建模/场景编写/落库转正完整闭环
+- `er-cross-db-architecture`：跨微服务 / 跨数据库 ER 架构方案拼图
+- `er-from-codebase`：结合代码与实库自省补全弱关联、枚举字典与核心业务用例
+- `er-design-blueprint`：纯离线 ER 蓝图与场景示例数据设计
+- `er-audit-and-polish`：既有 ER 图碰撞体检、场景防漂移校验与精修交付

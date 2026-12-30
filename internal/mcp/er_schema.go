@@ -26,3 +26,7 @@ func EROptionsSchema() map[string]any {
 func ExternalTableSourceItemSchema() map[string]any {
 	return schemaops.ERExternalTableSourceItemSchema()
 }
+
+func ERViewInputSchema() map[string]any {
+	return schemaops.ERViewInputSchema()
+}

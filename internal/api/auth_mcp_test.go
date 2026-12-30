@@ -13,6 +13,7 @@ import (
 	"github.com/herubber/dbstudio/internal/auth"
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/driver"
+	"github.com/herubber/dbstudio/internal/mcp"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
 )
@@ -312,5 +313,209 @@ func TestSinglePasswordAuthWithBasePathAndMCPHTTP(t *testing.T) {
 	h.ServeHTTP(mcpInfoRec, mcpInfoReq)
 	if mcpInfoRec.Code != http.StatusOK || !strings.Contains(mcpInfoRec.Body.String(), "dbstudio-mcp") {
 		t.Fatalf("/api/v1/mcp/info 应返回内嵌 skill_markdown (%d): %s", mcpInfoRec.Code, mcpInfoRec.Body.String())
+	}
+}
+
+func TestPolicyTokensAndRemoteMCPProxy(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := storage.Open(dataDir, nil)
+	if err != nil {
+		t.Fatalf("打开临时配置库失败: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	drivers := driver.NewDefaultRegistry()
+	sessions := session.NewManager(drivers, store, 30*time.Second)
+	defer sessions.CloseAll(t.Context())
+
+	authSvc, err := auth.NewService(store, auth.Config{
+		EnvPassword: "AdminStrongPassword!",
+		FailDelay:   -1,
+	})
+	if err != nil {
+		t.Fatalf("初始化鉴权服务失败: %v", err)
+	}
+
+	// 初始 EnableMCPHTTP=false，验证可通过 PUT /api/v1/mcp/settings 热开启
+	srv := NewServer(ServerConfig{
+		Store:         store,
+		Drivers:       drivers,
+		Sessions:      sessions,
+		Auth:          authSvc,
+		EnableMCPHTTP: false,
+		MCPAllowWrite: false,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 准备 3 个 SQLite 连接（放入独立于 dataDir 的业务临时目录）：dev（可读写）、prod（只读+脱敏）、secret（禁止访问）
+	bizDir := t.TempDir()
+	devDB := bizDir + "/dev.db"
+	prodDB := bizDir + "/prod.db"
+	secDB := bizDir + "/secret.db"
+
+	devConn, err := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "dev-sqlite",
+		Driver:   core.DialectSQLite,
+		FilePath: devDB,
+		EnvTag:   "dev",
+	})
+	if err != nil {
+		t.Fatalf("保存 dev 连接失败: %v", err)
+	}
+	prodConn, err := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "prod-sqlite",
+		Driver:   core.DialectSQLite,
+		FilePath: prodDB,
+		EnvTag:   "prod",
+		ReadOnly: true, // 连接级只读硬锁
+	})
+	if err != nil {
+		t.Fatalf("保存 prod 连接失败: %v", err)
+	}
+	secConn, err := store.SaveConnection(t.Context(), core.ConnectionProfile{
+		Name:     "secret-sqlite",
+		Driver:   core.DialectSQLite,
+		FilePath: secDB,
+	})
+	if err != nil {
+		t.Fatalf("保存 secret 连接失败: %v", err)
+	}
+
+	// 先往 prod 库写入一行含手机号与密码的真实测试数据
+	prodSess, err := sessions.Open(t.Context(), session.OpenOptions{ConnID: prodConn.ConnID, Mode: session.ModeEphemeral})
+	if err != nil {
+		t.Fatalf("打开 prod 会话失败: %v", err)
+	}
+	_ = sessions.WithConn(t.Context(), prodSess.SessionID, func(c driver.Conn, _ session.SessionSummary) error {
+		_, _ = c.ExecPlain(t.Context(), `CREATE TABLE sys_user (id INTEGER PRIMARY KEY, phone TEXT, password_hash TEXT)`)
+		_, _ = c.ExecPlain(t.Context(), `INSERT INTO sys_user VALUES (1, '13812345678', 'scrypt$secret')`)
+		return nil
+	})
+	sessions.Close(t.Context(), prodSess.SessionID)
+
+	// 管理员登录
+	loginReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", strings.NewReader(`{"password":"AdminStrongPassword!"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := http.DefaultClient.Do(loginReq)
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("管理员登录失败: %v", err)
+	}
+	cookies := loginResp.Cookies()
+	_ = loginResp.Body.Close()
+
+	// 热开启 HTTP /mcp
+	toggleReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mcp/settings", strings.NewReader(`{"http_enabled":true}`))
+	toggleReq.Header.Set("Content-Type", "application/json")
+	toggleReq.AddCookie(cookies[0])
+	toggleResp, err := http.DefaultClient.Do(toggleReq)
+	if err != nil || toggleResp.StatusCode != http.StatusOK {
+		t.Fatalf("热开启 HTTP /mcp 失败: %v", err)
+	}
+	_ = toggleResp.Body.Close()
+
+	// 签发分级权限 API 令牌：mcp_only + dev(read_write) + prod(read_only + mask_sensitive) + secret(默认 denied)
+	tokenReqBody, _ := json.Marshal(map[string]any{
+		"name":     "ai-agent-tiered",
+		"ttl_days": 30,
+		"policy": map[string]any{
+			"scope_mode":     "mcp_only",
+			"default_access": "denied",
+			"allow_er_write": true,
+			"conn_policies": map[string]any{
+				devConn.ConnID:  map[string]any{"level": "read_write", "mask_sensitive": false},
+				prodConn.ConnID: map[string]any{"level": "read_only", "mask_sensitive": true},
+			},
+		},
+	})
+	issueReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/tokens", bytes.NewReader(tokenReqBody))
+	issueReq.Header.Set("Content-Type", "application/json")
+	issueReq.AddCookie(cookies[0])
+	issueResp, err := http.DefaultClient.Do(issueReq)
+	if err != nil || issueResp.StatusCode != http.StatusOK {
+		t.Fatalf("签发分级令牌失败: %v", err)
+	}
+	var issued struct {
+		Token  string                 `json:"token"`
+		Record storage.APITokenRecord `json:"record"`
+	}
+	_ = json.NewDecoder(issueResp.Body).Decode(&issued)
+	_ = issueResp.Body.Close()
+	if !strings.HasPrefix(issued.Token, auth.APITokenPrefix) {
+		t.Fatalf("期望令牌前缀 %s，实际 %s", auth.APITokenPrefix, issued.Token)
+	}
+
+	// 1. 验证 mcp_only 网关硬隔离：持此令牌访问普通 REST /api/v1/connections 必须被 403 拦截
+	restBypassReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/connections", nil)
+	restBypassReq.Header.Set("Authorization", "Bearer "+issued.Token)
+	restBypassResp, err := http.DefaultClient.Do(restBypassReq)
+	if err != nil || restBypassResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("mcp_only 令牌访问 REST API 必须返回 403，实际 %v", restBypassResp)
+	}
+	_ = restBypassResp.Body.Close()
+
+	// 2. 通过 ServeRemoteProxy 桥接测试全链路（不传 /mcp 后缀验证自动归一化）
+	rpcLines := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_connections"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"execute_sql","arguments":{"conn_id":"` + devConn.ConnID + `","sql":"CREATE TABLE t_dev(id INT); INSERT INTO t_dev VALUES (42);"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"execute_sql","arguments":{"conn_id":"` + prodConn.ConnID + `","sql":"DELETE FROM sys_user"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_readonly_sql","arguments":{"conn_id":"` + prodConn.ConnID + `","sql":"SELECT phone, password_hash FROM sys_user"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_tables","arguments":{"conn_id":"` + secConn.ConnID + `"}}}`,
+	}, "\n") + "\n"
+
+	var proxyOut bytes.Buffer
+	if err := mcp.ServeRemoteProxy(t.Context(), strings.NewReader(rpcLines), &proxyOut, mcp.RemoteProxyOptions{
+		RemoteURL:   ts.URL,
+		BearerToken: issued.Token,
+	}); err != nil {
+		t.Fatalf("ServeRemoteProxy 执行失败: %v", err)
+	}
+
+	outLines := strings.Split(strings.TrimSpace(proxyOut.String()), "\n")
+	if len(outLines) != 6 {
+		t.Fatalf("期望 6 条代理响应，实际 %d: %s", len(outLines), proxyOut.String())
+	}
+	// id=1 tools/list 应包含 execute_sql（因为 dev 有 read_write），但不包含 save_connection（allow_conn_manage=false）
+	if !strings.Contains(outLines[0], `"execute_sql"`) || strings.Contains(outLines[0], `"save_connection"`) {
+		t.Fatalf("动态 tools/list 裁剪不符合预期: %s", outLines[0])
+	}
+	// id=2 list_connections 只能看到 dev 和 prod，绝不能看到 secret
+	if !strings.Contains(outLines[1], devConn.ConnID) || !strings.Contains(outLines[1], prodConn.ConnID) || strings.Contains(outLines[1], secConn.ConnID) {
+		t.Fatalf("list_connections 连接级白名单过滤异常: %s", outLines[1])
+	}
+	// id=3 dev 库允许写操作（即便全局 MCPAllowWrite=false！）
+	if strings.Contains(outLines[2], `"isError":true`) || !strings.Contains(outLines[2], `\"executed_count\": 2`) {
+		t.Fatalf("dev 连接写 SQL 应放行成功，实际: %s", outLines[2])
+	}
+	// id=4 prod 库写操作必须被拒绝
+	if !strings.Contains(outLines[3], `"isError":true`) {
+		t.Fatalf("prod 只读连接写 SQL 必须被拦截: %s", outLines[3])
+	}
+	// id=5 prod 库查询结果必须自动脱敏手机号与密码列
+	if strings.Contains(outLines[4], "13812345678") || strings.Contains(outLines[4], "scrypt$secret") || !strings.Contains(outLines[4], "[REDACTED]") {
+		t.Fatalf("prod 连接查询结果未按策略强制脱敏: %s", outLines[4])
+	}
+	// id=6 未授权 secret 连接必须被拒绝
+	if !strings.Contains(outLines[5], `"isError":true`) {
+		t.Fatalf("denied 连接访问必须被拦截: %s", outLines[5])
+	}
+
+	// 3. 吊销令牌后再次调用必须立即 401
+	revReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/tokens/"+issued.Record.ID+"/revoke", nil)
+	revReq.AddCookie(cookies[0])
+	revResp, err := http.DefaultClient.Do(revReq)
+	if err != nil || revResp.StatusCode != http.StatusOK {
+		t.Fatalf("吊销令牌失败: %v", err)
+	}
+	_ = revResp.Body.Close()
+
+	var afterRevoke bytes.Buffer
+	_ = mcp.ServeRemoteProxy(t.Context(), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"ping"}`+"\n"), &afterRevoke, mcp.RemoteProxyOptions{
+		RemoteURL:   ts.URL,
+		BearerToken: issued.Token,
+	})
+	if !strings.Contains(afterRevoke.String(), "401") {
+		t.Fatalf("吊销后令牌应立即返回 401 错误，实际: %s", afterRevoke.String())
 	}
 }

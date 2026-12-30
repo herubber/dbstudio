@@ -163,6 +163,8 @@ export function tableSchemaToERNode(
       is_primary_key: c.is_primary_key,
       is_foreign_key: fkCols.has(c.name.toLowerCase()),
       default_expr: c.default_expr ?? undefined,
+      generated_expr: c.generated_expr || undefined,
+      generated_stored: c.generated_stored || undefined,
       auto_increment: c.auto_increment || undefined,
       unique: singleUniqueCols.has(c.name.toLowerCase()) || undefined,
       comment: c.comment || undefined,
@@ -175,6 +177,81 @@ export function tableSchemaToERNode(
 
 function fkEdgeNaturalKey(srcId: string, tgtId: string, srcCols: string, tgtCols: string): string {
   return `${srcId.toLowerCase()}->${tgtId.toLowerCase()}|${srcCols.toLowerCase()}:${tgtCols.toLowerCase()}`;
+}
+
+/**
+ * 从库刷新时按列名（大小写无关）无损继承旧列上的安全语义徽标（semantic_tags），
+ * 与后端 preserveColumnSemanticTags 保持 100% 一致，防止刷库清空密文/盲索引/脱敏/业务键标注。
+ */
+export function preserveColumnSemanticTags(
+  oldCols: ERNode['columns'] | undefined,
+  newCols: ERNode['columns'] | undefined,
+): { columns: ERNode['columns']; preservedCount: number } {
+  const nextCols = newCols ?? [];
+  if (!oldCols || oldCols.length === 0 || nextCols.length === 0) {
+    return { columns: nextCols, preservedCount: 0 };
+  }
+  const tagMap = new Map<string, string[]>();
+  for (const oc of oldCols) {
+    if (oc.semantic_tags && oc.semantic_tags.length > 0) {
+      tagMap.set(oc.name.toLowerCase(), [...oc.semantic_tags]);
+    }
+  }
+  if (tagMap.size === 0) {
+    return { columns: nextCols, preservedCount: 0 };
+  }
+  let preservedCount = 0;
+  const merged = nextCols.map((nc) => {
+    const tags = tagMap.get(nc.name.toLowerCase());
+    if (!tags || tags.length === 0) return nc;
+    preservedCount += tags.length;
+    return { ...nc, semantic_tags: tags };
+  });
+  return { columns: merged, preservedCount };
+}
+
+/**
+ * 草稿表落库转正并重算真实物理外键后，自动剔除已被同列真实物理外键覆盖的 planned_fk 规划线，
+ * 避免同一对表列上同时重叠一条物理外键蓝线和一条旧规划线。
+ */
+export function dedupePlannedFkEdgesCoveredByRealFk(
+  freshFkEdges: ERFlowEdge[],
+  nonFkEdges: ERFlowEdge[],
+): { edges: ERFlowEdge[]; removedCount: number } {
+  if (freshFkEdges.length === 0 || nonFkEdges.length === 0) {
+    return { edges: nonFkEdges, removedCount: 0 };
+  }
+  const realKeySet = new Set<string>();
+  for (const fk of freshFkEdges) {
+    const srcCols = (fk.data?.sourceColumn || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(',');
+    const tgtCols = (fk.data?.targetColumn || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(',');
+    realKeySet.add(fkEdgeNaturalKey(fk.source, fk.target, srcCols, tgtCols));
+  }
+  let removedCount = 0;
+  const filtered = nonFkEdges.filter((e) => {
+    if (e.data?.origin !== 'custom' || e.data?.relationKind !== 'planned_fk') return true;
+    const pairs = e.data.columnPairs?.length
+      ? e.data.columnPairs
+      : e.data.sourceColumn || e.data.targetColumn
+        ? [{ sourceColumn: e.data.sourceColumn || '', targetColumn: e.data.targetColumn || '' }]
+        : [];
+    const srcCols = pairs.map((p) => p.sourceColumn.trim()).filter(Boolean).join(',');
+    const tgtCols = pairs.map((p) => p.targetColumn.trim()).filter(Boolean).join(',');
+    if (realKeySet.has(fkEdgeNaturalKey(e.source, e.target, srcCols, tgtCols))) {
+      removedCount++;
+      return false;
+    }
+    return true;
+  });
+  return { edges: filtered, removedCount };
 }
 
 /**
@@ -371,4 +448,142 @@ export function collectRelatedTablesForDroppedNode(
   }
 
   return out;
+}
+
+/**
+ * 与后端 resolveTableNodeIDWithScope 100% 协议一致的 4 级确定性跨库自然键解析器：
+ * P1: ext: 底层精确 ID；
+ * P2: 连接限定 (<connName|connID>/<db>.[<schema>.]<table> 或 <connName|connID>.<db>.[<schema>.]<table>)；
+ * P3: 库级/模式级限定 (local.[<schema>.]<table>、<db>.[<schema>.]<table>、主库 <schema>.<table>)；
+ * P4: 唯一裸表名（跨库同名冲突时绝不静默错配）。
+ */
+export function resolveCanvasTableNodeId(
+  tableNodes: Array<{ id: string; entity: ERNode }>,
+  primaryDatabase: string,
+  defaultSchema: string,
+  raw: string,
+): string {
+  const key = (raw || '').trim();
+  if (!key || tableNodes.length === 0) return '';
+  const low = key.toLowerCase();
+
+  // P1: ext: 精确 ID 或直接节点 ID 精确命中
+  if (low.startsWith('ext:')) {
+    const exact = tableNodes.find((n) => n.id.toLowerCase() === low);
+    return exact ? exact.id : '';
+  }
+
+  // P2a: <conn>/<rest>
+  const slashIdx = key.indexOf('/');
+  if (slashIdx > 0 && slashIdx < key.length - 1) {
+    const connPart = key.slice(0, slashIdx).trim().toLowerCase();
+    const rest = key.slice(slashIdx + 1).trim().toLowerCase();
+    const hits = tableNodes.filter((n) => {
+      if (!isExternalRefEntity(n.entity)) return false;
+      const cName = (n.entity.source_conn_name || '').toLowerCase();
+      const cId = (n.entity.source_conn_id || '').toLowerCase();
+      if (cName !== connPart && cId !== connPart) return false;
+      const db = (n.entity.source_database || '').trim().toLowerCase();
+      const sch = (n.entity.schema || '').trim().toLowerCase();
+      const tbl = n.entity.table.toLowerCase();
+      return (
+        (db && `${db}.${tbl}` === rest) ||
+        (db && sch && `${db}.${sch}.${tbl}` === rest) ||
+        (!db && (tbl === rest || (sch && `${sch}.${tbl}` === rest)))
+      );
+    });
+    if (hits.length === 1) return hits[0]!.id;
+    if (hits.length > 1) return '';
+  }
+
+  if (key.includes('.')) {
+    const parts = key.split('.');
+    // P2b: <conn>.<db>.<table> 或 <conn>.<db>.<schema>.<table>
+    if (parts.length >= 3) {
+      const connPart = parts[0]!.trim().toLowerCase();
+      const rest = parts.slice(1).join('.').toLowerCase();
+      const hits = tableNodes.filter((n) => {
+        if (!isExternalRefEntity(n.entity)) return false;
+        const cName = (n.entity.source_conn_name || '').toLowerCase();
+        const cId = (n.entity.source_conn_id || '').toLowerCase();
+        if (cName !== connPart && cId !== connPart) return false;
+        const db = (n.entity.source_database || '').trim().toLowerCase();
+        const sch = (n.entity.schema || '').trim().toLowerCase();
+        const tbl = n.entity.table.toLowerCase();
+        return (db && `${db}.${tbl}` === rest) || (db && sch && `${db}.${sch}.${tbl}` === rest);
+      });
+      if (hits.length === 1) return hits[0]!.id;
+      if (hits.length > 1) return '';
+    }
+
+    // P3a: local.<table> 或 local.<schema>.<table>
+    if (parts[0]!.trim().toLowerCase() === 'local' && parts.length >= 2) {
+      const rest = parts.slice(1).join('.').toLowerCase();
+      const hits = tableNodes.filter((n) => {
+        if (isExternalRefEntity(n.entity)) return false;
+        const sch = (n.entity.schema || '').toLowerCase();
+        const tbl = n.entity.table.toLowerCase();
+        return n.id.toLowerCase() === rest || tbl === rest || (Boolean(sch) && `${sch}.${tbl}` === rest);
+      });
+      return hits.length === 1 ? hits[0]!.id : '';
+    }
+
+    // P3b: 库级 / 模式级限定匹配
+    const pDb = (primaryDatabase || '').trim().toLowerCase();
+    const hits = tableNodes.filter((n) => {
+      const sch = (n.entity.schema || '').trim().toLowerCase();
+      const tbl = n.entity.table.toLowerCase();
+      if (isExternalRefEntity(n.entity)) {
+        const db = (n.entity.source_database || '').trim().toLowerCase();
+        return (Boolean(db) && `${db}.${tbl}` === low) || (Boolean(db && sch) && `${db}.${sch}.${tbl}` === low);
+      }
+      if (n.id.toLowerCase() === low || (sch && `${sch}.${tbl}` === low)) return true;
+      if (pDb && (`${pDb}.${tbl}` === low || (sch && `${pDb}.${sch}.${tbl}` === low))) return true;
+      return false;
+    });
+    return hits.length === 1 ? hits[0]!.id : '';
+  }
+
+  // P4: 裸表名匹配
+  const bareHits = tableNodes.filter((n) => n.entity.table.toLowerCase() === low);
+  if (bareHits.length === 1) return bareHits[0]!.id;
+  if (bareHits.length > 1) {
+    const allPrimary = bareHits.every((h) => !isExternalRefEntity(h.entity));
+    const defSch = (defaultSchema || '').trim().toLowerCase();
+    if (allPrimary && defSch) {
+      const defHits = bareHits.filter((h) => (h.entity.schema || '').toLowerCase() === defSch);
+      if (defHits.length === 1) return defHits[0]!.id;
+    }
+  }
+  return '';
+}
+
+/**
+ * 解析 [[table]] 或 [[table.column]]（支持跨库自然键如 iam.sys_user.status）：
+ * 返回 { nodeId, column }；未命中返回 { nodeId: '', column: '' }。
+ */
+export function resolveCanvasEntityRef(
+  tableNodes: Array<{ id: string; entity: ERNode }>,
+  primaryDatabase: string,
+  defaultSchema: string,
+  rawRef: string,
+): { nodeId: string; column: string } {
+  const trimmed = (rawRef || '').trim();
+  if (!trimmed) return { nodeId: '', column: '' };
+  const directNodeId = resolveCanvasTableNodeId(tableNodes, primaryDatabase, defaultSchema, trimmed);
+  if (directNodeId) {
+    return { nodeId: directNodeId, column: '' };
+  }
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < trimmed.length - 1) {
+    const tblPart = trimmed.slice(0, lastDot).trim();
+    const colPart = trimmed.slice(lastDot + 1).trim();
+    const nid = resolveCanvasTableNodeId(tableNodes, primaryDatabase, defaultSchema, tblPart);
+    if (nid) {
+      const node = tableNodes.find((n) => n.id === nid);
+      const exactCol = node?.entity.columns.find((c) => c.name.toLowerCase() === colPart.toLowerCase());
+      return { nodeId: nid, column: exactCol ? exactCol.name : colPart };
+    }
+  }
+  return { nodeId: '', column: '' };
 }

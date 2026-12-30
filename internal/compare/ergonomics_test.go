@@ -717,6 +717,3 @@ func TestStartDataRowPatchJob_FKOrderSelfRefAndPersistentUndo(t *testing.T) {
 		t.Fatalf("开启 DisableFKChecks 的同步精确删除应成功且无 panic: err=%v res=%+v", err, res)
 	}
 }
-
-
-

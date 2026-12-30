@@ -38,14 +38,26 @@ func NormalizeBackupCompression(mode string) string {
 }
 
 type countingWriter struct {
-	w io.Writer
-	n int64
+	w          io.Writer
+	n          int64
+	guardEvery int64
+	nextGuard  int64
+	onGuard    func() error
 }
 
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n += int64(n)
-	return n, err
+	if err != nil {
+		return n, err
+	}
+	if c.onGuard != nil && c.guardEvery > 0 && c.n >= c.nextGuard {
+		c.nextGuard = c.n + c.guardEvery
+		if gErr := c.onGuard(); gErr != nil {
+			return n, gErr
+		}
+	}
+	return n, nil
 }
 
 // BackupObjectSource 备份包中保存的视图/函数/存储过程/触发器原文源码
@@ -176,10 +188,12 @@ func decodeTypedValue(tv typedValue) core.Value {
 
 // DBBakWriter 流式写出 .dbbak 归档（ZIP + 可选 zstd/gzip/无压缩 9 态强语义 JSON-Lines + SHA-256 校验）
 type DBBakWriter struct {
-	file        *os.File
-	zw          *zip.Writer
-	compression string
-	manifest    BackupManifest
+	file           *os.File
+	zw             *zip.Writer
+	compression    string
+	manifest       BackupManifest
+	diskGuard      func() error
+	diskGuardEvery int64
 }
 
 func NewDBBakWriter(filePath string, dialectID core.DialectId, serverVer, database, schema, snapshotMode string) (*DBBakWriter, error) {
@@ -187,7 +201,7 @@ func NewDBBakWriter(filePath string, dialectID core.DialectId, serverVer, databa
 }
 
 func NewDBBakWriterWithCompression(filePath string, dialectID core.DialectId, serverVer, database, schema, snapshotMode, compression string) (*DBBakWriter, error) {
-	f, err := os.Create(filePath)
+	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, core.NewError(core.CodeInternal, "创建 .dbbak 备份文件失败", err)
 	}
@@ -209,6 +223,15 @@ func NewDBBakWriterWithCompression(filePath string, dialectID core.DialectId, se
 			Objects:       []BackupObjectSource{},
 		},
 	}, nil
+}
+
+// SetDiskGuard 挂载流式写入周期性磁盘安全水位检查钩子（每写入 everyBytes 压缩字节执行一次 statfs，默认 32MB）
+func (w *DBBakWriter) SetDiskGuard(everyBytes int64, fn func() error) {
+	if everyBytes <= 0 {
+		everyBytes = 32 << 20
+	}
+	w.diskGuardEvery = everyBytes
+	w.diskGuard = fn
 }
 
 // Manifest 返回当前归档统计摘要（用于备份完成后日志汇总压缩率）
@@ -242,7 +265,12 @@ func (w *DBBakWriter) WriteTableData(
 	}
 
 	hasher := sha256.New()
-	compCounter := &countingWriter{w: io.MultiWriter(entryW, hasher)}
+	compCounter := &countingWriter{
+		w:          io.MultiWriter(entryW, hasher),
+		guardEvery: w.diskGuardEvery,
+		nextGuard:  w.diskGuardEvery,
+		onGuard:    w.diskGuard,
+	}
 
 	var (
 		compWriter io.Writer

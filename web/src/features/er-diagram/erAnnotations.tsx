@@ -6,7 +6,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { Clock, Cloud, Plus, Server, Trash2, User } from 'lucide-react';
+import { Clock, Cloud, Link2, Lock, Plus, Server, Trash2, User } from 'lucide-react';
 
 /** ER 图画布拖放标注元件的自定义 MIME 类型 */
 export const ER_ANNOTATION_DRAG_MIME = 'application/x-dbstudio-er-annotation';
@@ -161,45 +161,51 @@ export const FONT_SIZE_PX: Record<AnnotationFontSize, number> = {
 /** 标注节点共享回调引用（防止引用变更引发节点无效重渲染） */
 export interface AnnotationActionHandlers {
   onUpdateData: (nodeId: string, patch: Record<string, unknown>) => void;
+  onResizeStart?: () => void;
   onResizeEnd: () => void;
+  onToggleLock?: (nodeId: string) => void;
 }
 
-export type GroupZoneNodeData = {
+export type AnnotationCommonState = {
+  locked?: boolean;
+  layoutLocked?: boolean;
+  bundleId?: string;
+  bundleHighlighted?: boolean;
+  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
+};
+
+export type GroupZoneNodeData = AnnotationCommonState & {
   title: string;
   description: string;
   color: AnnotationColorKey;
   borderStyle: AnnotationBorderStyle;
   zoneStyle?: AnnotationZoneStyle;
   members?: string[];
-  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
-export type TextNoteNodeData = {
+export type TextNoteNodeData = AnnotationCommonState & {
   variant: 'text' | 'note';
   text: string;
   color: AnnotationColorKey;
   fontSize: AnnotationFontSize;
   align: AnnotationAlign;
   targetColumn?: string;
-  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
-export type ShapeBadgeNodeData = {
+export type ShapeBadgeNodeData = AnnotationCommonState & {
   shape: AnnotationShapeKind;
   icon?: AnnotationBadgeIcon;
   text: string;
   color: AnnotationColorKey;
   borderStyle: AnnotationBorderStyle;
   fontSize: AnnotationFontSize;
-  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
-export type EnumCardNodeData = {
+export type EnumCardNodeData = AnnotationCommonState & {
   title: string;
   color: AnnotationColorKey;
   enumItems: EREnumItem[];
   targetColumn?: string;
-  handlersRef: React.MutableRefObject<AnnotationActionHandlers>;
 };
 
 export type GroupZoneNode = Node<GroupZoneNodeData, 'groupZone'>;
@@ -215,6 +221,8 @@ export interface SavedERAnnotation {
   position: { x: number; y: number };
   width: number;
   height: number;
+  locked?: boolean;
+  bundleId?: string;
   data: {
     title?: string;
     description?: string;
@@ -323,6 +331,7 @@ export const GroupZoneNodeView = memo(function GroupZoneNodeView({
   };
 
   const accent = pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch;
+  const isLocked = Boolean(data.locked || data.layoutLocked);
 
   return (
     <div
@@ -334,35 +343,67 @@ export const GroupZoneNodeView = memo(function GroupZoneNodeView({
         border: `1.5px ${isLane ? 'solid' : data.borderStyle} ${pal.border}`,
         borderLeftWidth: isLane ? 4 : 1.5,
         borderLeftColor: isLane ? accent : pal.border,
-        boxShadow: selected ? `0 0 0 2px ${accent}55` : undefined,
+        boxShadow: selected
+          ? `0 0 0 2px ${accent}55`
+          : data.bundleHighlighted
+            ? '0 0 0 2px rgba(34, 211, 238, 0.5)'
+            : undefined,
       }}
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !isLocked}
         minWidth={180}
         minHeight={120}
         color={accent}
         handleStyle={{ width: 9, height: 9, borderRadius: 2, pointerEvents: 'auto' }}
         lineStyle={{ pointerEvents: 'auto' }}
+        onResizeStart={() => data.handlersRef.current.onResizeStart?.()}
         onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
       />
       <AnnotationHandles accent={accent} />
 
       <div
-        className={`er-group-drag-handle pointer-events-auto px-3 py-1.5 flex items-center gap-2 border-b select-none cursor-grab active:cursor-grabbing ${
+        className={`er-group-drag-handle pointer-events-auto px-3 py-1.5 flex items-center gap-2 border-b select-none ${
+          isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+        } ${
           isLane ? 'rounded-tr-[6px]' : 'rounded-t-[10px]'
         }`}
         style={{
           backgroundColor: pal.groupHeaderBg,
           borderColor: pal.border,
         }}
-        title="拖动标题栏可联动移动框内所有对象；按住 Alt 拖动仅移框；框内表可直接独立拖动"
+        title={
+          isLocked
+            ? '该分组框已锁定位置（解除锁定后可拖动或调整尺寸）'
+            : '拖动标题栏可联动移动框内所有对象；按住 Alt 拖动仅移框；框内表可直接独立拖动'
+        }
       >
         {!isLane && (
           <span
             className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: pal.swatch === 'transparent' ? '#94a3b8' : pal.swatch }}
           />
+        )}
+        {data.locked && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!data.layoutLocked) data.handlersRef.current.onToggleLock?.(id);
+            }}
+            className="nodrag nopan p-0.5 rounded bg-amber-500/20 border border-amber-400/45 text-amber-300 cursor-pointer shrink-0"
+            title={data.layoutLocked ? '已锁定位置' : '已锁定位置（点击解锁）'}
+          >
+            <Lock className="w-2.5 h-2.5" />
+          </button>
+        )}
+        {data.bundleId && (
+          <span
+            className="p-0.5 rounded bg-cyan-500/18 border border-cyan-400/40 text-cyan-300 shrink-0"
+            title="已加入多对象组合"
+          >
+            <Link2 className="w-2.5 h-2.5" />
+          </span>
         )}
 
         {editingField === 'title' ? (
@@ -468,10 +509,12 @@ export const TextNoteNodeView = memo(function TextNoteNodeView({
   const fontSizePx = FONT_SIZE_PX[data.fontSize] ?? 13;
   const textAlignCls =
     data.align === 'center' ? 'text-center' : data.align === 'right' ? 'text-right' : 'text-left';
+  const isLocked = Boolean(data.locked || data.layoutLocked);
 
   return (
     <div
       onDoubleClick={(e) => {
+        if (isLocked) return;
         e.stopPropagation();
         setDraft(data.text);
         setEditing(true);
@@ -488,24 +531,54 @@ export const TextNoteNodeView = memo(function TextNoteNodeView({
               border: `1.2px solid ${pal.border}`,
               borderLeftWidth: 3.5,
               borderLeftColor: pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch,
-              boxShadow: selected ? `0 0 0 2px ${pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch}55` : undefined,
+              boxShadow: selected
+                ? `0 0 0 2px ${pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch}55`
+                : data.bundleHighlighted
+                  ? '0 0 0 2px rgba(34, 211, 238, 0.5)'
+                  : undefined,
             }
           : {
-              borderColor: selected ? 'var(--accent-primary)' : undefined,
-              borderStyle: selected ? 'dashed' : undefined,
+              borderColor: selected ? 'var(--accent-primary)' : data.bundleHighlighted ? '#22d3ee' : undefined,
+              borderStyle: selected || data.bundleHighlighted ? 'dashed' : undefined,
             }
       }
       title="双击编辑文字内容；悬停四周圆点可拉批注连线指向表或字段"
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !isLocked}
         minWidth={100}
         minHeight={38}
         color={pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch}
         handleStyle={{ width: 7, height: 7, borderRadius: 2 }}
+        onResizeStart={() => data.handlersRef.current.onResizeStart?.()}
         onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
       />
       <AnnotationHandles accent={pal.swatch === 'transparent' ? '#60a5fa' : pal.swatch} />
+      {(data.locked || data.bundleId) && (
+        <div className="nodrag nopan absolute -top-2 right-1.5 flex items-center gap-0.5 z-20">
+          {data.locked && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!data.layoutLocked) data.handlersRef.current.onToggleLock?.(id);
+              }}
+              className="p-0.5 rounded bg-[var(--bg-surface)] border border-amber-400/55 text-amber-300 shadow cursor-pointer"
+              title={data.layoutLocked ? '已锁定位置' : '已锁定位置（点击解锁）'}
+            >
+              <Lock className="w-2.5 h-2.5" />
+            </button>
+          )}
+          {data.bundleId && (
+            <span
+              className="p-0.5 rounded bg-[var(--bg-surface)] border border-cyan-400/50 text-cyan-300 shadow"
+              title="已加入多对象组合"
+            >
+              <Link2 className="w-2.5 h-2.5" />
+            </span>
+          )}
+        </div>
+      )}
 
       {editing ? (
         <textarea
@@ -588,26 +661,56 @@ export const ShapeBadgeNodeView = memo(function ShapeBadgeNodeView({
   const shape = data.shape ?? 'rounded';
   const fillCol = data.color === 'none' ? 'var(--bg-surface)' : pal.noteBg;
   const textCol = data.color === 'none' ? 'var(--text-primary)' : pal.text;
+  const isLocked = Boolean(data.locked || data.layoutLocked);
 
   return (
     <div
       onDoubleClick={(e) => {
+        if (isLocked) return;
         e.stopPropagation();
         setDraft(data.text);
         setEditing(true);
       }}
-      className="group/anno relative w-full h-full flex items-center justify-center select-none"
+      className={`group/anno relative w-full h-full flex items-center justify-center select-none ${
+        data.bundleHighlighted && !selected ? 'ring-1 ring-cyan-400/60 rounded-xl' : ''
+      }`}
       title="双击编辑文字；悬停四周圆点可拉连线"
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !isLocked}
         minWidth={90}
         minHeight={42}
         color={strokeColor}
         handleStyle={{ width: 7, height: 7, borderRadius: 2 }}
+        onResizeStart={() => data.handlersRef.current.onResizeStart?.()}
         onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
       />
       <AnnotationHandles accent={strokeColor} />
+      {(data.locked || data.bundleId) && (
+        <div className="nodrag nopan absolute -top-2 right-1.5 flex items-center gap-0.5 z-20">
+          {data.locked && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!data.layoutLocked) data.handlersRef.current.onToggleLock?.(id);
+              }}
+              className="p-0.5 rounded bg-[var(--bg-surface)] border border-amber-400/55 text-amber-300 shadow cursor-pointer"
+              title={data.layoutLocked ? '已锁定位置' : '已锁定位置（点击解锁）'}
+            >
+              <Lock className="w-2.5 h-2.5" />
+            </button>
+          )}
+          {data.bundleId && (
+            <span
+              className="p-0.5 rounded bg-[var(--bg-surface)] border border-cyan-400/50 text-cyan-300 shadow"
+              title="已加入多对象组合"
+            >
+              <Link2 className="w-2.5 h-2.5" />
+            </span>
+          )}
+        </div>
+      )}
 
       {shape === 'diamond' ? (
         <svg
@@ -787,21 +890,28 @@ export const EnumCardNodeView = memo(function EnumCardNodeView({
     if (editingIdx === idx) setEditingIdx(null);
   };
 
+  const isLocked = Boolean(data.locked || data.layoutLocked);
+
   return (
     <div
       className="group/anno relative w-full h-full rounded-lg border shadow-md bg-[var(--bg-surface)] flex flex-col overflow-hidden"
       style={{
         borderColor: pal.border,
-        boxShadow: selected ? `0 0 0 2px ${accent}55` : undefined,
+        boxShadow: selected
+          ? `0 0 0 2px ${accent}55`
+          : data.bundleHighlighted
+            ? '0 0 0 2px rgba(34, 211, 238, 0.55)'
+            : undefined,
       }}
       title="双击标题或码值行即可直接编辑；悬停四周圆点可拉批注线锚定到表字段"
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !isLocked}
         minWidth={210}
         minHeight={84}
         color={accent}
         handleStyle={{ width: 7, height: 7, borderRadius: 2 }}
+        onResizeStart={() => data.handlersRef.current.onResizeStart?.()}
         onResizeEnd={() => data.handlersRef.current.onResizeEnd()}
       />
       <AnnotationHandles accent={accent} />
@@ -815,6 +925,27 @@ export const EnumCardNodeView = memo(function EnumCardNodeView({
           className="w-2 h-2 rotate-45 shrink-0"
           style={{ backgroundColor: accent }}
         />
+        {data.locked && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!data.layoutLocked) data.handlersRef.current.onToggleLock?.(id);
+            }}
+            className="nodrag nopan p-0.5 rounded bg-amber-500/20 border border-amber-400/45 text-amber-300 cursor-pointer shrink-0"
+            title={data.layoutLocked ? '已锁定位置' : '已锁定位置（点击解锁）'}
+          >
+            <Lock className="w-2.5 h-2.5" />
+          </button>
+        )}
+        {data.bundleId && (
+          <span
+            className="p-0.5 rounded bg-cyan-500/18 border border-cyan-400/40 text-cyan-300 shrink-0"
+            title="已加入多对象组合"
+          >
+            <Link2 className="w-2.5 h-2.5" />
+          </span>
+        )}
         {editingTitle ? (
           <input
             autoFocus

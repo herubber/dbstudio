@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -95,7 +96,7 @@ const PALETTE_ITEMS: Array<{
 ];
 
 /** 左上角悬浮元件条 + 右上角全语义可折叠图例 */
-export function ERPaletteAndLegend({
+export const ERPaletteAndLegend = memo(function ERPaletteAndLegend({
   visible,
   paletteExpanded,
   placementMode,
@@ -265,4 +266,4 @@ export function ERPaletteAndLegend({
       )}
     </>
   );
-}
+});

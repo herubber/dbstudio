@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -18,12 +19,15 @@ import {
   CopyPlus,
   FileCode2,
   Link2,
+  Lock,
   Merge,
   Pencil,
   Plus,
   Sparkles,
   Spline,
   Trash2,
+  Unlink,
+  Unlock,
   X,
 } from 'lucide-react';
 import type { ERNode } from '@/shared/api/types';
@@ -59,13 +63,22 @@ interface ERSelectionBarsProps {
   hasConn: boolean;
   primaryConnId?: string;
   canUsePhysicalFK: boolean;
+  layoutLocked: boolean;
   selectedWrappableCount: number;
+  selectedAnyCount: number;
+  selectedHasBundle: boolean;
   selectedTableNode: TableFlowNode | null;
+  selectedTableBundleSize: number;
   selectedAnnotation: ERAnnotationNode | null;
+  selectedAnnotationBundleSize: number;
   selectedEdge: ERFlowEdge | null;
   selectedEdgeNodes: { src: ERNode | null; tgt: ERNode | null };
   samePairCustomEdgeCount: number;
   onWrapSelectionInGroup: () => void;
+  onBundleSelection: () => void;
+  onUnbundleSelection: () => void;
+  onToggleNodeLock: (nodeId: string) => void;
+  onUnbundleNode: (nodeId: string) => void;
   onAlignSelection: (op: ERAlignOperation) => void;
   onSetTableAccent: (nodeId: string, color?: TableAccentColorKey) => void;
   onEditDraftTable: (nodeId: string) => void;
@@ -86,18 +99,27 @@ interface ERSelectionBarsProps {
   onCloseEdge: () => void;
 }
 
-/** 底部统一浮动属性编辑条合集（多选对齐分布 + 单表色标/草稿操作 + 标注属性 + 连线属性） */
-export function ERSelectionBars({
+/** 底部统一浮动属性编辑条合集（多选对齐分布/组合 + 单表色标/锁定/草稿操作 + 标注属性 + 连线属性） */
+export const ERSelectionBars = memo(function ERSelectionBars({
   hasConn,
   primaryConnId,
   canUsePhysicalFK,
+  layoutLocked,
   selectedWrappableCount,
+  selectedAnyCount,
+  selectedHasBundle,
   selectedTableNode,
+  selectedTableBundleSize,
   selectedAnnotation,
+  selectedAnnotationBundleSize,
   selectedEdge,
   selectedEdgeNodes,
   samePairCustomEdgeCount,
   onWrapSelectionInGroup,
+  onBundleSelection,
+  onUnbundleSelection,
+  onToggleNodeLock,
+  onUnbundleNode,
   onAlignSelection,
   onSetTableAccent,
   onEditDraftTable,
@@ -119,79 +141,111 @@ export function ERSelectionBars({
 }: ERSelectionBarsProps) {
   return (
     <>
-      {/* 1. 多选对象快捷胶囊（>=2）：合并分组框 + 6 向对齐 + 2 向等距分布 */}
-      {!selectedEdge && !selectedAnnotation && selectedWrappableCount >= 2 && (
+      {/* 1. 多选对象快捷胶囊（>=2）：组合/解组 + 建分组框 + 6 向对齐 + 2 向等距分布（优先于单选标注条，确保 Ctrl+点选表+枚举卡也能一键组合） */}
+      {!selectedEdge && selectedAnyCount >= 2 && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--accent-primary)]/60 bg-[var(--bg-surface)]/95 shadow-2xl text-xs backdrop-blur-[2px]">
           <span className="text-[var(--text-secondary)]">
-            已选 <strong className="text-[var(--text-primary)]">{selectedWrappableCount}</strong> 项
+            已选 <strong className="text-[var(--text-primary)]">{selectedAnyCount}</strong> 项
           </span>
 
-          <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+          {selectedWrappableCount >= 2 && (
+            <>
+              <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
-          {/* 6 向对齐 */}
-          <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
-            {(
-              [
-                { op: 'left', icon: AlignStartVertical, tip: '左对齐' },
-                { op: 'centerH', icon: AlignCenterVertical, tip: '水平居中对齐' },
-                { op: 'right', icon: AlignEndVertical, tip: '右对齐' },
-                { op: 'top', icon: AlignStartHorizontal, tip: '顶对齐' },
-                { op: 'centerV', icon: AlignCenterHorizontal, tip: '垂直居中对齐' },
-                { op: 'bottom', icon: AlignEndHorizontal, tip: '底对齐' },
-              ] as const
-            ).map((it) => {
-              const Icon = it.icon;
-              return (
+              {/* 6 向对齐 */}
+              <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
+                {(
+                  [
+                    { op: 'left', icon: AlignStartVertical, tip: '左对齐' },
+                    { op: 'centerH', icon: AlignCenterVertical, tip: '水平居中对齐' },
+                    { op: 'right', icon: AlignEndVertical, tip: '右对齐' },
+                    { op: 'top', icon: AlignStartHorizontal, tip: '顶对齐' },
+                    { op: 'centerV', icon: AlignCenterHorizontal, tip: '垂直居中对齐' },
+                    { op: 'bottom', icon: AlignEndHorizontal, tip: '底对齐' },
+                  ] as const
+                ).map((it) => {
+                  const Icon = it.icon;
+                  return (
+                    <button
+                      key={it.op}
+                      type="button"
+                      disabled={layoutLocked}
+                      onClick={() => onAlignSelection(it.op)}
+                      className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                      title={layoutLocked ? '已锁定布局' : it.tip}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 2 向等距分布（>=3 项生效） */}
+              <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
                 <button
-                  key={it.op}
                   type="button"
-                  onClick={() => onAlignSelection(it.op)}
-                  className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title={it.tip}
+                  disabled={layoutLocked || selectedWrappableCount < 3}
+                  onClick={() => onAlignSelection('distH')}
+                  className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                  title="水平等距分布（需选中至少 3 个对象）"
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <AlignHorizontalDistributeCenter className="w-3.5 h-3.5" />
                 </button>
-              );
-            })}
-          </div>
-
-          {/* 2 向等距分布（>=3 项生效） */}
-          <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
-            <button
-              type="button"
-              disabled={selectedWrappableCount < 3}
-              onClick={() => onAlignSelection('distH')}
-              className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
-              title="水平等距分布（需选中至少 3 个对象）"
-            >
-              <AlignHorizontalDistributeCenter className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={selectedWrappableCount < 3}
-              onClick={() => onAlignSelection('distV')}
-              className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
-              title="垂直等距分布（需选中至少 3 个对象）"
-            >
-              <AlignVerticalDistributeCenter className="w-3.5 h-3.5" />
-            </button>
-          </div>
+                <button
+                  type="button"
+                  disabled={layoutLocked || selectedWrappableCount < 3}
+                  onClick={() => onAlignSelection('distV')}
+                  className="p-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                  title="垂直等距分布（需选中至少 3 个对象）"
+                >
+                  <AlignVerticalDistributeCenter className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </>
+          )}
 
           <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
           <button
             type="button"
-            onClick={onWrapSelectionInGroup}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+            disabled={layoutLocked}
+            onClick={onBundleSelection}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/50 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-medium disabled:opacity-40 cursor-pointer"
+            title="将选中对象无框组合为一个整体，拖动任一成员同步整体移动（Ctrl+G；Alt+拖可单独微调）"
           >
-            <BoxSelect className="w-3.5 h-3.5" />
-            建分组框
+            <Link2 className="w-3.5 h-3.5" />
+            组合
           </button>
+
+          {selectedHasBundle && (
+            <button
+              type="button"
+              disabled={layoutLocked}
+              onClick={onUnbundleSelection}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
+              title="解散选中对象所在的组合（Ctrl+Shift+G）"
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              解组
+            </button>
+          )}
+
+          {selectedWrappableCount >= 2 && (
+            <button
+              type="button"
+              disabled={layoutLocked}
+              onClick={onWrapSelectionInGroup}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium disabled:opacity-40 cursor-pointer"
+            >
+              <BoxSelect className="w-3.5 h-3.5" />
+              建分组框
+            </button>
+          )}
         </div>
       )}
 
-      {/* 2. 单选表卡片轻量色标与草稿操作胶囊 */}
-      {!selectedEdge && !selectedAnnotation && selectedWrappableCount === 1 && selectedTableNode && (
+      {/* 2. 单选表卡片轻量色标、锁定、组合与草稿操作胶囊 */}
+      {!selectedEdge && !selectedAnnotation && selectedAnyCount === 1 && selectedTableNode && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-2xl text-xs backdrop-blur-[2px]">
           <span className="font-mono-code font-semibold text-[var(--text-primary)] max-w-[160px] truncate">
             {selectedTableNode.data.entity.table}
@@ -246,20 +300,50 @@ export function ERSelectionBars({
 
           <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
+          <button
+            type="button"
+            disabled={layoutLocked}
+            onClick={() => onToggleNodeLock(selectedTableNode.id)}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer disabled:opacity-40 ${
+              selectedTableNode.data.locked
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+            }`}
+            title={selectedTableNode.data.locked ? '解锁此表位置' : '锁定此表位置，避免误拖动或误删'}
+          >
+            {selectedTableNode.data.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+            {selectedTableNode.data.locked ? '已锁定' : '锁定'}
+          </button>
+
+          {selectedTableNode.data.bundleId && (
+            <button
+              type="button"
+              disabled={layoutLocked}
+              onClick={() => onUnbundleNode(selectedTableNode.id)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/22 text-cyan-200 disabled:opacity-40 cursor-pointer"
+              title="解除该对象所在的多对象组合（Ctrl+Shift+G；拖动时按住 Alt 可不拆组微调）"
+            >
+              <Unlink className="w-3 h-3" />
+              解组 ({selectedTableBundleSize})
+            </button>
+          )}
+
           {selectedTableNode.data.entity.is_draft ? (
             <>
               <button
                 type="button"
+                disabled={layoutLocked || Boolean(selectedTableNode.data.locked)}
                 onClick={() => onEditDraftTable(selectedTableNode.id)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-medium cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-medium disabled:opacity-40 cursor-pointer"
               >
                 <Pencil className="w-3 h-3" />
                 编辑草稿表
               </button>
               <button
                 type="button"
+                disabled={layoutLocked || Boolean(selectedTableNode.data.locked)}
                 onClick={() => onDeleteDraftTable(selectedTableNode.id)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 disabled:opacity-40 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
                 移除
@@ -269,8 +353,9 @@ export function ERSelectionBars({
             <>
               <button
                 type="button"
+                disabled={layoutLocked}
                 onClick={() => onCloneTableAsDraft(selectedTableNode.id)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-300 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-300 disabled:opacity-40 cursor-pointer"
                 title="复制此实表为离线草稿表副本进行改表推演（外来表克隆后自动归入当前主库）"
               >
                 <CopyPlus className="w-3 h-3" />
@@ -278,9 +363,10 @@ export function ERSelectionBars({
               </button>
               <button
                 type="button"
+                disabled={layoutLocked || Boolean(selectedTableNode.data.locked)}
                 onClick={() => onRemoveTableFromCanvas(selectedTableNode.id)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/12 hover:bg-red-500/22 text-red-300 cursor-pointer"
-                title="仅从当前 ER 图画布移出该表节点与关联连线，绝不删除数据库中的真实表"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/12 hover:bg-red-500/22 text-red-300 disabled:opacity-40 cursor-pointer"
+                title="仅从当前 ER 图画布移出该表节点与关联连线，绝不删除数据库中的真实表（需二次确认）"
               >
                 <Trash2 className="w-3 h-3" />
                 移出画布（不删库表）
@@ -291,7 +377,7 @@ export function ERSelectionBars({
       )}
 
       {/* 3. 选中标注元件浮动属性条 */}
-      {selectedAnnotation && !selectedEdge && (
+      {selectedAnnotation && !selectedEdge && selectedAnyCount <= 1 && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[95%] flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 shadow-2xl text-xs backdrop-blur-[2px]">
           <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10.5px] font-medium shrink-0">
             {selectedAnnotation.type === 'groupZone'
@@ -554,8 +640,37 @@ export function ERSelectionBars({
 
           <button
             type="button"
+            disabled={layoutLocked}
+            onClick={() => onToggleNodeLock(selectedAnnotation.id)}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border disabled:opacity-40 cursor-pointer ${
+              selectedAnnotation.data.locked
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+            }`}
+            title={selectedAnnotation.data.locked ? '解锁该标注元件位置' : '锁定该标注元件位置，防止误拖动'}
+          >
+            {selectedAnnotation.data.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+            {selectedAnnotation.data.locked ? '已锁定' : '锁定'}
+          </button>
+
+          {selectedAnnotation.data.bundleId && (
+            <button
+              type="button"
+              disabled={layoutLocked}
+              onClick={() => onUnbundleNode(selectedAnnotation.id)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/22 text-cyan-200 disabled:opacity-40 cursor-pointer"
+              title="解除所在多对象组合（Ctrl+Shift+G）"
+            >
+              <Unlink className="w-3 h-3" />
+              解组 ({selectedAnnotationBundleSize})
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={layoutLocked}
             onClick={onDuplicateAnnotation}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
           >
             <CopyPlus className="w-3 h-3" />
             复制
@@ -563,8 +678,9 @@ export function ERSelectionBars({
 
           <button
             type="button"
+            disabled={layoutLocked || Boolean(selectedAnnotation.data.locked)}
             onClick={onDeleteAnnotation}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 disabled:opacity-40 cursor-pointer"
           >
             <Trash2 className="w-3 h-3" />
             删除
@@ -919,4 +1035,4 @@ export function ERSelectionBars({
       )}
     </>
   );
-}
+});

@@ -130,7 +130,20 @@ func (s *Service) ApplyDDLStatements(ctx context.Context, sessionID string, stat
 		return ApplyDDLResult{Statements: []string{}}, nil
 	}
 
-	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, _ session.SessionSummary) error {
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, sess session.SessionSummary) error {
+		// PG / KingbaseES 内核严禁在显式事务块内执行 CREATE/DROP INDEX CONCURRENTLY（否则直报 SQLState 25001）
+		if sess.Tx.State != session.TxIdle || !sess.Tx.Autocommit {
+			for _, st := range clean {
+				upper := strings.ToUpper(strings.Join(strings.Fields(st), " "))
+				if strings.Contains(upper, "INDEX CONCURRENTLY") {
+					return core.NewError(
+						core.CodeBadRequest,
+						"当前会话处于未提交事务中，PostgreSQL/KingbaseES 禁止在事务块内执行 CREATE/DROP INDEX CONCURRENTLY，请先提交或回滚事务后再执行",
+						nil,
+					)
+				}
+			}
+		}
 		// SQLite 整表重建安全事务封装：PRAGMA foreign_keys 必须在事务外执行，中间建表/导数/删旧/重命名包裹在 BEGIN IMMEDIATE ... COMMIT
 		if isSQLiteRebuildScript(clean) {
 			return execSQLiteRebuildSafely(ctx, conn, clean)
@@ -301,38 +314,36 @@ func (s *Service) GetERDiagram(ctx context.Context, sessionID, schema string, ta
 	return diag, nil
 }
 
-// ExportDictionary 批量自省并生成 Markdown 或离线 HTML 数据字典
+// ExportDictionary 批量自省并生成 Markdown / 离线 HTML / 原生 Excel (.xlsx) / Word (.docx) 数据字典
 func (s *Service) ExportDictionary(ctx context.Context, sessionID, schema, format string, tablesFilter []string) (DictionaryResult, error) {
-	_, dbName, err := s.resolveEmitOptions(ctx, sessionID, core.QuoteAuto)
-	if err != nil {
-		return DictionaryResult{}, err
-	}
-	schemas, err := s.introspectBatch(ctx, sessionID, schema, tablesFilter, 200)
-	if err != nil {
-		return DictionaryResult{}, err
-	}
-	baseName := dbName
-	if baseName == "" {
-		baseName = "database"
-	}
-	if schema != "" {
-		baseName += "_" + schema
-	}
+	return s.ExportDictionaryWithOptions(ctx, sessionID, ExportDictionaryOptions{
+		Schema: schema,
+		Format: format,
+		Tables: tablesFilter,
+	})
+}
 
-	if strings.EqualFold(format, "html") {
-		return DictionaryResult{
-			Format:     "html",
-			Filename:   baseName + "_dictionary.html",
-			TableCount: len(schemas),
-			Content:    RenderDictionaryHTML(dbName, schema, schemas),
-		}, nil
+// ExportDictionaryWithOptions 批量自省并导出多格式数据字典（支持本地落盘与截断告警，供 REST 与 MCP 共用）
+func (s *Service) ExportDictionaryWithOptions(ctx context.Context, sessionID string, opts ExportDictionaryOptions) (DictionaryResult, error) {
+	emitOpts, dbName, err := s.resolveEmitOptions(ctx, sessionID, core.QuoteAuto)
+	if err != nil {
+		return DictionaryResult{}, err
 	}
-	return DictionaryResult{
-		Format:     "markdown",
-		Filename:   baseName + "_dictionary.md",
-		TableCount: len(schemas),
-		Content:    RenderDictionaryMarkdown(dbName, schema, schemas),
-	}, nil
+	schemas, truncated, err := s.introspectBatchWithMeta(ctx, sessionID, opts.Schema, opts.Tables, 200)
+	if err != nil {
+		return DictionaryResult{}, err
+	}
+	if opts.Dialect == "" {
+		opts.Dialect = emitOpts.Dialect
+	}
+	res, err := RenderDictionaryBundle(dbName, opts.Schema, schemas, opts)
+	if err != nil {
+		return DictionaryResult{}, err
+	}
+	if truncated > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("当前模式下物理表超过单次导出上限 200 张，已按前 200 张导出（另有 %d 张未包含；可通过 tables 指定目标表分批导出）", truncated))
+	}
+	return res, nil
 }
 
 func (s *Service) introspectBatch(ctx context.Context, sessionID, schema string, filter []string, maxTables int) ([]catalog.TableSchema, error) {
@@ -361,13 +372,9 @@ func (s *Service) introspectBatchWithMeta(ctx context.Context, sessionID, schema
 		targetNames = targetNames[:maxTables]
 	}
 
-	out := make([]catalog.TableSchema, 0, len(targetNames))
-	for _, tbl := range targetNames {
-		ts, err := s.catalog.IntrospectTable(ctx, sessionID, schema, tbl)
-		if err != nil || ts == nil {
-			continue
-		}
-		out = append(out, *ts)
+	out, err := s.catalog.IntrospectTablesBatch(ctx, sessionID, schema, targetNames)
+	if err != nil {
+		return nil, truncated, err
 	}
 	return out, truncated, nil
 }

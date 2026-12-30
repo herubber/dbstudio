@@ -134,7 +134,18 @@ func (s *Server) registerPipelineRoutes() {
 		if s.jobs != nil {
 			actor := principalFromContext(ctx)
 			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-			resp.Body.Jobs = s.jobs.ListForUser(actor.UserID, !authOn || actor.IsAdmin())
+			allowAll := (!authOn || actor.IsAdmin()) && actor.TokenPolicy == nil
+			items := s.jobs.ListForUser(actor.UserID, allowAll)
+			if actor.TokenPolicy != nil {
+				filtered := make([]job.Record, 0, len(items))
+				for _, rec := range items {
+					if s.canTokenAccessJob(ctx, rec) {
+						filtered = append(filtered, rec)
+					}
+				}
+				items = filtered
+			}
+			resp.Body.Jobs = items
 		} else {
 			resp.Body.Jobs = []job.Record{}
 		}
@@ -151,10 +162,8 @@ func (s *Server) registerPipelineRoutes() {
 		if s.jobs == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "任务中心未初始化", nil))
 		}
-		actor := principalFromContext(ctx)
-		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-		if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
-			return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权查看他人的后台任务", nil))
+		if !s.canActorAccessJob(ctx, req.JobID) {
+			return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权查看该后台任务", nil))
 		}
 		rec, ok := s.jobs.Get(req.JobID)
 		if !ok {
@@ -172,10 +181,8 @@ func (s *Server) registerPipelineRoutes() {
 	}, func(ctx context.Context, req *JobIDPath) (*JobCancelResponse, error) {
 		resp := &JobCancelResponse{}
 		if s.jobs != nil {
-			actor := principalFromContext(ctx)
-			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-			if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
-				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权取消他人的后台任务", nil))
+			if !s.canActorAccessJob(ctx, req.JobID) {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权取消该后台任务", nil))
 			}
 			resp.Body.Cancelled = s.jobs.Cancel(req.JobID)
 		}
@@ -191,10 +198,8 @@ func (s *Server) registerPipelineRoutes() {
 	}, func(ctx context.Context, req *JobIDPath) (*JobDeleteResponse, error) {
 		resp := &JobDeleteResponse{}
 		if s.jobs != nil {
-			actor := principalFromContext(ctx)
-			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-			if authOn && !s.jobs.CanAccess(req.JobID, actor.UserID, actor.IsAdmin()) {
-				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权删除他人的后台任务", nil))
+			if !s.canActorAccessJob(ctx, req.JobID) {
+				return nil, mapHumaError(core.NewError(core.CodeForbidden, "无权删除该后台任务", nil))
 			}
 			resp.Body.Deleted = s.jobs.Delete(req.JobID)
 		}
@@ -414,6 +419,57 @@ func (s *Server) bindJobOwner(ctx context.Context, rec *job.Record) {
 	}
 }
 
+// canActorAccessJob 统一校验多账号与分级策略令牌的任务访问权限（策略令牌即使由管理员签发亦受降权沙盒约束）
+func (s *Server) canActorAccessJob(ctx context.Context, jobID string) bool {
+	if s.jobs == nil {
+		return false
+	}
+	actor := principalFromContext(ctx)
+	authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+	rec, ok := s.jobs.Get(jobID)
+	if !ok {
+		return true // 交给调用方返回 404
+	}
+	if actor.TokenPolicy != nil {
+		if rec.OwnerUserID != "" && rec.OwnerUserID != actor.UserID {
+			return false
+		}
+		return s.canTokenAccessJob(ctx, rec)
+	}
+	if authOn && !s.jobs.CanAccess(jobID, actor.UserID, actor.IsAdmin()) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) canTokenAccessJob(ctx context.Context, rec job.Record) bool {
+	actor := principalFromContext(ctx)
+	if actor.TokenPolicy == nil {
+		return true
+	}
+	if rec.OwnerUserID != "" && rec.OwnerUserID != actor.UserID {
+		return false
+	}
+	if s.store == nil {
+		return actor.TokenPolicy.Normalize().DefaultAccess != "denied"
+	}
+	pol := actor.TokenPolicy.Normalize()
+	for _, cid := range []string{rec.SourceConnID, rec.TargetConnID} {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		prof, err := s.store.GetConnection(ctx, cid)
+		if err != nil {
+			return false
+		}
+		if lvl, _ := pol.EffectiveConnAccess(prof); lvl == "denied" {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handlePipelineUpload(w http.ResponseWriter, r *http.Request) {
 	if s.pipeline == nil {
 		http.Error(w, "pipeline service unavailable", http.StatusServiceUnavailable)
@@ -508,10 +564,8 @@ func (s *Server) handleJobArtifactDownload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jobID := r.PathValue("job_id")
-	actor := principalFromContext(r.Context())
-	authOn := s.auth != nil && s.auth.IsEnabled(r.Context())
-	if authOn && !s.jobs.CanAccess(jobID, actor.UserID, actor.IsAdmin()) {
-		writeJSONUnauthorized(w, http.StatusForbidden, string(core.CodeForbidden), "无权下载他人的任务产物文件")
+	if !s.canActorAccessJob(r.Context(), jobID) {
+		writeJSONUnauthorized(w, http.StatusForbidden, string(core.CodeForbidden), "无权下载该任务的产物文件")
 		return
 	}
 	reqName := strings.TrimSpace(r.URL.Query().Get("name"))

@@ -22,6 +22,7 @@ import (
 	"github.com/herubber/dbstudio/internal/job"
 	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/session"
+	"github.com/herubber/dbstudio/internal/storage"
 )
 
 // ExportRequest 大表或自定义 SQL 流式导出请求（支持 csv / json / ndjson / sql / xlsx 及列裁剪与 WHERE 条件过滤）
@@ -143,23 +144,34 @@ type TransferRequest struct {
 
 // Service 7 合 1 统一流式数据搬运引擎（全部任务异步运行于独立物理连接，绝不阻塞交互查询页签）
 type Service struct {
-	sessions  *session.Manager
-	catalog   *catalog.Service
-	jobs      *job.Manager
-	uploadDir string
+	sessions      *session.Manager
+	catalog       *catalog.Service
+	jobs          *job.Manager
+	store         *storage.Store
+	dataDir       string
+	uploadDir     string
+	backupDir     string
+	minFreeDiskMB int64
 }
 
 func NewService(sessions *session.Manager, cat *catalog.Service, jobs *job.Manager, dataDir string) *Service {
-	upDir := filepath.Join(dataDir, "uploads")
-	if dataDir == "" {
+	baseDir := strings.TrimSpace(dataDir)
+	upDir := filepath.Join(baseDir, "uploads")
+	bakDir := filepath.Join(baseDir, "backups")
+	if baseDir == "" {
 		upDir = filepath.Join(os.TempDir(), "dbstudio-uploads")
+		bakDir = filepath.Join(os.TempDir(), "dbstudio-backups")
 	}
 	_ = os.MkdirAll(upDir, 0o700)
+	_ = os.MkdirAll(bakDir, 0o700)
 	return &Service{
-		sessions:  sessions,
-		catalog:   cat,
-		jobs:      jobs,
-		uploadDir: upDir,
+		sessions:      sessions,
+		catalog:       cat,
+		jobs:          jobs,
+		dataDir:       baseDir,
+		uploadDir:     upDir,
+		backupDir:     bakDir,
+		minFreeDiskMB: defaultBackupMinFreeDiskMB,
 	}
 }
 
@@ -239,7 +251,7 @@ func (s *Service) StartExport(req ExportRequest) (job.Record, error) {
 	}
 	title := fmt.Sprintf("导出 %s (%s)", label, strings.ToUpper(fmtLower))
 
-	rec := s.jobs.Submit(job.KindExport, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindExport, title, job.SubmitMeta{SourceConnID: req.ConnID}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("建立独立只读连接")
 		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
 		if err != nil {
@@ -596,7 +608,7 @@ func (s *Service) StartImport(req ImportRequest) (job.Record, error) {
 	req.Mappings = activeMappings
 
 	title := fmt.Sprintf("导入数据 → %s (%s)", req.Table, strings.ToUpper(req.Format))
-	rec := s.jobs.Submit(job.KindImport, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindImport, title, job.SubmitMeta{TargetConnID: req.ConnID}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("连接目标库并加载表结构")
 		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
 		if err != nil {
@@ -761,12 +773,27 @@ func executeSingleTableImport(
 // ---- 3. 同/异构表复制 (StartTableCopy) ----
 
 func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
+	return s.startTableCopyWithMeta(req, "", nil, false, job.SubmitMeta{
+		SourceConnID: req.SourceConnID,
+		TargetConnID: req.TargetConnID,
+	})
+}
+
+func (s *Service) startTableCopyWithMeta(
+	req TableCopyRequest,
+	conflictMode string,
+	conflictKeys []string,
+	skipErrors bool,
+	meta job.SubmitMeta,
+) (job.Record, error) {
 	if req.SourceConnID == "" || req.TargetConnID == "" || req.SourceTable == "" || req.TargetTable == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "表复制缺少必要的源/目标连接或表名", nil)
 	}
 	title := fmt.Sprintf("复制表 %s → %s", req.SourceTable, req.TargetTable)
+	meta.SourceConnID = strings.TrimSpace(req.SourceConnID)
+	meta.TargetConnID = strings.TrimSpace(req.TargetConnID)
 
-	rec := s.jobs.Submit(job.KindCopy, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindCopy, title, meta, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("连接源库与目标库")
 		srcSess, closeSrc, err := s.openDedicatedSession(ctx, req.SourceConnID, req.SourceDatabase)
 		if err != nil {
@@ -796,26 +823,46 @@ func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
 			}
 		}
 
-		// 目标库建表
-		err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
-			opts := schemaops.EmitOptions{Dialect: dstSess.Dialect, QuoteMode: core.QuoteAlways}
-			if req.DropIfExists {
-				tblRef := quoteExecTableRef(dstTS.Schema, dstTS.Name, dstSess.Dialect)
-				_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
-			}
-			plan := schemaops.EmitCreateTable(dstTS, opts)
-			for _, st := range plan.Statements {
-				if _, execErr := dstConn.ExecPlain(ctx, st); execErr != nil {
-					rep.Log("复制建表 %s 失败（DDL: %s）：%v", dstTS.Name, truncateDiagnosticSQL(st, 400), execErr)
-					return fmt.Errorf("复制建表 %s 失败: %w", dstTS.Name, execErr)
+		skipCreate := false
+		if !req.DropIfExists && (strings.EqualFold(conflictMode, "upsert") || strings.EqualFold(conflictMode, "skip")) {
+			if dstSummaries, lErr := s.catalog.ListTables(ctx, dstSess.SessionID, req.TargetSchema); lErr == nil {
+				for _, t := range dstSummaries {
+					if t.Kind == catalog.KindTable && strings.EqualFold(t.Name, dstTS.Name) {
+						skipCreate = true
+						break
+					}
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			return err
 		}
-		rep.Log("目标表 %s 结构已创建完成", dstTS.Name)
+
+		// 目标库建表
+		if !skipCreate {
+			err = s.sessions.WithConn(ctx, dstSess.SessionID, func(dstConn driver.Conn, _ session.SessionSummary) error {
+				opts := schemaops.EmitOptions{Dialect: dstSess.Dialect, QuoteMode: core.QuoteAlways}
+				if req.DropIfExists {
+					tblRef := quoteExecTableRef(dstTS.Schema, dstTS.Name, dstSess.Dialect)
+					_, _ = dstConn.ExecPlain(ctx, "DROP TABLE IF EXISTS "+tblRef)
+				}
+				plan := schemaops.EmitCreateTable(dstTS, opts)
+				for _, st := range plan.Statements {
+					if _, execErr := dstConn.ExecPlain(ctx, st); execErr != nil {
+						if skipErrors {
+							rep.Warn(fmt.Sprintf("复制建表 %s 跳过错误：%v", dstTS.Name, execErr))
+						} else {
+							rep.Log("复制建表 %s 失败（DDL: %s）：%v", dstTS.Name, truncateDiagnosticSQL(st, 400), execErr)
+							return fmt.Errorf("复制建表 %s 失败: %w", dstTS.Name, execErr)
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			rep.Log("目标表 %s 结构已创建完成", dstTS.Name)
+		} else {
+			rep.Log("目标表 %s 已存在，直接以 %s 模式增量写入数据", dstTS.Name, strings.ToUpper(conflictMode))
+		}
 
 		if !req.IncludeData {
 			return nil
@@ -823,7 +870,8 @@ func (s *Service) StartTableCopy(req TableCopyRequest) (job.Record, error) {
 
 		rep.SetStage("流式搬运表数据")
 		var totalRows int64
-		return s.streamCopySingleTable(ctx, srcSess, dstSess, *srcTS, dstTS, "", nil, nil, false, rep, &totalRows)
+		ckeys := resolveConflictKeys(conflictKeys, &dstTS)
+		return s.streamCopySingleTable(ctx, srcSess, dstSess, *srcTS, dstTS, conflictMode, ckeys, nil, skipErrors, rep, &totalRows)
 	})
 	return rec, nil
 }
@@ -843,7 +891,7 @@ func (s *Service) StartBackup(req BackupRequest) (job.Record, error) {
 	}
 	title := fmt.Sprintf("逻辑备份 %s (.dbbak)", label)
 
-	rec := s.jobs.Submit(job.KindBackup, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindBackup, title, job.SubmitMeta{SourceConnID: req.ConnID}, func(ctx context.Context, rep *job.Reporter) error {
 		filePath, fileName, err := s.RunBackupToArtifact(ctx, req, rep, label)
 		if err != nil {
 			return err
@@ -864,17 +912,41 @@ func (s *Service) RunBackupToArtifact(
 	if strings.TrimSpace(label) == "" {
 		label = "backup"
 	}
+	artDir, err := s.jobs.ArtifactDir(rep.JobID())
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.checkBackupDiskWaterline(artDir); err != nil {
+		return "", "", err
+	}
+	fileName := fmt.Sprintf("%s_%s.dbbak", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"))
+	filePath := filepath.Join(artDir, fileName)
+	if _, err := s.runBackupToFile(ctx, req, rep, filePath, artDir); err != nil {
+		_ = os.Remove(filePath)
+		return "", "", err
+	}
+	return filePath, fileName, nil
+}
+
+// runBackupToFile 核心 .dbbak 逻辑备份执行器（附带周期性磁盘安全水位熔断，供产物备份与受管持久化备份共同复用）
+func (s *Service) runBackupToFile(
+	ctx context.Context,
+	req BackupRequest,
+	rep *job.Reporter,
+	filePath string,
+	diskCheckDir string,
+) (BackupManifest, error) {
 	rep.SetStage("连接源库并自省表结构")
 	sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
 	if err != nil {
-		return "", "", err
+		return BackupManifest{}, err
 	}
 	defer closeSess()
 
 	targetTables := req.Tables
 	allSummaries, err := s.catalog.ListTables(ctx, sess.SessionID, req.Schema)
 	if err != nil {
-		return "", "", err
+		return BackupManifest{}, err
 	}
 	if len(targetTables) == 0 {
 		for _, t := range allSummaries {
@@ -932,14 +1004,8 @@ func (s *Service) RunBackupToArtifact(
 		}
 	}
 
-	artDir, err := s.jobs.ArtifactDir(rep.JobID())
-	if err != nil {
-		return "", "", err
-	}
-	fileName := fmt.Sprintf("%s_%s.dbbak", sanitizeArchiveFileName(label), time.Now().Format("20060102_150405"))
-	filePath := filepath.Join(artDir, fileName)
-
 	var totalRows int64
+	var finalManifest BackupManifest
 	err = s.sessions.WithConn(ctx, sess.SessionID, func(conn driver.Conn, _ session.SessionSummary) error {
 		snapMode := "非快照直读"
 		releaseSnap := func() {}
@@ -954,6 +1020,9 @@ func (s *Service) RunBackupToArtifact(
 		if wErr != nil {
 			return wErr
 		}
+		bw.SetDiskGuard(backupDiskCheckEveryBytes, func() error {
+			return s.checkBackupDiskWaterline(diskCheckDir)
+		})
 
 		for idx, ts := range ordered {
 			if ctx.Err() != nil {
@@ -1018,6 +1087,7 @@ func (s *Service) RunBackupToArtifact(
 			return cErr
 		}
 		man := bw.Manifest()
+		finalManifest = man
 		if man.RawBytes > 0 {
 			savedPct := (1.0 - float64(man.CompressedBytes)/float64(man.RawBytes)) * 100.0
 			if savedPct < 0 {
@@ -1029,9 +1099,9 @@ func (s *Service) RunBackupToArtifact(
 		return nil
 	})
 	if err != nil {
-		return "", "", err
+		return BackupManifest{}, err
 	}
-	return filePath, fileName, nil
+	return finalManifest, nil
 }
 
 // ---- 5. .dbbak 预检 (InspectBackup) 与同/异构恢复 (StartRestore) ----
@@ -1041,44 +1111,7 @@ func (s *Service) InspectBackup(uploadID string) (BackupInspectResult, error) {
 	if err != nil {
 		return BackupInspectResult{}, err
 	}
-	m, err := ReadDBBakManifest(filePath)
-	if err != nil {
-		return BackupInspectResult{}, err
-	}
-	comp := m.Compression
-	if comp == "" {
-		// 兼容旧版 .dbbak（未写 compression 字段时为 gzip）
-		comp = "gzip"
-	}
-	var fileSize int64
-	if st, statErr := os.Stat(filePath); statErr == nil {
-		fileSize = st.Size()
-	}
-	out := BackupInspectResult{
-		FormatVersion:   m.FormatVersion,
-		CreatedAt:       m.CreatedAt,
-		SourceDialect:   m.SourceDialect,
-		SourceVersion:   m.SourceVersion,
-		Database:        m.Database,
-		Schema:          m.Schema,
-		SnapshotMode:    m.SnapshotMode,
-		Compression:     comp,
-		RawBytes:        m.RawBytes,
-		CompressedBytes: m.CompressedBytes,
-		FileSizeBytes:   fileSize,
-		Tables:          make([]BackupTableSummary, 0, len(m.Tables)),
-		ObjectCount:     len(m.Objects),
-	}
-	for _, t := range m.Tables {
-		out.TotalRows += t.RowCount
-		out.Tables = append(out.Tables, BackupTableSummary{
-			Schema:      t.Schema,
-			Name:        t.Name,
-			RowCount:    t.RowCount,
-			ColumnCount: len(t.SchemaDef.Columns),
-		})
-	}
-	return out, nil
+	return s.InspectBackupFromPath(filePath)
 }
 
 func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
@@ -1086,6 +1119,10 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 	if err != nil {
 		return job.Record{}, err
 	}
+	return s.startRestoreFromPath(filePath, req, job.SubmitMeta{TargetConnID: req.TargetConnID})
+}
+
+func (s *Service) startRestoreFromPath(filePath string, req RestoreRequest, meta job.SubmitMeta) (job.Record, error) {
 	if req.TargetConnID == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "恢复必须指定目标连接", nil)
 	}
@@ -1095,7 +1132,8 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 	}
 
 	title := fmt.Sprintf("恢复备份 (%s → 目标库)", manifest.SourceDialect)
-	rec := s.jobs.Submit(job.KindRestore, title, func(ctx context.Context, rep *job.Reporter) error {
+	meta.TargetConnID = strings.TrimSpace(req.TargetConnID)
+	rec := s.jobs.SubmitWithMeta(job.KindRestore, title, meta, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("连接目标库")
 		dstSess, closeDst, err := s.openDedicatedSession(ctx, req.TargetConnID, req.TargetDatabase)
 		if err != nil {
@@ -1244,6 +1282,13 @@ func (s *Service) StartRestore(req RestoreRequest) (job.Record, error) {
 // ---- 6. 跨库在线多表流式直传 (StartTransfer) ----
 
 func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
+	return s.startTransferWithMeta(req, job.SubmitMeta{
+		SourceConnID: req.SourceConnID,
+		TargetConnID: req.TargetConnID,
+	})
+}
+
+func (s *Service) startTransferWithMeta(req TransferRequest, meta job.SubmitMeta) (job.Record, error) {
 	if req.SourceConnID == "" || req.TargetConnID == "" {
 		return job.Record{}, core.NewError(core.CodeBadRequest, "在线传输必须指定源连接与目标连接", nil)
 	}
@@ -1251,8 +1296,10 @@ func (s *Service) StartTransfer(req TransferRequest) (job.Record, error) {
 	if len(req.Tables) == 0 {
 		title = "在线整库/模式传输"
 	}
+	meta.SourceConnID = strings.TrimSpace(req.SourceConnID)
+	meta.TargetConnID = strings.TrimSpace(req.TargetConnID)
 
-	rec := s.jobs.Submit(job.KindTransfer, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindTransfer, title, meta, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("建立源库与目标库双通道连接")
 		srcSess, closeSrc, err := s.openDedicatedSession(ctx, req.SourceConnID, req.SourceDatabase)
 		if err != nil {

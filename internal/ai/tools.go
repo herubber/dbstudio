@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/herubber/dbstudio/internal/core"
 	"github.com/herubber/dbstudio/internal/dba"
 	"github.com/herubber/dbstudio/internal/driver"
 	"github.com/herubber/dbstudio/internal/pipeline"
+	"github.com/herubber/dbstudio/internal/query"
 	"github.com/herubber/dbstudio/internal/schemaops"
 	"github.com/herubber/dbstudio/internal/session"
 	"github.com/herubber/dbstudio/internal/storage"
@@ -254,78 +254,19 @@ func buildDatabaseTools(privacyMode string) []ToolDef {
 	return tools
 }
 
-// IsReadOnlySQL 词法级严格只读安全闸门：拦截任何写操作、DDL、多语句分号注入与写锁子句（供 AI 与 MCP 共享复用）
+// IsReadOnlySQL 词法级严格只读安全闸门：拦截任何写操作、DDL、多语句分号注入、SELECT INTO、行级写锁与高危函数（供 AI 与 MCP 共享复用）
 func IsReadOnlySQL(raw string) (bool, string) {
-	return isReadOnlySQL(raw)
+	return query.ValidateReadOnlySQL(core.DialectPostgres, raw)
+}
+
+// IsReadOnlySQLForDialect 按指定目标数据库方言的注释与引号词法规则校验只读 SQL
+func IsReadOnlySQLForDialect(d core.DialectId, raw string) (bool, string) {
+	return query.ValidateReadOnlySQL(d, raw)
 }
 
 // isReadOnlySQL 词法级严格只读安全闸门：拦截任何写操作、DDL、多语句分号注入与写锁子句
 func isReadOnlySQL(raw string) (bool, string) {
-	// 剥离前导空白与 SQL 注释
-	s := stripLeadingComments(raw)
-	if s == "" {
-		return false, "SQL 为空"
-	}
-	// 禁止在只读工具中通过分号堆叠多条语句
-	trimmed := strings.TrimSuffix(strings.TrimSpace(s), ";")
-	if hasUnquotedSemicolon(trimmed) {
-		return false, "只读工具仅允许单条查询语句，已拦截含分号的多语句请求"
-	}
-
-	fields := strings.Fields(trimmed)
-	if len(fields) == 0 {
-		return false, "SQL 为空"
-	}
-	first := strings.ToUpper(fields[0])
-	switch first {
-	case "SELECT", "WITH", "SHOW", "EXPLAIN", "PRAGMA", "DESCRIBE", "DESC":
-	default:
-		return false, fmt.Sprintf("安全闸门拦截：禁止通过只读工具执行 %s 写操作，请改由用户在编辑器人工审批执行", first)
-	}
-
-	// 即便以 WITH 开头，也禁止 CTE 夹带任意词边界写关键字（防 (DELETE ...)、换行/Tab 绕过）
-	if match := forbiddenWriteKeywordRe.FindString(trimmed); match != "" {
-		return false, fmt.Sprintf("安全闸门拦截：检测到写关键字 %s，禁止自动执行，请交由人工确认", strings.ToUpper(match))
-	}
-	return true, ""
-}
-
-var forbiddenWriteKeywordRe = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|MERGE|CALL|EXEC|EXECUTE)\b`)
-
-func stripLeadingComments(s string) string {
-	for {
-		s = strings.TrimSpace(s)
-		if strings.HasPrefix(s, "--") {
-			if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-				s = s[idx+1:]
-				continue
-			}
-			return ""
-		}
-		if strings.HasPrefix(s, "/*") {
-			if idx := strings.Index(s, "*/"); idx >= 0 {
-				s = s[idx+2:]
-				continue
-			}
-			return ""
-		}
-		return s
-	}
-}
-
-func hasUnquotedSemicolon(s string) bool {
-	inSingle, inDouble := false, false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-		} else if ch == '"' && !inSingle {
-			inDouble = !inDouble
-		} else if ch == ';' && !inSingle && !inDouble {
-			return true
-		}
-	}
-	return false
+	return query.ValidateReadOnlySQL(core.DialectPostgres, raw)
 }
 
 // executeTool 在当前受控数据库会话与隐私脱敏规则下执行单个 Function Call
@@ -405,8 +346,9 @@ func (s *Service) executeTool(
 			return toJSONString(map[string]any{"error": err.Error()}), trace, nil
 		}
 		view := schemaops.SummarizeERDiagram(rec, "summary")
-		trace.Summary = fmt.Sprintf("已加载 ER 图「%s」：%d 表 / %d 关系 / %d 分组批注", view.Name, len(view.Tables), len(view.Relations), len(view.Annotations))
-		return toJSONString(map[string]any{"found": true, "semantics": view}), trace, nil
+		scenarios, _ := s.store.ListERScenarios(ctx, rec.ID, access, false)
+		trace.Summary = fmt.Sprintf("已加载 ER 图「%s」：%d 表 / %d 关系 / %d 分组批注 / %d 场景用例", view.Name, len(view.Tables), len(view.Relations), len(view.Annotations), len(scenarios))
+		return toJSONString(map[string]any{"found": true, "semantics": view, "scenarios": scenarios}), trace, nil
 
 	case "infer_er_relations":
 		if s.schemaOps == nil {

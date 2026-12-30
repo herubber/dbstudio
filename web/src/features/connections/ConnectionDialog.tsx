@@ -75,6 +75,8 @@ export function ConnectionDialog() {
   const [database, setDatabase] = useState('');
   const [filePath, setFilePath] = useState('');
   const [group, setGroup] = useState('');
+  const [envTag, setEnvTag] = useState<NonNullable<ConnectionProfile['env_tag']>>('');
+  const [readOnly, setReadOnly] = useState(false);
   const [color, setColor] = useState('');
   const [visibility, setVisibility] = useState<'shared' | 'private'>('shared');
   const [quoteMode, setQuoteMode] = useState<'auto' | 'always' | 'never'>('auto');
@@ -108,6 +110,8 @@ export function ConnectionDialog() {
     setDatabase(d.database || '');
     setFilePath(d.file_path || '');
     setGroup(d.group || '');
+    setEnvTag('');
+    setReadOnly(false);
     setColor(d.color || '');
     setQuoteMode('auto');
     const validSSL = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'] as const;
@@ -184,6 +188,8 @@ export function ConnectionDialog() {
       setDatabase(existing.database ?? '');
       setFilePath(existing.file_path ?? '');
       setGroup(existing.group ?? '');
+      setEnvTag(existing.env_tag ?? '');
+      setReadOnly(Boolean(existing.read_only));
       setColor(existing.color ?? '');
       setVisibility(existing.visibility === 'private' ? 'private' : 'shared');
       setQuoteMode(existing.identifier_quote_mode ?? 'auto');
@@ -211,6 +217,8 @@ export function ConnectionDialog() {
       setDatabase('');
       setFilePath('');
       setGroup('');
+      setEnvTag('');
+      setReadOnly(false);
       setColor('');
       setVisibility(isAdmin ? 'shared' : 'private');
       setQuoteMode('auto');
@@ -268,6 +276,8 @@ export function ConnectionDialog() {
       database: database.trim() || undefined,
       file_path: selectedSpec?.form === 'sqlite' ? filePath.trim() : undefined,
       group: group.trim() || undefined,
+      env_tag: envTag || undefined,
+      read_only: readOnly || undefined,
       color: color || undefined,
       visibility: isAdmin ? visibility : 'private',
       identifier_quote_mode: quoteMode,
@@ -589,6 +599,43 @@ export function ConnectionDialog() {
                     </Field>
                   </>
                 )}
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <Field label="环境分类标签（供 AI 分级授权与醒目提示）">
+                    <select
+                      value={envTag}
+                      onChange={(e) =>
+                        setEnvTag(e.target.value as NonNullable<ConnectionProfile['env_tag']>)
+                      }
+                      className={inputCls}
+                    >
+                      <option value="">未标记</option>
+                      <option value="dev">开发 (dev)</option>
+                      <option value="test">测试 (test)</option>
+                      <option value="uat">预发验收 (uat)</option>
+                      <option value="staging">准生产 (staging)</option>
+                      <option value="prod">生产环境 (prod)</option>
+                    </select>
+                  </Field>
+
+                  <Field label="连接级写保护（硬件级防误伤）">
+                    <label
+                      className={`h-8 px-2.5 rounded border flex items-center gap-2 text-xs cursor-pointer select-none ${
+                        readOnly
+                          ? 'border-amber-500/60 bg-amber-500/12 text-amber-200 font-medium'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                      }`}
+                      title="开启后，无论是 Web 查询台还是任何 MCP / API Token，一律在底层拦截写 SQL、DDL 与回滚沙盒"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={readOnly}
+                        onChange={(e) => setReadOnly(e.target.checked)}
+                      />
+                      <span>强制只读硬锁 (Read-Only)</span>
+                    </label>
+                  </Field>
+                </div>
 
                 <div className="grid grid-cols-2 gap-3 pt-1">
                   <Field label="标识符自动引号策略">

@@ -52,11 +52,11 @@ type managedSession struct {
 type Service struct {
 	sessions *session.Manager
 
-	mu       sync.RWMutex
-	active   map[string]*managedSession
-	subMu    sync.RWMutex
-	sinks    map[string]EventSink
-	timeout  time.Duration
+	mu      sync.RWMutex
+	active  map[string]*managedSession
+	subMu   sync.RWMutex
+	sinks   map[string]EventSink
+	timeout time.Duration
 }
 
 // NewService 构造调试器服务

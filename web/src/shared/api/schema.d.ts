@@ -294,6 +294,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前可见的持久化分级权限 API/MCP 令牌（管理员看全量，成员看本人） */
+        get: operations["auth-list-policy-tokens"];
+        put?: never;
+        /** 签发按连接分级权限与敏感数据脱敏的持久化 API/MCP 令牌（明文仅返回一次） */
+        post: operations["auth-create-policy-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 同归属人原地扩容/续期已有未吊销 API/MCP 令牌的权限策略与有效期（客户端免重配立即热生效） */
+        put: operations["auth-update-policy-token"];
+        post?: never;
+        /** 删除指定的持久化 API/MCP 令牌记录（本人或管理员） */
+        delete: operations["auth-delete-policy-token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/tokens/{token_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 立即吊销指定的持久化 API/MCP 令牌（本人或管理员） */
+        post: operations["auth-revoke-policy-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/unlock": {
         parameters: {
             query?: never;
@@ -1066,6 +1119,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mcp/audits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询独立的 MCP 工具操作审计日志（管理员看全量，成员看本人名下令牌） */
+        get: operations["mcp-list-audits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/grant-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 外部 AI Agent 提交最小权限 JSON 申请单，换取 <70 字符极短 Web 审批链接（跟随 HTTP /mcp 开关，零数据库查询防连接名枚举） */
+        post: operations["mcp-create-grant-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/grant-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取指定待审批 AI 权限申请单详情（仅限已登录人类浏览器会话，拒绝一切 API 令牌调用） */
+        get: operations["mcp-get-grant-request"];
+        put?: never;
+        post?: never;
+        /** 拒绝并立即销毁指定的 AI 权限申请单（仅限已登录人类浏览器会话） */
+        delete: operations["mcp-delete-grant-request"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mcp/info": {
         parameters: {
             query?: never;
@@ -1076,6 +1181,23 @@ export interface paths {
         /** 获取 DBStudio 内置 MCP Server 接入配置元信息（仅管理员） */
         get: operations["mcp-info"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 动态热开启/关闭 Streamable HTTP /mcp 端点及默认安全策略（仅管理员，无需重启） */
+        put: operations["mcp-update-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1449,7 +1571,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 批量自省并导出 Markdown 或 100% 离线自包含 HTML 数据字典 */
+        /** 批量自省并导出 Markdown、离线自包含 HTML、原生 Excel (.xlsx) 或 Word (.docx) 数据字典 */
         post: operations["exportDictionary"];
         delete?: never;
         options?: never;
@@ -1468,6 +1590,58 @@ export interface paths {
         put?: never;
         /** 批量自省表结构与外键关系，生成离线 ER 图节点与关系边 */
         post: operations["getERDiagram"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/column-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出内置只读与当前用户自定义的标准列组模板（字段域、审计列组、国密三件套等） */
+        get: operations["listERColumnTemplates"];
+        put?: never;
+        /** 新建或按 ID 更新自定义标准列组模板（禁止改写内置只读模板） */
+        post: operations["upsertERColumnTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/column-templates/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定的自定义标准列组模板（仅创建者或管理员可删，内置模板受保护） */
+        delete: operations["deleteERColumnTemplate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 纯快照毫秒级对比两张已保存 ER 图的表结构、索引、CHECK、外键、安全语义徽标与业务场景差异（零数据库连接开销，供双 ER 图并排视口联动 Diff 视图使用） */
+        post: operations["compareERDiagrams"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1536,6 +1710,23 @@ export interface paths {
         put?: never;
         /** 无状态调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 边锚点优化 + 碰撞体检） */
         post: operations["layoutERPayload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/lint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 对当前 ER 画布或已保存 ER 图执行 9 条表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名保留字/冗余前缀索引等），返回健康分与可定位告警清单 */
+        post: operations["lintERPayload"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1692,6 +1883,58 @@ export interface paths {
         /** 将 ER 关系图安全回滚至指定历史修订版本（回滚前自动留档当前版本） */
         post: operations["rollbackERDiagram"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询指定 ER 图的全部业务场景用例及实时防漂移校验报告 */
+        get: operations["listERScenarios"];
+        put?: never;
+        /** 批量新增或幂等更新 ER 图业务场景用例与联动示例数据（与画布坐标独立存储，零乐观锁冲突） */
+        post: operations["upsertERScenarios"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 对指定 ER 图的场景用例执行只读防漂移体检（检查表/列/枚举值/Markdown 行内引用漂移） */
+        post: operations["validateERScenarios"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios/{scenario_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定 ER 图下的单条业务场景用例 */
+        delete: operations["deleteERScenario"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2391,6 +2634,60 @@ export interface components {
         AIProvidersListResponseBody: {
             providers: components["schemas"]["AIProviderProfile"][];
         };
+        APITokenPolicy: {
+            /** @description 兼容字段：对应 admin:connections（是否允许新建/更新连接配置） */
+            allow_conn_manage?: boolean;
+            /** @description 硬件级破坏性操作总锁（V2 默认 false，强制拦截 DROP/TRUNCATE/删列/覆盖删表/数据删除） */
+            allow_destructive?: boolean;
+            /** @description 兼容字段：对应 workspace:write（是否允许创建/修改本地 ER 画布与片段） */
+            allow_er_write: boolean;
+            /** @description 按 conn_id 定制的最高优先级细粒度权限与脱敏策略 */
+            conn_policies?: {
+                [key: string]: components["schemas"]["ConnAccessPolicy"];
+            };
+            /**
+             * @description 未单独配置连接的默认级别（默认 denied 白名单制）
+             * @enum {string}
+             */
+            default_access: "denied" | "read_only" | "read_write";
+            /** @description 默认级别下是否强制敏感数据脱敏 */
+            default_mask?: boolean;
+            /** @description 按连接 env_tag (dev/test/uat/staging/prod/untagged) 批量授权与脱敏规则 */
+            env_rules?: {
+                [key: string]: components["schemas"]["ConnAccessPolicy"];
+            };
+            /**
+             * Format: int64
+             * @description 策略代数：2 为细粒度 Scope 模型；缺省/0 按 V1 策略无损自动映射
+             */
+            policy_version?: number;
+            /** @description 可选 UI 角色预设标识：readonly_analyst | er_architect | app_developer | backup_inspector | release_dba | custom */
+            preset?: string;
+            /**
+             * @description 令牌适用入口：mcp_only 仅限 /mcp（默认推荐，封堵 REST/WS 旁路）| full_api 允许受控访问 REST API
+             * @enum {string}
+             */
+            scope_mode: "mcp_only" | "full_api";
+            /** @description V2 正交原子能力 Scope 列表（db:read / workspace:write / schema:migrate / db:write / ops:backup / ops:sync / dba:control / admin:connections） */
+            scopes?: string[] | null;
+        };
+        APITokenRecord: {
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            expires_at_ms: number;
+            id: string;
+            /** Format: int64 */
+            last_used_at_ms?: number;
+            last_used_ip?: string;
+            name: string;
+            owner_user_id: string;
+            owner_username: string;
+            policy: components["schemas"]["APITokenPolicy"];
+            /** Format: int64 */
+            revoked_at_ms?: number;
+            token_prefix: string;
+        };
         ActivitySession: {
             blocked_by?: string;
             client_addr: string;
@@ -2526,6 +2823,12 @@ export interface components {
             audits: components["schemas"]["AuthAuditEntry"][];
             lockouts: components["schemas"]["LockoutEntry"][];
         };
+        AuthCreatePolicyTokenHTTPResponseBody: {
+            /** @description 已持久化的令牌元数据与分级策略 */
+            record: components["schemas"]["APITokenRecord"];
+            /** @description 一次性明文令牌（dbs_pat_...，请立即复制妥善保存） */
+            token: string;
+        };
         AuthDisablePasswordHTTPRequestBody: {
             /** @description 当前访问密码 */
             current_password: string;
@@ -2556,6 +2859,9 @@ export interface components {
         };
         AuthLogoutHTTPResponseBody: {
             ok: boolean;
+        };
+        AuthPolicyTokensListHTTPResponseBody: {
+            tokens: components["schemas"]["APITokenRecord"][];
         };
         AuthUnlockHTTPRequestBody: {
             /** @description 要解除的锁定键（如 ip:1.2.3.4 或 user:admin；留空解除全部） */
@@ -2774,6 +3080,7 @@ export interface components {
         CheckDef: {
             expression: string;
             name: string;
+            not_valid?: boolean;
         };
         ClearHistoryResponseBody: {
             cleared: boolean;
@@ -2872,6 +3179,14 @@ export interface components {
             source_type?: string;
             target_name?: string;
             target_type?: string;
+        };
+        CompareERDiagramsRequest: {
+            /** @description 左侧基准 ER 图 ID */
+            left_diagram_id: string;
+            /** @description 右侧对比 ER 图 ID */
+            right_diagram_id: string;
+            /** @description 可选：生成表级对齐参考 DDL 的目标方言（留空自动取右侧或左侧图方言） */
+            target_dialect?: string;
         };
         CompareOptions: {
             apply_transforms_before_compare?: boolean;
@@ -2985,8 +3300,11 @@ export interface components {
             truncated?: boolean;
         };
         ComposeERRequest: {
+            align_layout_from_diagram_id?: string;
             annotations?: components["schemas"]["ERAnnotationInput"][] | null;
+            avoid_overlaps?: boolean;
             clone_from_id?: string;
+            column_tags?: components["schemas"]["ERColumnTagPatch"][] | null;
             conn_id?: string;
             database?: string;
             description?: string;
@@ -2994,6 +3312,7 @@ export interface components {
             driver?: string;
             dry_run?: boolean;
             external_tables?: components["schemas"]["ERExternalTableSourceInput"][] | null;
+            include_bounds?: boolean;
             include_physical_fks?: boolean;
             introspect_all?: boolean;
             introspect_tables?: string[] | null;
@@ -3002,7 +3321,20 @@ export interface components {
             node_styles?: components["schemas"]["ERNodeStyleInput"][] | null;
             options?: components["schemas"]["SavedEROptions"];
             relations?: components["schemas"]["ERRelationInput"][] | null;
+            return_view?: string;
+            scenarios?: components["schemas"]["ERScenario"][] | null;
             schema?: string;
+            sync_metadata_from?: components["schemas"]["ERSyncMetadataFromInput"];
+            views?: components["schemas"]["ERViewInput"][] | null;
+        };
+        ConnAccessPolicy: {
+            /**
+             * @description 访问级别：denied 禁止 | read_only 只读 | read_write 读写
+             * @enum {string}
+             */
+            level: "denied" | "read_only" | "read_write";
+            /** @description 是否强制对查询/画像/比对输出的行数据执行敏感脱敏 */
+            mask_sensitive?: boolean;
         };
         ConnTestResult: {
             /** @description 能力清单 */
@@ -3073,6 +3405,11 @@ export interface components {
             database?: string;
             /** @description 方言/驱动标识 */
             driver: string;
+            /**
+             * @description 环境标签（dev/test/uat/staging/prod）
+             * @enum {string}
+             */
+            env_tag?: "" | "dev" | "test" | "uat" | "staging" | "prod";
             /** @description SQLite 文件路径 */
             file_path?: string;
             /** @description 连接分组名称 */
@@ -3103,6 +3440,8 @@ export interface components {
              * @description 数据库端口
              */
             port?: number;
+            /** @description 连接级只读安全硬锁（开启后禁止通过 MCP/自动化工具对该连接执行写操作） */
+            read_only?: boolean;
             /** @description SSH 隧道配置 */
             ssh?: components["schemas"]["SSHConfig"];
             /** @description SSL/TLS 加密配置 */
@@ -3132,6 +3471,92 @@ export interface components {
             source_sql: string;
             target_dialect: string;
         };
+        CreateGrantRequestInput: {
+            /** @description 可选：发起申请的 Agent/客户端名（≤48 字，如 Claude Code / T3 Code） */
+            agent_name?: string;
+            /** @description 是否申请解锁硬件破坏锁（默认 false；申请为 true 时管理员须手动二次确认解锁） */
+            allow_destructive?: boolean;
+            /** @description 可选：按连接名/库名预填的细粒度权限提示（≤16 条，人类登录后自动匹配真实连接） */
+            conn_hints?: components["schemas"]["GrantConnHint"][] | null;
+            /**
+             * @description 未单独配置连接的默认级别（默认 read_only）
+             * @enum {string}
+             */
+            default_access?: "denied" | "read_only" | "read_write";
+            /** @description 默认级别下是否开启敏感脱敏（默认 true） */
+            default_mask?: boolean;
+            /** @description 可选：按环境标签（dev/test/uat/staging/prod/untagged）批量规则 */
+            env_rules?: {
+                [key: string]: components["schemas"]["ConnAccessPolicy"];
+            };
+            /**
+             * Format: int64
+             * @description 可选：本审批链接有效秒数（默认 1800 秒即 30 分钟，服务端钳制在 300..3600 秒）
+             */
+            expires_in_seconds?: number;
+            /**
+             * @description 可选申请意图：new(新建令牌) | upgrade(携带现有未吊销 Bearer dbs_pat_ 原地增量扩容) | renew(续期)
+             * @enum {string}
+             */
+            intent?: "new" | "upgrade" | "renew";
+            /** @description 可选：建议令牌名称（≤64 字，留空自动填充默认名） */
+            name?: string;
+            /** @description 可选一键预设：readonly_analyst | er_architect | app_developer | backup_inspector | dba_release */
+            preset?: string;
+            /** @description 必填：向管理员说明本次权限申请的业务用途（≤280 字，纯文本展示） */
+            reason: string;
+            /** @description 期望勾选的原子 Scope 列表（db:read / workspace:write / schema:migrate / db:write / ops:backup / ops:sync / dba:control / admin:connections） */
+            scopes?: string[] | null;
+            /**
+             * Format: int64
+             * @description 建议有效天数（强制钳制 1..365，默认 30；禁止 Agent 预设永不过期）
+             */
+            ttl_days?: number;
+        };
+        CreateMCPGrantRequestHTTPResponseBody: {
+            /** @description 发给人类管理员点击的极短 Web 审批链接（总长 < 70 字符，登录后自动预填勾选） */
+            approve_url: string;
+            /**
+             * Format: int64
+             * @description 过期时间戳（毫秒）
+             */
+            expires_at_ms: number;
+            /**
+             * Format: int64
+             * @description 剩余有效秒数（默认 1800 秒即 30 分钟，可请求 300..3600 秒）
+             */
+            expires_in_seconds: number;
+            /** @description 面向 Agent 的下一步操作提示 */
+            instructions: string;
+            /**
+             * @description 归一化后的申请意图（携带未吊销现令牌时自动为 upgrade）
+             * @enum {string}
+             */
+            intent: "new" | "upgrade" | "renew";
+            /** @description 12 位高熵审批短码（grt_xxxxxxxxxxxx） */
+            request_id: string;
+            /** @description 命中的高危风险标记（非空时管理员须在审批页逐项手动确认） */
+            risk_flags: string[];
+            /** @description 是否已安全绑定请求头携带的现有未吊销 dbs_pat_（true 时人类登录可一键原地扩容/续期，客户端免更换 Token） */
+            upgrade_bound: boolean;
+            /** @description 被自动忽略或钳制的字段告警 */
+            warnings?: string[] | null;
+        };
+        CreatePolicyTokenInput: {
+            /** @description 可选：关联的 AI 预填短链申请单 ID（签发成功后原子消费销毁，防二次复用） */
+            grant_request_id?: string;
+            /** @description 令牌备注名称（如 T3 Code / Kingbase 开发巡检） */
+            name: string;
+            /** @description 是否永不过期 */
+            never_expires?: boolean;
+            /** @description 令牌绑定的分级访问与脱敏策略 */
+            policy: components["schemas"]["APITokenPolicy"];
+            /**
+             * Format: int64
+             * @description 有效天数（默认 90 天，0 表示永不过期，最大 3650 天）
+             */
+            ttl_days?: number;
+        };
         CreateUserInput: {
             display_name?: string;
             password: string;
@@ -3149,6 +3574,7 @@ export interface components {
             database?: string;
         };
         DDLPlan: {
+            blocking_errors?: string[] | null;
             requires_rebuild: boolean;
             statements: string[];
             warnings: string[];
@@ -3418,6 +3844,16 @@ export interface components {
             closed_session_ids: string[];
             deleted: boolean;
         };
+        DeleteERScenarioHTTPResponseBody: {
+            /** Format: int64 */
+            deleted_count: number;
+            /** Format: int64 */
+            scenarios_updated_at_ms: number;
+        };
+        DeleteMCPGrantRequestHTTPResponseBody: {
+            deleted: boolean;
+            request_id: string;
+        };
         DeleteSavedERDiagramResponseBody: {
             deleted: boolean;
         };
@@ -3460,18 +3896,31 @@ export interface components {
         };
         DictionaryExportRequestBody: {
             /** @enum {string} */
-            format: "markdown" | "html";
+            format: "markdown" | "html" | "xlsx" | "docx";
             schema?: string;
             session_id: string;
             tables?: string[] | null;
         };
         DictionaryResult: {
+            binary_base64?: string;
             content: string;
+            content_omitted?: boolean;
+            download_command?: string;
+            /** Format: int64 */
+            download_expires_in_seconds?: number;
+            download_ticket?: string;
+            download_url?: string;
             filename: string;
             /** @enum {string} */
-            format: "markdown" | "html";
+            format: "markdown" | "html" | "xlsx" | "docx";
+            mime_type?: string;
+            saved_path?: string;
+            sha256?: string;
+            /** Format: int64 */
+            size_bytes?: number;
             /** Format: int64 */
             table_count: number;
+            warnings?: string[] | null;
         };
         DiskUsage: {
             /** @description 是否成功采集到磁盘容量 */
@@ -3528,21 +3977,57 @@ export interface components {
             comment?: string;
             data_type: string;
             default_expr?: string;
+            generated_expr?: string;
+            generated_stored?: boolean;
             is_foreign_key: boolean;
             is_primary_key: boolean;
             name: string;
             nullable: boolean;
+            semantic_tags?: string[] | null;
             unique?: boolean;
         };
         ERColumnPair: {
             sourceColumn: string;
             targetColumn: string;
         };
+        ERColumnTagPatch: {
+            column: string;
+            table: string;
+            tags: string[] | null;
+        };
+        ERColumnTemplate: {
+            builtin: boolean;
+            category: string;
+            columns: components["schemas"]["ERColumnTemplateColumn"][];
+            /** Format: int64 */
+            created_at_ms?: number;
+            description?: string;
+            id: string;
+            name: string;
+            owner_user_id?: string;
+            owner_username?: string;
+            supports_prefix?: boolean;
+            /** Format: int64 */
+            updated_at_ms?: number;
+        };
+        ERColumnTemplateColumn: {
+            add_index?: boolean;
+            auto_increment?: boolean;
+            comment?: string;
+            data_type: string;
+            default_expr?: string;
+            is_primary_key?: boolean;
+            name: string;
+            nullable: boolean;
+            semantic_tags?: string[] | null;
+            unique?: boolean;
+        };
         ERComposeResult: {
             changes: string[];
             diagnostics: components["schemas"]["ERDiagnostics"];
             diagram: components["schemas"]["SavedERDiagramSummary"];
             dry_run: boolean;
+            scenario_validation?: components["schemas"]["ERScenarioValidationReport"];
             stats: components["schemas"]["ERDiagramStats"];
             summary: components["schemas"]["ERSemanticView"];
         };
@@ -3565,10 +4050,12 @@ export interface components {
             annotation_bounds: components["schemas"]["ERRect"][];
             /** Format: double */
             aspect_ratio: number;
+            border_crossings: components["schemas"]["ERGroupBorderIssue"][];
             /** Format: double */
             canvas_height: number;
             /** Format: double */
             canvas_width: number;
+            group_header_collisions: components["schemas"]["ERGroupBorderIssue"][];
             group_overflows: components["schemas"]["ERGroupOverflowIssue"][];
             isolated_tables: string[];
             node_bounds: components["schemas"]["ERRect"][];
@@ -3601,6 +4088,57 @@ export interface components {
             schema?: string;
             summary?: string;
         };
+        ERDiagramColumnDiff: {
+            column: string;
+            differences: string[];
+            left_tags?: string[] | null;
+            left_type?: string;
+            right_tags?: string[] | null;
+            right_type?: string;
+            /** @enum {string} */
+            status: "added_right" | "only_left" | "modified";
+        };
+        ERDiagramCompareResult: {
+            dialect: string;
+            left: components["schemas"]["ERDiagramCompareSideSnapshot"];
+            node_status_left: {
+                [key: string]: string;
+            };
+            node_status_right: {
+                [key: string]: string;
+            };
+            right: components["schemas"]["ERDiagramCompareSideSnapshot"];
+            scenario_diffs: components["schemas"]["ERDiagramScenarioDiff"][];
+            summary: components["schemas"]["ERDiagramCompareSummary"];
+            table_diffs: components["schemas"]["ERDiagramTableDiff"][];
+        };
+        ERDiagramCompareSideSnapshot: {
+            diagram: components["schemas"]["SavedERDiagramSummary"];
+            payload: components["schemas"]["SavedERPayload"];
+            scenarios: components["schemas"]["ERScenario"][];
+        };
+        ERDiagramCompareSummary: {
+            /** Format: int64 */
+            column_tag_diff_tables: number;
+            /** Format: int64 */
+            different_tables: number;
+            /** Format: int64 */
+            identical_tables: number;
+            /** Format: int64 */
+            left_only_scenarios: number;
+            /** Format: int64 */
+            left_only_tables: number;
+            /** Format: int64 */
+            right_only_scenarios: number;
+            /** Format: int64 */
+            right_only_tables: number;
+            /** Format: int64 */
+            scenario_diff_count: number;
+            /** Format: int64 */
+            shared_scenarios: number;
+            /** Format: int64 */
+            total_unique_tables: number;
+        };
         ERDiagramRequestBody: {
             schema?: string;
             session_id: string;
@@ -3621,6 +4159,14 @@ export interface components {
             node_count: number;
             /** Format: int64 */
             revision_no: number;
+        };
+        ERDiagramScenarioDiff: {
+            differences: string[];
+            left_id?: string;
+            right_id?: string;
+            /** @enum {string} */
+            status: "identical" | "different" | "left_only" | "right_only";
+            title: string;
         };
         ERDiagramStats: {
             /** Format: int64 */
@@ -3645,6 +4191,25 @@ export interface components {
             real_tables: number;
             /** Format: int64 */
             total_tables: number;
+            /** Format: int64 */
+            views?: number;
+        };
+        ERDiagramTableDiff: {
+            align_to_left_sql?: string[] | null;
+            align_to_right_sql?: string[] | null;
+            check_diffs: string[];
+            column_diffs: components["schemas"]["ERDiagramColumnDiff"][];
+            fk_diffs: string[];
+            index_diffs: string[];
+            left_node_id?: string;
+            left_schema?: string;
+            right_node_id?: string;
+            right_schema?: string;
+            /** @enum {string} */
+            status: "identical" | "different" | "left_only" | "right_only";
+            summary: string;
+            table_key: string;
+            table_name: string;
         };
         ERDraftColumnInput: {
             auto_increment?: boolean;
@@ -3655,6 +4220,7 @@ export interface components {
             is_primary_key?: boolean;
             name: string;
             nullable?: boolean;
+            semantic_tags?: string[] | null;
             unique?: boolean;
         };
         ERDraftTableInput: {
@@ -3691,14 +4257,30 @@ export interface components {
             note?: string;
         };
         ERExportResult: {
+            binary_base64?: string;
             content: string;
+            content_omitted?: boolean;
             diagram_id?: string;
             dialect?: string;
+            download_command?: string;
+            /** Format: int64 */
+            download_expires_in_seconds?: number;
+            download_ticket?: string;
+            download_url?: string;
             filename: string;
             /** @enum {string} */
-            format: "mermaid" | "svg" | "ddl" | "markdown";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
+            image_base64?: string;
+            mime_type?: string;
             name: string;
+            saved_path?: string;
+            scenario_id?: string;
+            sha256?: string;
+            /** Format: int64 */
+            size_bytes?: number;
             statements?: string[] | null;
+            view_id?: string;
+            visual_audit?: components["schemas"]["ERVisualAudit"];
             warnings?: string[] | null;
         };
         ERExternalTableSourceInput: {
@@ -3709,11 +4291,54 @@ export interface components {
             schema?: string;
             tables?: string[] | null;
         };
+        ERGroupBorderIssue: {
+            element_id: string;
+            group_id: string;
+            group_title: string;
+            kind: string;
+            suggestion: string;
+        };
         ERGroupOverflowIssue: {
             group_id: string;
             group_title: string;
             member_id: string;
             suggestion: string;
+        };
+        ERLintIssue: {
+            column?: string;
+            columns?: string[] | null;
+            is_external?: boolean;
+            message: string;
+            node_id: string;
+            rule_id: string;
+            /** @enum {string} */
+            severity: "error" | "warning" | "info";
+            suggestion?: string;
+            table: string;
+        };
+        ERLintReport: {
+            /** Format: int64 */
+            error_count: number;
+            /** Format: int64 */
+            info_count: number;
+            issues: components["schemas"]["ERLintIssue"][];
+            /** Format: int64 */
+            score: number;
+            summary: components["schemas"]["ERLintSummary"];
+            /** Format: int64 */
+            warning_count: number;
+        };
+        ERLintSummary: {
+            /** Format: int64 */
+            checked_tables: number;
+            /** Format: int64 */
+            commented_columns: number;
+            /** Format: int64 */
+            commented_tables: number;
+            /** Format: int64 */
+            external_table_count: number;
+            /** Format: int64 */
+            total_columns: number;
         };
         ERNode: {
             charset?: string;
@@ -3802,6 +4427,113 @@ export interface components {
             target_column?: string;
             target_side?: string;
         };
+        ERScenario: {
+            bindings: components["schemas"]["ERScenarioBinding"][];
+            /** @enum {string} */
+            category?: "use_case" | "sample_data" | "design_decision" | "edge_case" | "migration";
+            /** Format: int64 */
+            created_at_ms?: number;
+            diagram_id?: string;
+            id: string;
+            markdown?: string;
+            sample_datasets: components["schemas"]["ERScenarioSampleDataset"][];
+            /** Format: int64 */
+            sort_order?: number;
+            steps?: components["schemas"]["ERScenarioStep"][] | null;
+            tags: string[];
+            title: string;
+            /** Format: int64 */
+            updated_at_ms?: number;
+        };
+        ERScenarioBinding: {
+            /** @description 本场景聚焦的关键列名列表（聚光灯下高亮并自动展开） */
+            columns?: string[] | null;
+            /** @description 可选：显式指定高亮的批注连线 ID（表间关联边由绑定表集合自动推导） */
+            edge_ids?: string[] | null;
+            /** @description 该表在本场景中承担的业务角色（如 版本时间轴 / 闭包路径表） */
+            role?: string;
+            /** @description 目标表自然键（如 biz_order / user_db.users）或节点 ID */
+            target: string;
+        };
+        ERScenarioIssue: {
+            code: string;
+            location: string;
+            message: string;
+            reference: string;
+            severity: string;
+            suggestion?: string;
+        };
+        ERScenarioRowHighlight: {
+            /** @description 可选：kind=modified 时精准高亮发生变化的列名列表 */
+            changed_columns?: string[] | null;
+            /**
+             * Format: int64
+             * @description 关联的 sample_datasets 下标（0-based）
+             */
+            dataset_index: number;
+            /**
+             * @description 变更类型：added(新增绿) | modified(修改黄) | deprecated(废弃/被替代灰删除线)
+             * @enum {string}
+             */
+            kind: "added" | "modified" | "deprecated";
+            /** @description 可选：该行变更的一句话说明（如 status: 0→1 且写入 paid_at） */
+            note?: string;
+            /**
+             * Format: int64
+             * @description 该数据集内的数据行下标（0-based）
+             */
+            row_index: number;
+        };
+        ERScenarioSampleDataset: {
+            /** @description 示例数据说明标题 */
+            caption?: string;
+            /** @description 重点关注列名列表 */
+            highlight_columns?: string[] | null;
+            /** @description 结构化示例数据行 */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /** @description 关联表自然键或表名 */
+            table: string;
+        };
+        ERScenarioStep: {
+            focus_columns?: {
+                [key: string]: string[] | null;
+            };
+            focus_tables?: string[] | null;
+            highlight_datasets?: number[] | null;
+            note?: string;
+            row_highlights?: components["schemas"]["ERScenarioRowHighlight"][] | null;
+            title: string;
+        };
+        ERScenarioUpsertResult: {
+            diagram_id: string;
+            dry_run: boolean;
+            /** Format: int64 */
+            saved_count: number;
+            scenarios: components["schemas"]["ERScenario"][];
+            /** Format: int64 */
+            scenarios_updated_at_ms?: number;
+            validation: components["schemas"]["ERScenarioValidationReport"];
+        };
+        ERScenarioValidationItem: {
+            issues: components["schemas"]["ERScenarioIssue"][];
+            scenario_id: string;
+            status: string;
+            title: string;
+        };
+        ERScenarioValidationReport: {
+            /** Format: int64 */
+            broken_count: number;
+            diagram_id?: string;
+            /** Format: int64 */
+            ok_count: number;
+            results: components["schemas"]["ERScenarioValidationItem"][];
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            warning_count: number;
+        };
         ERSemanticAnnotation: {
             bounds?: components["schemas"]["ERRect"];
             color?: string;
@@ -3859,6 +4591,24 @@ export interface components {
             /** Format: int64 */
             updated_at_ms: number;
             view_mode: string;
+            views?: components["schemas"]["ERSemanticViewLens"][] | null;
+        };
+        ERSemanticViewLens: {
+            description?: string;
+            has_custom_positions?: boolean;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            table_count: number;
+            visible_node_ids: string[];
+        };
+        ERSyncMetadataFromInput: {
+            /** @description 参考源 ER 图 ID */
+            diagram_id: string;
+            /** @description 可选：要同步的元数据维度列表，支持 column_tags | enum_cards | scenarios（留空默认全选三项） */
+            include?: string[] | null;
+            /** @description 可选：目标已存在同名徽标/枚举卡/场景时是否覆盖（默认 false，仅增量补充合并） */
+            overwrite?: boolean;
         };
         ERTableDiffItem: {
             has_destructive?: boolean;
@@ -3872,6 +4622,38 @@ export interface components {
             table?: string;
             table_id: string;
             warnings?: string[] | null;
+        };
+        ERViewInput: {
+            description?: string;
+            id?: string;
+            name: string;
+            positions?: {
+                [key: string]: components["schemas"]["ERPosition"];
+            };
+            tables: string[] | null;
+        };
+        ERVisualAudit: {
+            /** Format: double */
+            aspect_ratio: number;
+            border_crossings: components["schemas"]["ERGroupBorderIssue"][];
+            /** Format: double */
+            canvas_height: number;
+            /** Format: double */
+            canvas_width: number;
+            degraded_to_svg?: boolean;
+            /** Format: int64 */
+            edge_count: number;
+            /** Format: int64 */
+            enum_card_count: number;
+            /** Format: int64 */
+            group_count: number;
+            group_header_collisions: components["schemas"]["ERGroupBorderIssue"][];
+            group_overflows: components["schemas"]["ERGroupOverflowIssue"][];
+            isolated_tables: string[];
+            overlaps: components["schemas"]["EROverlapIssue"][];
+            rasterizer?: string;
+            /** Format: int64 */
+            table_count: number;
         };
         EditApplyResult: {
             /** Format: int64 */
@@ -4068,6 +4850,7 @@ export interface components {
             total_cost: number;
             /** Format: double */
             total_time_ms: number;
+            warnings?: string[] | null;
         };
         ExplainRequest: {
             analyze?: boolean;
@@ -4075,6 +4858,8 @@ export interface components {
             database?: string;
             session_id?: string;
             sql: string;
+            /** Format: int64 */
+            timeout_ms?: number;
         };
         ExportERDiagramHTTPRequestBody: {
             /**
@@ -4086,9 +4871,22 @@ export interface components {
              * @description 导出格式
              * @enum {string}
              */
-            format: "mermaid" | "svg" | "ddl" | "markdown";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
+            /** @description 是否在底部附带全语义矢量图例 */
+            include_legend?: boolean;
+            /** @description 是否附带几何与视觉自检报告 */
+            include_visual_audit?: boolean;
+            /** @description 可选：按指定业务场景 ID 或标题切片导出聚焦子图 */
+            scenario_id?: string;
             /** @description format=ddl 时的目标方言 ID */
             target_dialect?: string;
+            /**
+             * @description SVG/PNG/HTML 导出主题
+             * @enum {string}
+             */
+            theme?: "dark" | "light";
+            /** @description 可选：按指定单模型专题子视图 ID 或名称切片导出 */
+            view_id?: string;
         };
         ExportRequest: {
             columns?: string[] | null;
@@ -4137,6 +4935,65 @@ export interface components {
             desc?: string;
             name: string;
             optional?: boolean;
+        };
+        GrantConnHint: {
+            /**
+             * @description 期望访问级别
+             * @enum {string}
+             */
+            level: "denied" | "read_only" | "read_write";
+            /** @description 可选：是否开启敏感数据脱敏（指针防 JSON 零值误关脱敏；缺省时 read_only 默认 true） */
+            mask_sensitive?: boolean;
+            /** @description 目标连接提示（可填 conn_id、精确连接名或默认库名，如 app_dev） */
+            match: string;
+        };
+        GrantRequestRecord: {
+            agent_name?: string;
+            allow_destructive: boolean;
+            approve_url?: string;
+            conn_hints: components["schemas"]["GrantConnHint"][];
+            /** Format: int64 */
+            created_at_ms: number;
+            /** @enum {string} */
+            default_access: "denied" | "read_only" | "read_write";
+            default_mask: boolean;
+            env_rules?: {
+                [key: string]: components["schemas"]["ConnAccessPolicy"];
+            };
+            /** Format: int64 */
+            expires_at_ms: number;
+            /** Format: int64 */
+            expires_in_seconds: number;
+            /** @enum {string} */
+            intent?: "new" | "upgrade" | "renew";
+            name: string;
+            preset?: string;
+            reason: string;
+            request_id: string;
+            requester_ip?: string;
+            risk_flags: string[];
+            scopes: string[];
+            /** @enum {string} */
+            status?: "active" | "expired";
+            target_token?: components["schemas"]["GrantTargetTokenSnapshot"];
+            target_token_id?: string;
+            /** Format: int64 */
+            ttl_days: number;
+            warnings?: string[] | null;
+        };
+        GrantTargetTokenSnapshot: {
+            can_in_place_update: boolean;
+            current_policy?: components["schemas"]["APITokenPolicy"];
+            expired: boolean;
+            /** Format: int64 */
+            expires_at_ms: number;
+            id: string;
+            in_place_denied_reason?: string;
+            name: string;
+            owner_user_id: string;
+            owner_username: string;
+            revoked: boolean;
+            token_prefix: string;
         };
         HealthResponseBody: {
             /**
@@ -4328,8 +5185,23 @@ export interface components {
             diagnostics: components["schemas"]["ERDiagnostics"];
             payload: components["schemas"]["SavedERPayload"];
         };
+        LintERPayloadHTTPRequestBody: {
+            /** @description 可选：按已保存 ER 图 ID 执行体检 */
+            diagram_id?: string;
+            /** @description 目标数据库方言 ID（留空默认 postgres） */
+            driver?: string;
+            /** @description 可选：无状态实时画布快照（优先于 diagram_id，支持未保存画布实时体检） */
+            payload?: components["schemas"]["SavedERPayload"];
+        };
+        ListERColumnTemplatesHTTPResponseBody: {
+            templates: components["schemas"]["ERColumnTemplate"][];
+        };
         ListERRevisionsHTTPResponseBody: {
             items: components["schemas"]["ERDiagramRevisionSummary"][];
+        };
+        ListERScenariosHTTPResponseBody: {
+            scenarios: components["schemas"]["ERScenario"][];
+            validation: components["schemas"]["ERScenarioValidationReport"];
         };
         ListHistoryResponseBody: {
             items: components["schemas"]["SQLHistoryEntry"][];
@@ -4384,6 +5256,31 @@ export interface components {
             remaining_secs: number;
             target: string;
         };
+        MCPAuditListResponseBody: {
+            audits: components["schemas"]["MCPAuditRecord"][];
+        };
+        MCPAuditRecord: {
+            actor_user_id?: string;
+            actor_username?: string;
+            client_ip?: string;
+            conn_id?: string;
+            /** Format: int64 */
+            created_at_ms: number;
+            database_name?: string;
+            /** Format: int64 */
+            duration_ms: number;
+            error_code?: string;
+            id: string;
+            risk_level: string;
+            scope_required?: string;
+            sql_fingerprint?: string;
+            status: string;
+            target_object?: string;
+            token_id?: string;
+            token_name?: string;
+            tool_name: string;
+            transport: string;
+        };
         MCPInfoHTTPResponseBody: {
             /** @description 当前 HTTP MCP 是否放行 ER 图本地画布建模写工具 */
             allow_er_write: boolean;
@@ -4395,12 +5292,24 @@ export interface components {
             data_dir: string;
             /** @description 当前 dbstudio 二进制绝对路径 */
             executable_path: string;
+            /** @description 相对站点根的免登录 MCP 对接指南路径（开启 /mcp 时可读） */
+            guide_endpoint: string;
             /** @description 当前 serve 实例是否启用了 Streamable HTTP /mcp */
             http_enabled: boolean;
             /** @description 相对站点根的 MCP HTTP 端点路径 */
             http_endpoint: string;
+            /** @description 相对站点根的免登录权威 SKILL.md 路径（开启 /mcp 时可读） */
+            skill_endpoint: string;
             /** @description 内嵌权威 DBStudio MCP SKILL.md 全文（供外部 Agent 一键复制或安装） */
             skill_markdown: string;
+        };
+        MCPSettingsUpdateHTTPRequestBody: {
+            /** @description 未携带分级策略令牌时的默认 ER 图画布建模开关 */
+            allow_er_write?: boolean;
+            /** @description 未携带分级策略令牌时的默认数据库写开关（建议保持 false，改用分级权限令牌授权） */
+            allow_write?: boolean;
+            /** @description 是否开启 Streamable HTTP /mcp 服务端点（热生效，无需重启） */
+            http_enabled?: boolean;
         };
         NL2SQLRequest: {
             conn_id?: string;
@@ -4544,7 +5453,10 @@ export interface components {
         PatchERRequest: {
             add_external_tables?: components["schemas"]["ERExternalTableSourceInput"][] | null;
             add_introspect_tables?: string[] | null;
+            align_layout_from_diagram_id?: string;
+            avoid_overlaps?: boolean;
             change_summary?: string;
+            column_tags?: components["schemas"]["ERColumnTagPatch"][] | null;
             conn_id?: string;
             database?: string;
             description?: string;
@@ -4553,6 +5465,7 @@ export interface components {
             dry_run?: boolean;
             /** Format: int64 */
             expected_updated_at_ms?: number;
+            include_bounds?: boolean;
             layout_mode?: string;
             move_or_style_nodes?: components["schemas"]["ERNodeStyleInput"][] | null;
             name?: string;
@@ -4561,11 +5474,17 @@ export interface components {
             relayout?: boolean;
             remove_annotation_ids?: string[] | null;
             remove_relation_ids?: string[] | null;
+            remove_scenario_ids?: string[] | null;
             remove_tables?: string[] | null;
+            remove_view_ids?: string[] | null;
+            return_view?: string;
             schema?: string;
+            sync_metadata_from?: components["schemas"]["ERSyncMetadataFromInput"];
             upsert_annotations?: components["schemas"]["ERAnnotationInput"][] | null;
             upsert_draft_tables?: components["schemas"]["ERDraftTableInput"][] | null;
             upsert_relations?: components["schemas"]["ERRelationInput"][] | null;
+            upsert_scenarios?: components["schemas"]["ERScenario"][] | null;
+            upsert_views?: components["schemas"]["ERViewInput"][] | null;
         };
         PatchInspectRequest: {
             artifact_name?: string;
@@ -4671,6 +5590,12 @@ export interface components {
             display_name: string;
             /** @enum {string} */
             role: "admin" | "member";
+            /** @description 当前请求若通过持久化 API 令牌认证，记录令牌 ID */
+            token_id?: string;
+            /** @description 当前请求若通过持久化 API 令牌认证，记录令牌名称 */
+            token_name?: string;
+            /** @description 持久化 API 令牌绑定的细粒度访问与脱敏策略 */
+            token_policy?: components["schemas"]["APITokenPolicy"];
             user_id: string;
             username: string;
         };
@@ -4715,6 +5640,7 @@ export interface components {
             artifact_size?: number;
             artifacts?: components["schemas"]["ArtifactRef"][] | null;
             audit_summary?: components["schemas"]["AuditSummary"];
+            backup_id?: string;
             /** Format: int64 */
             created_at_ms: number;
             current_stage?: string;
@@ -4735,6 +5661,7 @@ export interface components {
             rows_per_sec: number;
             /** Format: int64 */
             rows_total: number;
+            source_conn_id?: string;
             /** Format: int64 */
             started_at_ms?: number;
             /** @enum {string} */
@@ -4743,6 +5670,7 @@ export interface components {
             tables_done: number;
             /** Format: int64 */
             tables_total: number;
+            target_conn_id?: string;
             title: string;
             warnings: string[];
         };
@@ -4758,12 +5686,15 @@ export interface components {
             /** @enum {string} */
             ddl_scope?: "draft_only" | "all";
             description?: string;
+            diagram_id?: string;
             driver?: string;
             /** @enum {string} */
-            format: "mermaid" | "svg" | "ddl" | "markdown";
+            format: "mermaid" | "svg" | "png" | "ddl" | "markdown" | "html" | "xlsx" | "docx";
             include_legend?: boolean;
+            include_visual_audit?: boolean;
             name?: string;
             payload: components["schemas"]["SavedERPayload"];
+            scenarios?: components["schemas"]["ERScenario"][] | null;
             schema?: string;
             target_dialect?: string;
             /** @enum {string} */
@@ -4969,6 +5900,8 @@ export interface components {
         SaveERDiagramRequestBody: {
             /** @description 可选：写入历史修订的变更摘要 */
             change_summary?: string;
+            /** @description 可选：另存为新图时同步克隆源 ER 图的全部业务场景用例 */
+            clone_scenarios_from_id?: string;
             /** @description 归属连接 ID */
             conn_id?: string;
             /** @description 归属连接名称 */
@@ -5004,10 +5937,12 @@ export interface components {
             schema?: string;
         };
         SavedERAnnotation: {
+            bundleId?: string;
             data: components["schemas"]["SavedERAnnotationData"];
             /** Format: int64 */
             height: number;
             id: string;
+            locked?: boolean;
             position: components["schemas"]["ERPosition"];
             type: string;
             /** Format: int64 */
@@ -5046,6 +5981,10 @@ export interface components {
             owner_user_id?: string;
             owner_username?: string;
             payload_json: string;
+            /** Format: int64 */
+            scenario_count?: number;
+            /** Format: int64 */
+            scenarios_updated_at_ms?: number;
             schema?: string;
             /** Format: int64 */
             updated_at_ms: number;
@@ -5066,6 +6005,10 @@ export interface components {
             node_count: number;
             owner_user_id?: string;
             owner_username?: string;
+            /** Format: int64 */
+            scenario_count?: number;
+            /** Format: int64 */
+            scenarios_updated_at_ms?: number;
             schema?: string;
             /** Format: int64 */
             updated_at_ms: number;
@@ -5097,9 +6040,11 @@ export interface components {
         };
         SavedERNode: {
             accentColor?: string;
+            bundleId?: string;
             collapsed?: boolean;
             entity: components["schemas"]["ERNode"];
             id: string;
+            locked?: boolean;
             position: components["schemas"]["ERPosition"];
             /** Format: int64 */
             width?: number;
@@ -5109,6 +6054,7 @@ export interface components {
             edgeLabelMode?: string;
             hideIsolated: boolean;
             hideLegend?: boolean;
+            layoutLocked?: boolean;
             notation?: string;
             showComments: boolean;
         };
@@ -5119,6 +6065,16 @@ export interface components {
             options: components["schemas"]["SavedEROptions"];
             /** Format: int64 */
             version: number;
+            views?: components["schemas"]["SavedERView"][] | null;
+        };
+        SavedERView: {
+            description?: string;
+            id: string;
+            name: string;
+            positions?: {
+                [key: string]: components["schemas"]["ERPosition"];
+            };
+            visibleNodeIds: string[];
         };
         SavepointRequestBody: {
             /** @description 保存点名称（留空则自动生成 sp_N） */
@@ -5672,12 +6628,35 @@ export interface components {
              */
             state: "idle" | "active" | "aborted";
         };
+        UpdatePolicyTokenInput: {
+            /** @description 可选：关联的 AI 预填短链申请单 ID（原地更新成功后原子消费销毁） */
+            grant_request_id?: string;
+            /** @description 是否保持原过期时间不变 */
+            keep_expiry?: boolean;
+            /** @description 可选：更新令牌备注名（留空保持原名） */
+            name?: string;
+            /** @description 是否设为永不过期 */
+            never_expires?: boolean;
+            /** @description 更新后的完整分级访问与脱敏策略 */
+            policy: components["schemas"]["APITokenPolicy"];
+            /**
+             * Format: int64
+             * @description 可选：从当前时间起重新计算有效天数（>0 更新过期时间；0 保持不变除非 never_expires=true）
+             */
+            ttl_days?: number;
+        };
         UpdateUserInput: {
             disabled?: boolean;
             display_name?: string;
             new_password?: string;
             /** @enum {string} */
             role?: "admin" | "member";
+        };
+        UpsertERScenariosHTTPRequestBody: {
+            /** @description true 时仅做防漂移校验，不落盘 */
+            dry_run?: boolean;
+            /** @description 待新增或按 ID/标题幂等更新的业务场景用例列表 */
+            scenarios: components["schemas"]["ERScenario"][] | null;
         };
         UserPrivilegeMatrix: {
             dialect: string;
@@ -5717,6 +6696,10 @@ export interface components {
         };
         ValidateCronHTTPRequestBody: {
             cron_expr: string;
+        };
+        ValidateERScenariosHTTPRequestBody: {
+            /** @description 可选：待校验的场景草稿；留空则校验库中已保存的全部场景 */
+            scenarios?: components["schemas"]["ERScenario"][] | null;
         };
         ValidateWhereItem: {
             source_where?: string;
@@ -6351,6 +7334,164 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-list-policy-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthPolicyTokensListHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-create-policy-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePolicyTokenInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthCreatePolicyTokenHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-update-policy-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 目标 API 令牌 ID */
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePolicyTokenInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-delete-policy-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-revoke-policy-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenRecord"];
                 };
             };
             /** @description Error */
@@ -8057,6 +9198,147 @@ export interface operations {
             };
         };
     };
+    "mcp-list-audits": {
+        parameters: {
+            query?: {
+                /** @description 按令牌 ID 过滤 */
+                token_id?: string;
+                /** @description 按工具名过滤 */
+                tool_name?: string;
+                /** @description 按连接 ID 过滤 */
+                conn_id?: string;
+                /** @description 按调用状态过滤 */
+                status?: "" | "ok" | "error" | "denied";
+                /** @description 按风险级别过滤 */
+                risk_level?: "" | "read" | "workspace" | "write" | "destructive" | "denied";
+                /** @description 关键字检索（工具名/令牌名/对象/SQL指纹/错误码） */
+                q?: string;
+                /** @description 返回条数上限（默认 100，最大 300） */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPAuditListResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mcp-create-grant-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGrantRequestInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateMCPGrantRequestHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mcp-get-grant-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 待审批申请单 ID（grt_xxxxxxxxxxxx） */
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantRequestRecord"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mcp-delete-grant-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 待审批申请单 ID（grt_xxxxxxxxxxxx） */
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteMCPGrantRequestHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "mcp-info": {
         parameters: {
             query?: never;
@@ -8065,6 +9347,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPInfoHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "mcp-update-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPSettingsUpdateHTTPRequestBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -8844,6 +10159,131 @@ export interface operations {
             };
         };
     };
+    listERColumnTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListERColumnTemplatesHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    upsertERColumnTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ERColumnTemplate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERColumnTemplate"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteERColumnTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 自定义标准列组模板 ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    compareERDiagrams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompareERDiagramsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERDiagramCompareResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     composeERDiagram: {
         parameters: {
             query?: never;
@@ -8963,6 +10403,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LayoutERPayloadResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    lintERPayload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LintERPayloadHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERLintReport"];
                 };
             };
             /** @description Error */
@@ -9353,6 +10826,147 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SavedERDiagram"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listERScenarios: {
+        parameters: {
+            query?: {
+                /** @description 是否返回完整 Markdown 正文与示例数据行（默认 true） */
+                include_detail?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListERScenariosHTTPResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    upsertERScenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertERScenariosHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERScenarioUpsertResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    validateERScenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateERScenariosHTTPRequestBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ERScenarioValidationReport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteERScenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 已保存 ER 图唯一 ID */
+                diagram_id: string;
+                /** @description 要删除的场景用例 ID */
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteERScenarioHTTPResponseBody"];
                 };
             };
             /** @description Error */

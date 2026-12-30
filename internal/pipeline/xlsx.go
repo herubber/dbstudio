@@ -16,10 +16,10 @@ import (
 // 使用 inlineStr 内联字符串流式写入 worksheet XML，内存恒定 O(1)，百万行不爆内存，
 // 导出的 .xlsx 可被 Microsoft Excel、WPS、LibreOffice Calc 100% 原生打开。
 type StreamXLSXWriter struct {
-	zw      *zip.Writer
-	sheetW  *bufio.Writer
-	rowNum  int
-	closed  bool
+	zw     *zip.Writer
+	sheetW *bufio.Writer
+	rowNum int
+	closed bool
 }
 
 func NewStreamXLSXWriter(w io.Writer, sheetName string) (*StreamXLSXWriter, error) {

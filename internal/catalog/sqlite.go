@@ -238,6 +238,11 @@ func (sqliteProvider) IntrospectTable(ctx context.Context, conn driver.Conn, _, 
 		}
 	}
 
+	// 5. CHECK 检查约束（从 sqlite_master CREATE TABLE 原文词法提取表级与列级 CHECK）
+	if kind == KindTable && rawCreateOrig != "" {
+		ts.Checks = extractSQLiteChecks(rawCreateOrig, table)
+	}
+
 	return ts, nil
 }
 
@@ -428,4 +433,140 @@ func extractSQLiteGeneratedExpr(createSQL, colName string) string {
 		}
 	}
 	return ""
+}
+
+// extractSQLiteChecks 从 SQLite CREATE TABLE 语句中词法提取全部列级与表级 CHECK (...) 约束（跳过注释与字符串字面量）
+func extractSQLiteChecks(createSQL, table string) []CheckDef {
+	openIdx := strings.IndexByte(createSQL, '(')
+	if openIdx < 0 {
+		return []CheckDef{}
+	}
+	body, _, ok := extractParenGroup(createSQL, openIdx)
+	if !ok {
+		return []CheckDef{}
+	}
+
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	unquoteIdent := func(tok string) string {
+		t := strings.TrimSpace(tok)
+		if len(t) >= 2 {
+			if (t[0] == '"' && t[len(t)-1] == '"') || (t[0] == '`' && t[len(t)-1] == '`') || (t[0] == '[' && t[len(t)-1] == ']') {
+				return t[1 : len(t)-1]
+			}
+		}
+		return t
+	}
+
+	out := make([]CheckDef, 0)
+	seq := 0
+	inQuote := byte(0)
+	lastConstraintName := ""
+
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if inQuote != 0 {
+			if inQuote == '[' {
+				if ch == ']' {
+					inQuote = 0
+				}
+			} else if ch == inQuote {
+				if i+1 < len(body) && body[i+1] == inQuote {
+					i++
+				} else {
+					inQuote = 0
+				}
+			}
+			continue
+		}
+		if ch == '-' && i+1 < len(body) && body[i+1] == '-' {
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(body) && body[i+1] == '*' {
+			i += 2
+			for i+1 < len(body) && !(body[i] == '*' && body[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' || ch == '[' {
+			inQuote = ch
+			continue
+		}
+		if ch == ',' {
+			lastConstraintName = ""
+			continue
+		}
+
+		// 识别 CONSTRAINT <name>
+		if i+10 <= len(body) && strings.EqualFold(body[i:i+10], "CONSTRAINT") {
+			prevOK := i == 0 || !isWord(body[i-1])
+			nextOK := i+10 < len(body) && !isWord(body[i+10])
+			if prevOK && nextOK {
+				j := i + 10
+				for j < len(body) && (body[j] == ' ' || body[j] == '\t' || body[j] == '\r' || body[j] == '\n') {
+					j++
+				}
+				if j < len(body) {
+					if body[j] == '"' || body[j] == '`' || body[j] == '[' {
+						endCh := body[j]
+						if endCh == '[' {
+							endCh = ']'
+						}
+						k := j + 1
+						for k < len(body) && body[k] != endCh {
+							k++
+						}
+						if k < len(body) {
+							lastConstraintName = unquoteIdent(body[j : k+1])
+							i = k
+							continue
+						}
+					} else if isWord(body[j]) {
+						k := j
+						for k < len(body) && isWord(body[k]) {
+							k++
+						}
+						lastConstraintName = body[j:k]
+						i = k - 1
+						continue
+					}
+				}
+			}
+		}
+
+		// 识别 CHECK (...)
+		if i+5 <= len(body) && strings.EqualFold(body[i:i+5], "CHECK") {
+			prevOK := i == 0 || !isWord(body[i-1])
+			nextOK := i+5 == len(body) || !isWord(body[i+5])
+			if prevOK && nextOK {
+				j := i + 5
+				for j < len(body) && (body[j] == ' ' || body[j] == '\t' || body[j] == '\r' || body[j] == '\n') {
+					j++
+				}
+				if j < len(body) && body[j] == '(' {
+					if expr, endPos, okGrp := extractParenGroup(body, j); okGrp {
+						seq++
+						cname := lastConstraintName
+						if cname == "" {
+							cname = fmt.Sprintf("ck_%s_%d", table, seq)
+						}
+						out = append(out, CheckDef{
+							Name:       cname,
+							Expression: strings.TrimSpace(expr),
+						})
+						lastConstraintName = ""
+						i = j + endPos - 1
+						continue
+					}
+				}
+			}
+		}
+	}
+	return out
 }

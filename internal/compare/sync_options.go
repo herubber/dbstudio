@@ -19,11 +19,11 @@ import (
 
 // TemporalColumnRule 针对单表/单列的精细时间比对覆盖规则（留空字段继承全局 CompareOptions）
 type TemporalColumnRule struct {
-	Table            string `json:"table,omitempty"`             // 目标表名；留空或 "*" 匹配全部表
-	Column           string `json:"column"`                      // 目标列名；"*" 匹配该表全部时间列
-	Precision        string `json:"precision,omitempty" enum:"microsecond,millisecond,second,exact,"`
-	TZMode           string `json:"tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
-	NaiveTimezone    string `json:"naive_timezone,omitempty"`
+	Table            string   `json:"table,omitempty"` // 目标表名；留空或 "*" 匹配全部表
+	Column           string   `json:"column"`          // 目标列名；"*" 匹配该表全部时间列
+	Precision        string   `json:"precision,omitempty" enum:"microsecond,millisecond,second,exact,"`
+	TZMode           string   `json:"tz_mode,omitempty" enum:"utc_instant,assume_tz,wall_clock,"`
+	NaiveTimezone    string   `json:"naive_timezone,omitempty"`
 	OffsetMinutes    *int     `json:"offset_minutes,omitempty"`    // 源端相对目标端的固定偏移（分钟），如 -480 表示 source - 8h == target
 	AllowZeroOffset  *bool    `json:"allow_zero_offset,omitempty"` // 当 OffsetMinutes != 0 时，是否同时允许原瞬间(0 偏移)判等（兼容同列混有正常行与历史偏移行）
 	ToleranceSeconds *int     `json:"tolerance_seconds,omitempty"` // 允许误差范围（秒，>=0），如 5 表示 ±5s 内判等
@@ -763,7 +763,10 @@ func (s *Service) StartDataDiffExportJob(req DataDiffExportRequest) (job.Record,
 	}
 
 	title := fmt.Sprintf("导出数据差异复核表 (%s)", strings.ToUpper(fmtLower))
-	rec := s.jobs.Submit(job.KindExport, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindExport, title, job.SubmitMeta{
+		SourceConnID: req.Source.ConnID,
+		TargetConnID: req.Target.ConnID,
+	}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("初始化源端与目标端只读数据源")
 		env, cleanup, err := s.openUnifiedCompareEnv(ctx, req.Source, req.Target)
 		if err != nil {

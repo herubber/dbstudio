@@ -24,17 +24,17 @@ const (
 	sqlHandleDbc  int16 = 2
 	sqlHandleStmt int16 = 3
 
-	sqlSuccess          int16 = 0
-	sqlSuccessWithInfo  int16 = 1
-	sqlNoData           int16 = 100
-	sqlAttrODBCVersion  int32 = 200
-	sqlOVODBC3          uintptr = 3
-	sqlNTS              int16 = -3
-	sqlDriverNoPrompt   uint16 = 0
-	sqlCChar            int16 = 1
-	sqlNullData         int64 = -1
-	sqlDBMSName         uint16 = 17
-	sqlDBMSVer          uint16 = 18
+	sqlSuccess         int16   = 0
+	sqlSuccessWithInfo int16   = 1
+	sqlNoData          int16   = 100
+	sqlAttrODBCVersion int32   = 200
+	sqlOVODBC3         uintptr = 3
+	sqlNTS             int16   = -3
+	sqlDriverNoPrompt  uint16  = 0
+	sqlCChar           int16   = 1
+	sqlNullData        int64   = -1
+	sqlDBMSName        uint16  = 17
+	sqlDBMSVer         uint16  = 18
 )
 
 type odbcLib struct {
@@ -56,8 +56,8 @@ type odbcLib struct {
 }
 
 var (
-	odbcOnce   sync.Once
-	odbcLoaded *odbcLib
+	odbcOnce    sync.Once
+	odbcLoaded  *odbcLib
 	odbcLoadErr error
 )
 
@@ -120,8 +120,8 @@ func ProbeODBC() ODBCProbeResult {
 }
 
 type odbcConn struct {
-	dialect core.DialectId
-	lib     *odbcLib
+	dialect    core.DialectId
+	lib        *odbcLib
 	env        uintptr
 	dbc        uintptr
 	mu         sync.Mutex

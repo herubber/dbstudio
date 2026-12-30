@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# DBStudio Git pre-push 防泄露门禁（由 make install-hooks 启用）
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+if [ -x "$ROOT_DIR/scripts/check-privacy.sh" ]; then
+  "$ROOT_DIR/scripts/check-privacy.sh" --pending-push
+fi

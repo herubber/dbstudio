@@ -2,14 +2,21 @@ import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   KeyRound,
   Plus,
+  Shield,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { ERNode } from '@/shared/api/types';
+import { apiClient } from '@/shared/api/client';
+import {
+  extractApiError,
+  type ERColumnTemplate,
+  type ERNode,
+} from '@/shared/api/types';
 
 type ERColumn = ERNode['columns'][number];
 import { Modal } from '@/shared/ui/Modal';
@@ -36,6 +43,14 @@ interface ERDraftTableModalProps {
   onConfirm: (result: DraftTableEditorResult) => void;
 }
 
+const COLUMN_SEMANTIC_OPTIONS = [
+  { code: 'encrypted', short: '密', label: '密文存储 (encrypted)', activeCls: 'bg-amber-500/25 border-amber-400 text-amber-200' },
+  { code: 'blind_index', short: '盲', label: '盲索引 (blind_index)', activeCls: 'bg-purple-500/25 border-purple-400 text-purple-200' },
+  { code: 'masked', short: '脱', label: '脱敏展示 (masked)', activeCls: 'bg-cyan-500/25 border-cyan-400 text-cyan-200' },
+  { code: 'immutable', short: '定', label: '历史不可变 (immutable)', activeCls: 'bg-slate-500/30 border-slate-400 text-slate-200' },
+  { code: 'business_key', short: '键', label: '稳定业务键 (business_key)', activeCls: 'bg-emerald-500/25 border-emerald-400 text-emerald-200' },
+] as const;
+
 const COMMON_TYPES = [
   'bigint',
   'int',
@@ -53,97 +68,62 @@ const COMMON_TYPES = [
   'uuid',
 ];
 
-const QUICK_FIELD_TEMPLATES: Array<{
-  id: string;
-  label: string;
-  tip: string;
-  columns: ERColumn[];
-}> = [
+/** 离线兜底的 5 套内置标准列组模板（与后端 storage.BuiltinERColumnTemplates 保持一致） */
+const FALLBACK_BUILTIN_TEMPLATES: ERColumnTemplate[] = [
   {
-    id: 'pk_id',
-    label: '+ 主键 id',
-    tip: '追加 bigint 自增主键 id',
+    id: 'builtin:snowflake-pk',
+    name: '雪花主键 ID',
+    category: 'pk',
+    description: '64 位分布式雪花/自增主键列',
+    builtin: true,
+    columns: [{ name: 'id', data_type: 'bigint', nullable: false, is_primary_key: true, comment: '主键ID（64位雪花ID）' }],
+  },
+  {
+    id: 'builtin:audit-timestamps',
+    name: '标准审计四件套',
+    category: 'audit',
+    description: '创建时间、更新时间、创建人、更新人标准审计列',
+    builtin: true,
     columns: [
-      {
-        name: 'id',
-        data_type: 'bigint',
-        nullable: false,
-        is_primary_key: true,
-        is_foreign_key: false,
-        auto_increment: true,
-        comment: '主键 ID',
-      },
+      { name: 'insert_time', data_type: 'timestamp', nullable: false, default_expr: 'CURRENT_TIMESTAMP', comment: '记录创建时间' },
+      { name: 'update_time', data_type: 'timestamp', nullable: false, default_expr: 'CURRENT_TIMESTAMP', comment: '记录最后更新时间' },
+      { name: 'create_by', data_type: 'bigint', nullable: true, comment: '创建人用户ID' },
+      { name: 'update_by', data_type: 'bigint', nullable: true, comment: '最后更新人用户ID' },
     ],
   },
   {
-    id: 'timestamps',
-    label: '+ 审计时间',
-    tip: '追加 created_at 与 updated_at 字段',
+    id: 'builtin:soft-delete-version',
+    name: '逻辑删除与乐观锁',
+    category: 'audit',
+    description: '标准软删除标记 is_del 与并发乐观锁版本号 version',
+    builtin: true,
     columns: [
-      {
-        name: 'created_at',
-        data_type: 'timestamp',
-        nullable: false,
-        is_primary_key: false,
-        is_foreign_key: false,
-        default_expr: 'CURRENT_TIMESTAMP',
-        comment: '创建时间',
-      },
-      {
-        name: 'updated_at',
-        data_type: 'timestamp',
-        nullable: false,
-        is_primary_key: false,
-        is_foreign_key: false,
-        default_expr: 'CURRENT_TIMESTAMP',
-        comment: '更新时间',
-      },
+      { name: 'is_del', data_type: 'smallint', nullable: false, default_expr: '0', comment: '逻辑删除标记（0=正常，1=已删除）' },
+      { name: 'version', data_type: 'integer', nullable: false, default_expr: '0', comment: '乐观锁版本号' },
     ],
   },
   {
-    id: 'soft_delete',
-    label: '+ 软删除',
-    tip: '追加 deleted_at 逻辑删除时间戳',
+    id: 'builtin:tenant-org-scope',
+    name: '多租户与组织归属',
+    category: 'governance',
+    description: '多租户隔离 tenant_org_id 与业务归属组织 org_id',
+    builtin: true,
     columns: [
-      {
-        name: 'deleted_at',
-        data_type: 'timestamp',
-        nullable: true,
-        is_primary_key: false,
-        is_foreign_key: false,
-        comment: '软删除时间（空表示未删除）',
-      },
+      { name: 'tenant_org_id', data_type: 'bigint', nullable: false, comment: '所属企业/机构租户组织ID', add_index: true },
+      { name: 'org_id', data_type: 'bigint', nullable: false, comment: '业务归属组织节点ID', add_index: true },
     ],
   },
   {
-    id: 'tenant_id',
-    label: '+ 租户 ID',
-    tip: '追加多租户隔离列 tenant_id',
+    id: 'builtin:gm-sensitive-triplet',
+    name: '国密敏感字段三件套',
+    category: 'security',
+    description: 'SM4 密文 + 脱敏展示 + SM3 盲索引（支持自定义英文前缀与中文名并自动建盲索引）',
+    builtin: true,
+    supports_prefix: true,
     columns: [
-      {
-        name: 'tenant_id',
-        data_type: 'bigint',
-        nullable: false,
-        is_primary_key: false,
-        is_foreign_key: false,
-        comment: '所属租户 ID',
-      },
-    ],
-  },
-  {
-    id: 'status',
-    label: '+ 状态码',
-    tip: '追加 status 状态列（可配套枚举卡片使用）',
-    columns: [
-      {
-        name: 'status',
-        data_type: 'smallint',
-        nullable: false,
-        is_primary_key: false,
-        is_foreign_key: false,
-        default_expr: '1',
-        comment: '状态（1启用 0禁用）',
-      },
+      { name: '{prefix}_cipher', data_type: 'varchar(512)', nullable: true, comment: '{label}国密密文（SM4存储）', semantic_tags: ['encrypted'] },
+      { name: '{prefix}_mask', data_type: 'varchar(128)', nullable: true, comment: '{label}脱敏展示值', semantic_tags: ['masked'] },
+      { name: '{prefix}_blind_idx', data_type: 'varchar(64)', nullable: true, comment: '{label}检索盲索引（SM3加盐摘要）', semantic_tags: ['blind_index'], add_index: true },
     ],
   },
 ];
@@ -209,6 +189,27 @@ export function ERDraftTableModal({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [indexes, setIndexes] = useState<DraftIndexRow[]>([]);
   const [checks, setChecks] = useState<DraftCheckRow[]>([]);
+  const [templates, setTemplates] = useState<ERColumnTemplate[]>(FALLBACK_BUILTIN_TEMPLATES);
+  const [templatePanelOpen, setTemplatePanelOpen] = useState(false);
+  const [prefixModalTpl, setPrefixModalTpl] = useState<ERColumnTemplate | null>(null);
+  const [prefixInput, setPrefixInput] = useState('phone');
+  const [prefixLabelInput, setPrefixLabelInput] = useState('手机号');
+  const [saveTplName, setSaveTplName] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await apiClient.GET('/api/v1/schema/er/column-templates');
+      if (!cancelled && !error && data?.templates && data.templates.length > 0) {
+        setTemplates(data.templates);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -274,16 +275,122 @@ export function ERDraftTableModal({
     });
   };
 
-  const appendTemplate = (tpl: (typeof QUICK_FIELD_TEMPLATES)[number]) => {
-    setColumns((prev) => {
-      const existing = new Set(prev.map((c) => c.name.trim().toLowerCase()));
-      const toAdd = tpl.columns.filter((c) => !existing.has(c.name.toLowerCase()));
-      if (toAdd.length === 0) {
-        toast.info(`字段 ${tpl.columns.map((c) => c.name).join(' / ')} 已存在`);
-        return prev;
+  const appendTemplate = (tpl: ERColumnTemplate, prefix?: string, cnLabel?: string) => {
+    if (tpl.supports_prefix && !prefix) {
+      setPrefixModalTpl(tpl);
+      setPrefixInput('phone');
+      setPrefixLabelInput('手机号');
+      return;
+    }
+    const cleanPrefix = (prefix ?? '').trim().replace(/[^a-zA-Z0-9_]/g, '_');
+    const cleanLabel = (cnLabel ?? '').trim() || cleanPrefix || '业务字段';
+    const expandedCols: ERColumn[] = (tpl.columns ?? []).map((c) => ({
+      name: cleanPrefix ? c.name.replace(/\{prefix\}/gi, cleanPrefix) : c.name,
+      data_type: c.data_type || 'varchar(64)',
+      nullable: Boolean(c.nullable),
+      is_primary_key: Boolean(c.is_primary_key),
+      is_foreign_key: false,
+      auto_increment: Boolean(c.auto_increment),
+      unique: Boolean(c.unique),
+      default_expr: c.default_expr || undefined,
+      comment: c.comment
+        ? c.comment.replace(/\{label\}/gi, cleanLabel).replace(/\{prefix\}/gi, cleanPrefix)
+        : undefined,
+      semantic_tags: c.semantic_tags ? [...c.semantic_tags] : undefined,
+    }));
+
+    const existing = new Set(columns.map((c) => c.name.trim().toLowerCase()));
+    const toAdd = expandedCols.filter((c) => !existing.has(c.name.toLowerCase()));
+    if (toAdd.length === 0) {
+      toast.info(`模板「${tpl.name}」的字段均已存在`);
+      return;
+    }
+    setColumns((prev) => [...prev, ...toAdd]);
+
+    // 若模板列声明了 add_index（如国密盲索引、多租户列），顺带自动补齐二级索引
+    const addedNames = new Set(toAdd.map((c) => c.name.toLowerCase()));
+    const autoIdxCols = (tpl.columns ?? [])
+      .filter((c) => c.add_index)
+      .map((c) => (cleanPrefix ? c.name.replace(/\{prefix\}/gi, cleanPrefix) : c.name))
+      .filter((colName) => addedNames.has(colName.toLowerCase()));
+    if (autoIdxCols.length > 0) {
+      const tblPart = (tableName.trim() || 'tbl').replace(/[^a-zA-Z0-9_]/g, '_');
+      setIndexes((prev) => {
+        const next = [...prev];
+        for (const colName of autoIdxCols) {
+          if (next.some((ix) => ix.columnsCSV.trim().toLowerCase() === colName.toLowerCase())) continue;
+          next.push({
+            name: `idx_${tblPart}_${colName}`,
+            unique: false,
+            columnsCSV: colName,
+          });
+        }
+        return next;
+      });
+    }
+    setPrefixModalTpl(null);
+    toast.success(
+      `已插入「${tpl.name}」${toAdd.length} 列${autoIdxCols.length > 0 ? `并自动附加 ${autoIdxCols.length} 个索引` : ''}`,
+    );
+  };
+
+  const handleSaveCurrentAsTemplate = async () => {
+    const cleanName = saveTplName.trim();
+    if (!cleanName) {
+      toast.warning('请输入自定义模板名称');
+      return;
+    }
+    const validCols = columns
+      .filter((c) => c.name.trim() !== '')
+      .map((c) => ({
+        name: c.name.trim(),
+        data_type: c.data_type.trim() || 'varchar(64)',
+        nullable: Boolean(c.nullable),
+        is_primary_key: Boolean(c.is_primary_key),
+        unique: Boolean(c.unique),
+        auto_increment: Boolean(c.auto_increment),
+        default_expr: c.default_expr?.trim() || undefined,
+        comment: c.comment?.trim() || undefined,
+        semantic_tags: c.semantic_tags?.length ? [...c.semantic_tags] : undefined,
+      }));
+    if (validCols.length === 0) {
+      toast.warning('请先定义至少 1 个有效字段再保存为模板');
+      return;
+    }
+    setSavingTpl(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/schema/er/column-templates', {
+        body: {
+          id: '',
+          name: cleanName,
+          category: 'custom',
+          builtin: false,
+          columns: validCols,
+        },
+      });
+      if (error || !data) {
+        toast.error('保存自定义列组模板失败', extractApiError(error));
+        return;
       }
-      return [...prev, ...toAdd.map((c) => ({ ...c }))];
+      setTemplates((prev) => [...prev.filter((t) => t.id !== data.id), data]);
+      setSaveTplName('');
+      toast.success(`已保存自定义标准列组模板「${data.name}」`);
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (tpl: ERColumnTemplate) => {
+    if (tpl.builtin) return;
+    const { error } = await apiClient.DELETE('/api/v1/schema/er/column-templates/{id}', {
+      params: { path: { id: tpl.id } },
     });
+    if (error) {
+      toast.error('删除模板失败', extractApiError(error));
+      return;
+    }
+    setTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+    toast.info(`已删除自定义模板「${tpl.name}」`);
   };
 
   const handleSubmit = () => {
@@ -421,58 +528,179 @@ export function ERDraftTableModal({
           </div>
         </div>
 
-        {/* 快捷常用字段模板 + 表头色标 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] mr-0.5">
-              <Sparkles className="w-3 h-3 text-amber-400" />
-              常用字段：
-            </span>
-            {QUICK_FIELD_TEMPLATES.map((tpl) => (
+        {/* 标准列组模板（无缝整合内置 5 套域模板 + 自定义多用户模板） + 表头色标 */}
+        <div className="space-y-2 px-2.5 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] mr-0.5">
+                <Sparkles className="w-3 h-3 text-amber-400" />
+                标准列组：
+              </span>
+              {templates.slice(0, 6).map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => appendTemplate(tpl)}
+                  title={`${tpl.description || tpl.name}（含 ${(tpl.columns ?? []).map((c) => c.name).join(', ')}）`}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] cursor-pointer transition-colors ${
+                    tpl.supports_prefix
+                      ? 'border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/22'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-amber-400 hover:text-amber-300'
+                  }`}
+                >
+                  {tpl.supports_prefix && <Shield className="w-3 h-3 text-amber-400" />}
+                  <span>+ {tpl.name}</span>
+                </button>
+              ))}
               <button
-                key={tpl.id}
                 type="button"
-                onClick={() => appendTemplate(tpl)}
-                title={tpl.tip}
-                className="px-2 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-amber-400 hover:text-amber-300 text-[11px] cursor-pointer transition-colors"
+                onClick={() => setTemplatePanelOpen((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-500/45 bg-sky-500/12 hover:bg-sky-500/22 text-sky-200 text-[11px] cursor-pointer"
+                title="展开全部标准列组、自定义保存当前列为模板或管理个人模板"
               >
-                {tpl.label}
+                <BookmarkPlus className="w-3 h-3" />
+                <span>{templatePanelOpen ? '收起模板库' : `更多/存模板 (${templates.length})`}</span>
               </button>
-            ))}
+            </div>
+
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-[var(--text-muted)]">表头色标:</span>
+              <button
+                type="button"
+                onClick={() => setAccentColor(undefined)}
+                className={`w-4 h-4 rounded-full border cursor-pointer ${
+                  !accentColor ? 'ring-2 ring-white/75 scale-110' : 'opacity-70 hover:opacity-100'
+                }`}
+                style={{
+                  borderColor: '#94a3b8',
+                  backgroundImage:
+                    'linear-gradient(135deg, transparent 44%, #f43f5e 44%, #f43f5e 56%, transparent 56%)',
+                }}
+                title="默认无色标"
+              />
+              {TABLE_ACCENT_KEYS.map((ck) => {
+                const spec = ANNOTATION_PALETTES[ck];
+                const active = accentColor === ck;
+                return (
+                  <button
+                    key={ck}
+                    type="button"
+                    onClick={() => setAccentColor(ck)}
+                    className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
+                      active ? 'ring-2 ring-white/80 scale-110' : 'opacity-80 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: spec.swatch, borderColor: spec.swatch }}
+                    title={`表头色标：${spec.label}`}
+                  />
+                );
+              })}
+            </div>
           </div>
 
-          <div className="inline-flex items-center gap-1.5">
-            <span className="text-[11px] text-[var(--text-muted)]">表头色标:</span>
-            <button
-              type="button"
-              onClick={() => setAccentColor(undefined)}
-              className={`w-4 h-4 rounded-full border cursor-pointer ${
-                !accentColor ? 'ring-2 ring-white/75 scale-110' : 'opacity-70 hover:opacity-100'
-              }`}
-              style={{
-                borderColor: '#94a3b8',
-                backgroundImage:
-                  'linear-gradient(135deg, transparent 44%, #f43f5e 44%, #f43f5e 56%, transparent 56%)',
-              }}
-              title="默认无色标"
-            />
-            {TABLE_ACCENT_KEYS.map((ck) => {
-              const spec = ANNOTATION_PALETTES[ck];
-              const active = accentColor === ck;
-              return (
-                <button
-                  key={ck}
-                  type="button"
-                  onClick={() => setAccentColor(ck)}
-                  className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
-                    active ? 'ring-2 ring-white/80 scale-110' : 'opacity-80 hover:opacity-100'
-                  }`}
-                  style={{ backgroundColor: spec.swatch, borderColor: spec.swatch }}
-                  title={`表头色标：${spec.label}`}
+          {/* 国密三件套 / 带前缀模板双替换微表单（英文前缀 + 中文业务名 + 自动盲索引） */}
+          {prefixModalTpl && (
+            <div className="p-2 rounded-md border border-amber-500/45 bg-amber-500/[0.08] flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-medium text-amber-200 shrink-0">展开「{prefixModalTpl.name}」：</span>
+              <input
+                type="text"
+                value={prefixInput}
+                onChange={(e) => setPrefixInput(e.target.value)}
+                placeholder="英文前缀，如 phone / id_card"
+                className="w-36 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] font-mono-code text-[11px]"
+              />
+              <input
+                type="text"
+                value={prefixLabelInput}
+                onChange={(e) => setPrefixLabelInput(e.target.value)}
+                placeholder="中文业务名，如 手机号"
+                className="w-32 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!prefixInput.trim()) {
+                    toast.warning('请填写英文列前缀（如 phone）');
+                    return;
+                  }
+                  appendTemplate(prefixModalTpl, prefixInput, prefixLabelInput);
+                }}
+                className="px-2.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-medium cursor-pointer"
+              >
+                插入 3 列 + 盲索引
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrefixModalTpl(null)}
+                className="px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                取消
+              </button>
+            </div>
+          )}
+
+          {/* 展开模板库：查看全部自定义模板 + 把当前草稿列一键保存为个人可复用列组模板 */}
+          {templatePanelOpen && (
+            <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={saveTplName}
+                  onChange={(e) => setSaveTplName(e.target.value)}
+                  placeholder="输入模板名，将当前字段列表保存为自定义列组..."
+                  className="flex-1 min-w-[200px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
                 />
-              );
-            })}
-          </div>
+                <button
+                  type="button"
+                  disabled={savingTpl}
+                  onClick={() => void handleSaveCurrentAsTemplate()}
+                  className="px-2.5 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium disabled:opacity-45 cursor-pointer"
+                >
+                  存为标准列组
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+                {templates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-[var(--text-primary)] truncate flex items-center gap-1">
+                        <span>{tpl.name}</span>
+                        {tpl.builtin && (
+                          <span className="px-1 py-0.1 rounded bg-[var(--bg-elevated)] text-[9.5px] text-[var(--text-muted)]">
+                            内置
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)] truncate font-mono-code">
+                        {(tpl.columns ?? []).map((c) => c.name).join(', ')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => appendTemplate(tpl)}
+                        className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/22 text-sky-200 cursor-pointer"
+                      >
+                        插入
+                      </button>
+                      {!tpl.builtin && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCustomTemplate(tpl)}
+                          className="p-1 rounded hover:bg-red-500/15 text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                          title="删除自定义模板"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 字段定义网格 */}
@@ -493,6 +721,7 @@ export function ERDraftTableModal({
                   <th className="py-1.5 px-1.5 text-center font-medium w-10" title="允许空">可空</th>
                   <th className="py-1.5 px-1.5 text-center font-medium w-10" title="唯一约束">唯一</th>
                   <th className="py-1.5 px-2 text-left font-medium w-[115px]">默认值</th>
+                  <th className="py-1.5 px-2 text-left font-medium w-[112px]" title="字段安全语义徽标：密文 / 盲索引 / 脱敏 / 历史不可变 / 稳定业务键">安全语义</th>
                   <th className="py-1.5 px-2 text-left font-medium">注释</th>
                   <th className="py-1.5 px-2 text-right font-medium w-[72px]">操作</th>
                 </tr>
@@ -559,6 +788,34 @@ export function ERDraftTableModal({
                         placeholder="可选默认值"
                         className="w-full px-1.5 py-1 rounded bg-[var(--bg-input)] border border-[var(--border-subtle)] font-mono-code text-[11px] focus:outline-none focus:border-[var(--accent-primary)]"
                       />
+                    </td>
+                    <td className="p-1">
+                      <div className="flex items-center gap-0.5">
+                        {COLUMN_SEMANTIC_OPTIONS.map((opt) => {
+                          const curTags = col.semantic_tags ?? [];
+                          const active = curTags.includes(opt.code);
+                          return (
+                            <button
+                              key={opt.code}
+                              type="button"
+                              title={opt.label}
+                              onClick={() => {
+                                const next = active
+                                  ? curTags.filter((t) => t !== opt.code)
+                                  : [...curTags, opt.code];
+                                updateCol(idx, { semantic_tags: next.length > 0 ? next : undefined });
+                              }}
+                              className={`w-4.5 h-5 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
+                                active
+                                  ? opt.activeCls
+                                  : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {opt.short}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </td>
                     <td className="p-1.5">
                       <input

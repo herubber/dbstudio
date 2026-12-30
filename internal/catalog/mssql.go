@@ -63,11 +63,18 @@ func (mssqlProvider) ListTables(ctx context.Context, conn driver.Conn, schema st
 	}
 	rows, err := queryAllRows(ctx, conn, fmt.Sprintf(`
 		SELECT s.name, o.name, RTRIM(o.type),
-		       COALESCE(CAST(ep.value AS NVARCHAR(MAX)), N'')
+		       COALESCE(CAST(ep.value AS NVARCHAR(MAX)), N''),
+		       ps.est_rows
 		FROM sys.objects o
 		JOIN sys.schemas s ON s.schema_id = o.schema_id
 		LEFT JOIN sys.extended_properties ep
 		  ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.name = 'MS_Description'
+		LEFT JOIN (
+		  SELECT object_id, SUM(row_count) AS est_rows
+		  FROM sys.dm_db_partition_stats
+		  WHERE index_id IN (0, 1)
+		  GROUP BY object_id
+		) ps ON ps.object_id = o.object_id
 		WHERE s.name = N'%s' AND o.type IN ('U', 'V') AND o.is_ms_shipped = 0
 		ORDER BY o.name
 	`, escSQL(sch)))
@@ -84,11 +91,16 @@ func (mssqlProvider) ListTables(ctx context.Context, conn driver.Conn, schema st
 		if strings.EqualFold(strings.TrimSpace(valStr(r, 2)), "V") {
 			kind = KindView
 		}
+		var estRows *int64
+		if kind == KindTable && len(r) > 4 {
+			estRows = valInt64Ptr(r, 4)
+		}
 		out = append(out, TableSummary{
-			Schema:  valStr(r, 0),
-			Name:    name,
-			Kind:    kind,
-			Comment: valStr(r, 3),
+			Schema:        valStr(r, 0),
+			Name:          name,
+			Kind:          kind,
+			Comment:       valStr(r, 3),
+			EstimatedRows: estRows,
 		})
 	}
 	return out, nil

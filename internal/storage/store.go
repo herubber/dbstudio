@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,12 +22,13 @@ import (
 
 // Store 本地加密配置与元数据仓库（纯 Go SQLite + AES-256-GCM）
 type Store struct {
-	mu      sync.RWMutex
-	db      *sql.DB
-	box     *SecretBox
-	keyDesc string
-	dataDir string
-	dbPath  string
+	mu             sync.RWMutex
+	db             *sql.DB
+	box            *SecretBox
+	keyDesc        string
+	dataDir        string
+	dbPath         string
+	mcpAuditWrites atomic.Uint64
 }
 
 // secretBundle 统一打包加密落盘的全部敏感字段，绝不明文写入 SQLite
@@ -255,6 +257,92 @@ func (s *Store) migrate() error {
 			created_at     INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_er_revisions_diagram ON er_diagram_revisions(diagram_id, revision_no DESC)`,
+		`CREATE TABLE IF NOT EXISTS api_tokens (
+			id             TEXT PRIMARY KEY,
+			name           TEXT NOT NULL,
+			token_prefix   TEXT NOT NULL,
+			token_hash     TEXT NOT NULL UNIQUE,
+			owner_user_id  TEXT NOT NULL,
+			owner_username TEXT NOT NULL DEFAULT '',
+			policy_json    TEXT NOT NULL DEFAULT '{}',
+			expires_at     INTEGER NOT NULL DEFAULT 0,
+			revoked_at     INTEGER NOT NULL DEFAULT 0,
+			last_used_at   INTEGER NOT NULL DEFAULT 0,
+			last_used_ip   TEXT NOT NULL DEFAULT '',
+			created_at     INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_user_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)`,
+		`CREATE TABLE IF NOT EXISTS er_diagram_scenarios (
+			id                   TEXT PRIMARY KEY,
+			diagram_id           TEXT NOT NULL,
+			sort_order           INTEGER NOT NULL DEFAULT 0,
+			title                TEXT NOT NULL,
+			category             TEXT NOT NULL DEFAULT 'use_case',
+			tags_json            TEXT NOT NULL DEFAULT '[]',
+			bindings_json        TEXT NOT NULL DEFAULT '[]',
+			markdown             TEXT NOT NULL DEFAULT '',
+			sample_datasets_json TEXT NOT NULL DEFAULT '[]',
+			steps_json           TEXT NOT NULL DEFAULT '[]',
+			created_at           INTEGER NOT NULL,
+			updated_at           INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_er_scenarios_diagram ON er_diagram_scenarios(diagram_id, sort_order ASC, updated_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS managed_backups (
+			backup_id       TEXT PRIMARY KEY,
+			filename        TEXT NOT NULL,
+			source_conn_id  TEXT NOT NULL DEFAULT '',
+			source_database TEXT NOT NULL DEFAULT '',
+			source_schema   TEXT NOT NULL DEFAULT '',
+			source_dialect  TEXT NOT NULL DEFAULT '',
+			owner_user_id   TEXT NOT NULL DEFAULT '',
+			owner_username  TEXT NOT NULL DEFAULT '',
+			size_bytes      INTEGER NOT NULL DEFAULT 0,
+			table_count     INTEGER NOT NULL DEFAULT 0,
+			total_rows      INTEGER NOT NULL DEFAULT 0,
+			compression     TEXT NOT NULL DEFAULT 'zstd',
+			trigger_kind    TEXT NOT NULL DEFAULT 'manual',
+			job_id          TEXT NOT NULL DEFAULT '',
+			created_at      INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_managed_backups_owner ON managed_backups(owner_user_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_managed_backups_conn ON managed_backups(source_conn_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+			id              TEXT PRIMARY KEY,
+			token_id        TEXT NOT NULL DEFAULT '',
+			token_name      TEXT NOT NULL DEFAULT '',
+			actor_user_id   TEXT NOT NULL DEFAULT '',
+			actor_username  TEXT NOT NULL DEFAULT '',
+			transport       TEXT NOT NULL DEFAULT 'http',
+			client_ip       TEXT NOT NULL DEFAULT '',
+			tool_name       TEXT NOT NULL,
+			scope_required  TEXT NOT NULL DEFAULT '',
+			conn_id         TEXT NOT NULL DEFAULT '',
+			database_name   TEXT NOT NULL DEFAULT '',
+			target_object   TEXT NOT NULL DEFAULT '',
+			sql_fingerprint TEXT NOT NULL DEFAULT '',
+			risk_level      TEXT NOT NULL DEFAULT 'read',
+			status          TEXT NOT NULL DEFAULT 'ok',
+			error_code      TEXT NOT NULL DEFAULT '',
+			duration_ms     INTEGER NOT NULL DEFAULT 0,
+			created_at      INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mcp_audit_time ON mcp_audit_logs(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_mcp_audit_token ON mcp_audit_logs(token_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_mcp_audit_conn ON mcp_audit_logs(conn_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS er_column_templates (
+			id              TEXT PRIMARY KEY,
+			name            TEXT NOT NULL,
+			category        TEXT NOT NULL DEFAULT 'general',
+			description     TEXT NOT NULL DEFAULT '',
+			supports_prefix INTEGER NOT NULL DEFAULT 0,
+			columns_json    TEXT NOT NULL DEFAULT '[]',
+			owner_user_id   TEXT NOT NULL DEFAULT '',
+			owner_username  TEXT NOT NULL DEFAULT '',
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_er_col_tpl_owner ON er_column_templates(owner_user_id, updated_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -271,6 +359,8 @@ func (s *Store) migrate() error {
 		{"sql_history", "owner_username", "TEXT NOT NULL DEFAULT ''"},
 		{"sql_snippets", "owner_user_id", "TEXT NOT NULL DEFAULT ''"},
 		{"sql_snippets", "owner_username", "TEXT NOT NULL DEFAULT ''"},
+		{"er_diagrams", "scenario_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"er_diagrams", "scenarios_updated_at", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, m := range migrations {
 		if err := s.ensureColumn(m[0], m[1], m[2]); err != nil {

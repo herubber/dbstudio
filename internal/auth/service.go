@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/scrypt"
 
 	"github.com/herubber/dbstudio/internal/core"
@@ -28,6 +29,9 @@ import (
 const (
 	// CookieName 浏览器端登录态 Cookie 名称
 	CookieName = "dbstudio_auth"
+
+	// APITokenPrefix 有状态分级策略 API/MCP 令牌固定前缀
+	APITokenPrefix = "dbs_pat_"
 
 	// BuiltinAdminID 内置默认管理员标识（用于兼容单密码与环境变量密码）
 	BuiltinAdminID = "builtin-admin"
@@ -53,12 +57,16 @@ type Config struct {
 	FailDelay       time.Duration // 每次失败的人工延迟（默认 350ms；<0 禁用延迟，供单测加速）
 }
 
-// Principal 当前请求已认证用户身份主体
+// Principal 当前请求已认证用户身份主体（可选携带持久化 API/MCP 分级权限策略）
 type Principal struct {
-	UserID      string           `json:"user_id"`
-	Username    string           `json:"username"`
-	DisplayName string           `json:"display_name"`
-	Role        storage.UserRole `json:"role" enum:"admin,member"`
+	UserID      string                  `json:"user_id"`
+	Username    string                  `json:"username"`
+	DisplayName string                  `json:"display_name"`
+	Role        storage.UserRole        `json:"role" enum:"admin,member"`
+	TokenID     string                  `json:"token_id,omitempty" doc:"当前请求若通过持久化 API 令牌认证，记录令牌 ID"`
+	TokenName   string                  `json:"token_name,omitempty" doc:"当前请求若通过持久化 API 令牌认证，记录令牌名称"`
+	ClientIP    string                  `json:"-"`
+	TokenPolicy *storage.APITokenPolicy `json:"token_policy,omitempty" doc:"持久化 API 令牌绑定的细粒度访问与脱敏策略"`
 }
 
 // IsAdmin 返回当前主体是否拥有管理员权限
@@ -173,8 +181,9 @@ type Service struct {
 	envVersion   int64
 	hmacSecret   []byte
 
-	rateMu  sync.Mutex
-	buckets map[string]*failBucket
+	rateMu     sync.Mutex
+	buckets    map[string]*failBucket
+	grantStore *GrantRequestStore
 }
 
 // NewService 初始化统一认证与防爆破服务
@@ -222,6 +231,7 @@ func NewService(store *storage.Store, cfg Config) (*Service, error) {
 		maxFailHard:    hard,
 		failDelay:      failDelay,
 		buckets:        make(map[string]*failBucket),
+		grantStore:     NewGrantRequestStore(),
 	}
 
 	if h := strings.TrimSpace(cfg.EnvPasswordHash); h != "" {
@@ -473,12 +483,23 @@ func (s *Service) VerifyToken(ctx context.Context, token string) bool {
 	return ok
 }
 
-// Authenticate 解析并验证令牌，返回实时校验后的用户主体（自动核查禁用态与令牌版本）
+// Authenticate 解析并验证令牌，返回实时校验后的用户主体（自动核查禁用态、令牌版本与有状态策略令牌）
 func (s *Service) Authenticate(ctx context.Context, token string) (Principal, bool) {
+	return s.AuthenticateWithIP(ctx, token, "")
+}
+
+// AuthenticateWithIP 解析并验证令牌（支持记录有状态 API 令牌最近访问 IP 与节流刷新使用时间）
+func (s *Service) AuthenticateWithIP(ctx context.Context, token, clientIP string) (Principal, bool) {
+	trimmed := strings.TrimSpace(token)
+	// 优先处理有状态分级策略令牌：即使单机未开启登录密码，显式携带 dbs_pat_ 也必须严格执行其降权策略与吊销校验
+	if strings.HasPrefix(trimmed, APITokenPrefix) {
+		return s.authenticatePolicyToken(ctx, trimmed, clientIP)
+	}
+
 	if !s.IsEnabled(ctx) {
 		return s.defaultLocalPrincipal(), true
 	}
-	p, ok := s.parseSignedToken(token)
+	p, ok := s.parseSignedToken(trimmed)
 	if !ok {
 		return Principal{}, false
 	}
@@ -511,6 +532,75 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Principal, bo
 		DisplayName: u.DisplayName,
 		Role:        u.Role,
 	}, true
+}
+
+func (s *Service) authenticatePolicyToken(ctx context.Context, rawToken, clientIP string) (Principal, bool) {
+	if s.store == nil {
+		return Principal{}, false
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(rawToken)))
+	hashHex := hex.EncodeToString(sum[:])
+	rec, err := s.store.GetAPITokenByHash(ctx, hashHex)
+	if err != nil {
+		return Principal{}, false
+	}
+	now := time.Now().UnixMilli()
+	if rec.RevokedAtMs > 0 {
+		return Principal{}, false
+	}
+	if rec.ExpiresAtMs > 0 && rec.ExpiresAtMs <= now {
+		return Principal{}, false
+	}
+
+	policy := rec.Policy.Normalize()
+	var out Principal
+	if rec.OwnerUserID == "" || rec.OwnerUserID == BuiltinAdminID {
+		out = Principal{
+			UserID:      BuiltinAdminID,
+			Username:    s.adminUsername,
+			DisplayName: "系统管理员",
+			Role:        storage.RoleAdmin,
+			TokenID:     rec.ID,
+			TokenName:   rec.Name,
+			ClientIP:    clientIP,
+			TokenPolicy: &policy,
+		}
+	} else {
+		u, uErr := s.store.GetUserByID(ctx, rec.OwnerUserID)
+		if uErr != nil || u.Disabled {
+			return Principal{}, false
+		}
+		if u.Role != storage.RoleAdmin {
+			policy = stripAdminConnScope(policy)
+		}
+		out = Principal{
+			UserID:      u.ID,
+			Username:    u.Username,
+			DisplayName: u.DisplayName,
+			Role:        u.Role,
+			TokenID:     rec.ID,
+			TokenName:   rec.Name,
+			ClientIP:    clientIP,
+			TokenPolicy: &policy,
+		}
+	}
+
+	s.store.TouchAPITokenUsage(ctx, rec.ID, rec.LastUsedAtMs, rec.LastUsedIP, clientIP)
+	return out, true
+}
+
+func stripAdminConnScope(pol storage.APITokenPolicy) storage.APITokenPolicy {
+	pol.AllowConnManage = false
+	if len(pol.Scopes) > 0 {
+		kept := make([]string, 0, len(pol.Scopes))
+		for _, sc := range pol.Scopes {
+			if sc != storage.ScopeAdminConnections {
+				kept = append(kept, sc)
+			}
+		}
+		pol.Scopes = kept
+	}
+	return pol.Normalize()
 }
 
 // Login 向下兼容单密码登录入口（自动以内置管理员用户名登录）
@@ -1151,6 +1241,20 @@ func (s *Service) ExtractClientIP(r *http.Request) string {
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
+// IsTrustedProxyAddr 判断直连对端地址（如 r.RemoteAddr）是否属于配置的可信反代网段
+func (s *Service) IsTrustedProxyAddr(remoteAddr string) bool {
+	if s == nil {
+		return IsLoopbackRemoteAddr(remoteAddr)
+	}
+	return s.isTrustedProxy(parseRemoteIP(remoteAddr))
+}
+
+// IsLoopbackRemoteAddr 判断 r.RemoteAddr 是否为本机环回地址（auth 服务未注入时的默认反代信任基线）
+func IsLoopbackRemoteAddr(remoteAddr string) bool {
+	addr := parseRemoteIP(remoteAddr)
+	return addr.IsValid() && addr.Unmap().IsLoopback()
+}
+
 func (s *Service) isTrustedProxy(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
@@ -1223,6 +1327,256 @@ func ExtractTokenFromRequest(r *http.Request) string {
 		return strings.TrimSpace(ck.Value)
 	}
 	return ""
+}
+
+// CreatePolicyTokenInput 创建持久化分级权限 API / MCP 令牌入参
+type CreatePolicyTokenInput struct {
+	Name           string                 `json:"name" doc:"令牌备注名称（如 T3 Code / Kingbase 开发巡检）"`
+	TTLDays        int                    `json:"ttl_days,omitempty" doc:"有效天数（默认 90 天，0 表示永不过期，最大 3650 天）"`
+	NeverExpires   bool                   `json:"never_expires,omitempty" doc:"是否永不过期"`
+	Policy         storage.APITokenPolicy `json:"policy" doc:"令牌绑定的分级访问与脱敏策略"`
+	GrantRequestID string                 `json:"grant_request_id,omitempty" doc:"可选：关联的 AI 预填短链申请单 ID（签发成功后原子消费销毁，防二次复用）"`
+}
+
+// CreatePolicyToken 为当前已登录用户签发持久化分级权限 API/MCP 令牌（明文仅返回一次，库内仅存 SHA-256）
+func (s *Service) CreatePolicyToken(ctx context.Context, actor Principal, clientIP string, in CreatePolicyTokenInput) (string, storage.APITokenRecord, error) {
+	if s.store == nil {
+		return "", storage.APITokenRecord{}, core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
+	}
+	if actor.TokenPolicy != nil {
+		return "", storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "禁止使用 API 令牌再次签发新令牌，请通过浏览器登录会话操作", nil)
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return "", storage.APITokenRecord{}, core.NewError(core.CodeBadRequest, "请输入令牌备注名称", nil)
+	}
+	grantID := strings.TrimSpace(in.GrantRequestID)
+	if grantID != "" && s.grantStore != nil {
+		// 先核验申请单仍有效，防止已消费/过期短链被重复提交签发
+		if _, gErr := s.grantStore.Get(grantID); gErr != nil {
+			return "", storage.APITokenRecord{}, core.NewError(core.CodeConflict, "关联的 AI 权限申请单已过期或已被处理，请重新发起申请", gErr)
+		}
+	}
+	policy := in.Policy.Normalize()
+	if !actor.IsAdmin() {
+		policy = stripAdminConnScope(policy)
+	}
+
+	// 权限交集校验：禁止普通成员将无权访问的他人私有连接写入令牌策略
+	authOn := s.IsEnabled(ctx)
+	for cid := range policy.ConnPolicies {
+		ok, err := s.store.CanUserAccessConnection(ctx, cid, actor.UserID, !authOn)
+		if err != nil {
+			return "", storage.APITokenRecord{}, err
+		}
+		if !ok {
+			return "", storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "无权为他人私有数据库连接签发访问策略: "+cid, nil)
+		}
+	}
+
+	var expiresAtMs int64
+	if !in.NeverExpires {
+		days := in.TTLDays
+		if days <= 0 {
+			days = 90
+		}
+		if days > 3650 {
+			days = 3650
+		}
+		expiresAtMs = time.Now().Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
+	}
+
+	rawRand := make([]byte, 24)
+	if _, err := rand.Read(rawRand); err != nil {
+		return "", storage.APITokenRecord{}, core.NewError(core.CodeInternal, "生成高熵随机令牌失败", err)
+	}
+	id := "pat-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	shortTag := id[4:10]
+	secretHex := hex.EncodeToString(rawRand)
+	plainToken := fmt.Sprintf("%s%s_%s", APITokenPrefix, shortTag, secretHex)
+	prefix := plainToken
+	if len(prefix) > 19 {
+		prefix = prefix[:19] + "..."
+	}
+	sum := sha256.Sum256([]byte(plainToken))
+	hashHex := hex.EncodeToString(sum[:])
+
+	ownerID := actor.UserID
+	if ownerID == "" {
+		ownerID = BuiltinAdminID
+	}
+	ownerName := actor.Username
+	if ownerName == "" {
+		ownerName = s.adminUsername
+	}
+
+	rec, err := s.store.CreateAPIToken(ctx, storage.APITokenRecord{
+		ID:            id,
+		Name:          name,
+		TokenPrefix:   prefix,
+		OwnerUserID:   ownerID,
+		OwnerUsername: ownerName,
+		Policy:        policy,
+		ExpiresAtMs:   expiresAtMs,
+		CreatedAtMs:   time.Now().UnixMilli(),
+	}, hashHex)
+	if err != nil {
+		return "", storage.APITokenRecord{}, err
+	}
+	auditDetail := fmt.Sprintf("签发分级 API 令牌 %q (%s, scope=%s)", rec.Name, rec.ID, rec.Policy.ScopeMode)
+	if grantID != "" && s.grantStore != nil {
+		if consumed, ok := s.grantStore.Consume(grantID); ok {
+			auditDetail += fmt.Sprintf(" [via grant=%s req_ip=%s]", consumed.RequestID, consumed.RequesterIP)
+		}
+	}
+	s.audit(ctx, "token_created", ownerName, clientIP, auditDetail)
+	return plainToken, rec, nil
+}
+
+// UpdatePolicyTokenInput 同归属人原地扩容/续期现有未吊销 API 令牌入参
+type UpdatePolicyTokenInput struct {
+	Name           string                 `json:"name,omitempty" doc:"可选：更新令牌备注名（留空保持原名）"`
+	TTLDays        int                    `json:"ttl_days,omitempty" doc:"可选：从当前时间起重新计算有效天数（>0 更新过期时间；0 保持不变除非 never_expires=true）"`
+	NeverExpires   bool                   `json:"never_expires,omitempty" doc:"是否设为永不过期"`
+	KeepExpiry     bool                   `json:"keep_expiry,omitempty" doc:"是否保持原过期时间不变"`
+	Policy         storage.APITokenPolicy `json:"policy" doc:"更新后的完整分级访问与脱敏策略"`
+	GrantRequestID string                 `json:"grant_request_id,omitempty" doc:"可选：关联的 AI 预填短链申请单 ID（原地更新成功后原子消费销毁）"`
+}
+
+// UpdatePolicyToken 同归属人原地热更新未吊销令牌的权限策略与有效期（客户端免重配 dbs_pat_ 即刻生效，绝不允许跨账号或复活已吊销令牌）
+func (s *Service) UpdatePolicyToken(ctx context.Context, actor Principal, clientIP, tokenID string, in UpdatePolicyTokenInput) (storage.APITokenRecord, error) {
+	if s.store == nil {
+		return storage.APITokenRecord{}, core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
+	}
+	if actor.TokenPolicy != nil {
+		return storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "禁止使用 API 令牌修改令牌策略，请通过浏览器登录会话操作", nil)
+	}
+	tid := strings.TrimSpace(tokenID)
+	if tid == "" {
+		return storage.APITokenRecord{}, core.NewError(core.CodeBadRequest, "缺少目标令牌 ID", nil)
+	}
+
+	grantID := strings.TrimSpace(in.GrantRequestID)
+	if grantID != "" && s.grantStore != nil {
+		if _, gErr := s.grantStore.Get(grantID); gErr != nil {
+			return storage.APITokenRecord{}, core.NewError(core.CodeConflict, "关联的 AI 权限申请单已过期或已被处理，请重新发起申请或改用手动调整", gErr)
+		}
+	}
+
+	existing, err := s.store.GetAPITokenByID(ctx, tid)
+	if err != nil {
+		return storage.APITokenRecord{}, err
+	}
+	ownerID := actor.UserID
+	if ownerID == "" {
+		ownerID = BuiltinAdminID
+	}
+	if existing.OwnerUserID != ownerID {
+		return storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "原地扩容/续期仅允许令牌原归属人操作，跨账号请签发新令牌", nil)
+	}
+	if existing.RevokedAtMs > 0 {
+		return storage.APITokenRecord{}, core.NewError(core.CodeConflict, "原令牌已被吊销，禁止复活或原地扩容，请签发新令牌", nil)
+	}
+
+	policy := in.Policy.Normalize()
+	if !actor.IsAdmin() {
+		policy = stripAdminConnScope(policy)
+	}
+	authOn := s.IsEnabled(ctx)
+	for cid := range policy.ConnPolicies {
+		ok, cErr := s.store.CanUserAccessConnection(ctx, cid, actor.UserID, !authOn)
+		if cErr != nil {
+			return storage.APITokenRecord{}, cErr
+		}
+		if !ok {
+			return storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "无权为他人私有数据库连接授权: "+cid, nil)
+		}
+	}
+
+	expiresAtMs := existing.ExpiresAtMs
+	if !in.KeepExpiry {
+		if in.NeverExpires {
+			expiresAtMs = 0
+		} else if in.TTLDays > 0 {
+			days := in.TTLDays
+			if days > 3650 {
+				days = 3650
+			}
+			expiresAtMs = time.Now().Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
+		}
+	}
+
+	oldScopes := strings.Join(existing.Policy.Normalize().Scopes, ",")
+	newScopes := strings.Join(policy.Scopes, ",")
+
+	updated, err := s.store.UpdateAPITokenPolicyAndExpiry(ctx, existing.ID, ownerID, in.Name, policy, expiresAtMs)
+	if err != nil {
+		return storage.APITokenRecord{}, err
+	}
+	auditDetail := fmt.Sprintf(
+		"原地更新 API 令牌 %q (%s) 策略：scopes=[%s]->[%s], destructive=%v->%v, conns=%d->%d",
+		updated.Name, updated.ID, oldScopes, newScopes,
+		existing.Policy.AllowDestructive, updated.Policy.AllowDestructive,
+		len(existing.Policy.ConnPolicies), len(updated.Policy.ConnPolicies),
+	)
+	if grantID != "" && s.grantStore != nil {
+		if consumed, ok := s.grantStore.Consume(grantID); ok {
+			auditDetail += fmt.Sprintf(" [via grant=%s req_ip=%s]", consumed.RequestID, consumed.RequesterIP)
+		}
+	}
+	s.audit(ctx, "token_policy_updated", actor.Username, clientIP, auditDetail)
+	return updated, nil
+}
+
+// ListPolicyTokens 列出可见的持久化 API 令牌（管理员看全量，成员看自己名下）
+func (s *Service) ListPolicyTokens(ctx context.Context, actor Principal) ([]storage.APITokenRecord, error) {
+	if s.store == nil {
+		return []storage.APITokenRecord{}, nil
+	}
+	ownerID := actor.UserID
+	if ownerID == "" {
+		ownerID = BuiltinAdminID
+	}
+	return s.store.ListAPITokens(ctx, ownerID, actor.IsAdmin())
+}
+
+// RevokePolicyToken 吊销指定持久化 API 令牌
+func (s *Service) RevokePolicyToken(ctx context.Context, actor Principal, clientIP, tokenID string) (storage.APITokenRecord, error) {
+	if s.store == nil {
+		return storage.APITokenRecord{}, core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
+	}
+	if actor.TokenPolicy != nil {
+		return storage.APITokenRecord{}, core.NewError(core.CodeForbidden, "禁止通过 API 令牌吊销令牌", nil)
+	}
+	ownerID := actor.UserID
+	if ownerID == "" {
+		ownerID = BuiltinAdminID
+	}
+	rec, err := s.store.RevokeAPIToken(ctx, tokenID, ownerID, actor.IsAdmin())
+	if err != nil {
+		return storage.APITokenRecord{}, err
+	}
+	s.audit(ctx, "token_revoked", actor.Username, clientIP, fmt.Sprintf("吊销 API 令牌 %q (%s)", rec.Name, rec.ID))
+	return rec, nil
+}
+
+// DeletePolicyToken 删除指定持久化 API 令牌记录
+func (s *Service) DeletePolicyToken(ctx context.Context, actor Principal, clientIP, tokenID string) error {
+	if s.store == nil {
+		return core.NewError(core.CodeInternal, "配置仓库未初始化", nil)
+	}
+	if actor.TokenPolicy != nil {
+		return core.NewError(core.CodeForbidden, "禁止通过 API 令牌删除令牌", nil)
+	}
+	ownerID := actor.UserID
+	if ownerID == "" {
+		ownerID = BuiltinAdminID
+	}
+	if err := s.store.DeleteAPIToken(ctx, tokenID, ownerID, actor.IsAdmin()); err != nil {
+		return err
+	}
+	s.audit(ctx, "token_deleted", actor.Username, clientIP, fmt.Sprintf("删除 API 令牌记录 (%s)", tokenID))
+	return nil
 }
 
 // ExtractClientIP 兼容静态调用入口（使用默认环回可信代理规则）

@@ -309,7 +309,7 @@ func (s *Server) registerCompareRoutes() {
 		Path:        "/api/v1/compare/data/apply-rows/start",
 		Summary:     "异步可取消精确行同步（Job Center 实时进度、外键拓扑与循环外键收敛、持久化落盘 Undo 回滚脚本）",
 		Tags:        []string{"compare"},
-	}, func(_ context.Context, input *DataRowPatchHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, input *DataRowPatchHTTPRequest) (*JobRecordResponse, error) {
 		if s.compare == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
 		}
@@ -317,6 +317,7 @@ func (s *Server) registerCompareRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -326,7 +327,7 @@ func (s *Server) registerCompareRoutes() {
 		Path:        "/api/v1/compare/data/export-diff",
 		Summary:     "将全量数据差异明细流式导出为 CSV/XLSX 产物供切流前人工复核",
 		Tags:        []string{"compare"},
-	}, func(_ context.Context, input *DataDiffExportHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, input *DataDiffExportHTTPRequest) (*JobRecordResponse, error) {
 		if s.compare == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
 		}
@@ -334,6 +335,7 @@ func (s *Server) registerCompareRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 
@@ -451,7 +453,7 @@ func (s *Server) registerCompareRoutes() {
 		Path:        "/api/v1/compare/patch/apply",
 		Summary:     "从 .dbpatch 变更包提交后台流式正向重放或严格 LIFO 精确回滚任务（支持按表筛选、批量优化与外键收敛）",
 		Tags:        []string{"compare"},
-	}, func(_ context.Context, input *PatchApplyHTTPRequest) (*JobRecordResponse, error) {
+	}, func(ctx context.Context, input *PatchApplyHTTPRequest) (*JobRecordResponse, error) {
 		if s.compare == nil {
 			return nil, mapHumaError(core.NewError(core.CodeInternal, "比对服务未初始化", nil))
 		}
@@ -459,6 +461,7 @@ func (s *Server) registerCompareRoutes() {
 		if err != nil {
 			return nil, mapHumaError(err)
 		}
+		s.bindJobOwner(ctx, &rec)
 		return &JobRecordResponse{Body: rec}, nil
 	})
 

@@ -78,16 +78,16 @@ func probeOracleDMDebugger(ctx context.Context, conn driver.Conn, id core.Dialec
 }
 
 type oracleDBMSAdapter struct {
-	debugID   string
-	req       StartRequest
-	meta      session.SessionSummary
-	ctrlConn  driver.Conn
-	tgtConn   driver.Conn
-	oraDbgID  string
-	owner     string
-	objName   string
-	objType   string
-	varNames  []string // 源码提取的局部变量与参数名列表（DBMS_DEBUG 需按名 GET_VALUE）
+	debugID  string
+	req      StartRequest
+	meta     session.SessionSummary
+	ctrlConn driver.Conn
+	tgtConn  driver.Conn
+	oraDbgID string
+	owner    string
+	objName  string
+	objType  string
+	varNames []string // 源码提取的局部变量与参数名列表（DBMS_DEBUG 需按名 GET_VALUE）
 
 	onNotice func(driver.ServerNotice)
 	onState  func(DebugState)

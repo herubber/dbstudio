@@ -22,7 +22,8 @@ type ExplainRequest struct {
 	ConnID    string `json:"conn_id,omitempty"`    // 未传 session_id 时临时建连
 	Database  string `json:"database,omitempty"`
 	SQL       string `json:"sql"`
-	Analyze   bool   `json:"analyze,omitempty"` // true = EXPLAIN ANALYZE 真实执行采样（请仅对只读查询或回滚事务使用）
+	Analyze   bool   `json:"analyze,omitempty"`    // true = EXPLAIN ANALYZE 真实执行采样（自动包裹内核只读事务与回滚护栏）
+	TimeoutMs int    `json:"timeout_ms,omitempty"` // 可选执行超时毫秒数（Analyze 模式下默认 3000ms，上限 30000ms）
 }
 
 // PlanNode 跨方言统一归一化后的执行计划树节点（兼用于树视图与成本/耗时火焰条）
@@ -55,17 +56,19 @@ type PlanDiagnostic struct {
 
 // ExplainReport 执行计划综合诊断报告
 type ExplainReport struct {
-	Dialect       string           `json:"dialect"`
-	Analyze       bool             `json:"analyze"`
-	TotalCost     float64          `json:"total_cost"`
-	TotalTimeMs   float64          `json:"total_time_ms"`
-	Root          PlanNode         `json:"root"`
-	Diagnostics   []PlanDiagnostic `json:"diagnostics" nullable:"false"`
-	RawOutput     string           `json:"raw_output"`
-	DurationMs    int64            `json:"duration_ms"`
+	Dialect     string           `json:"dialect"`
+	Analyze     bool             `json:"analyze"`
+	TotalCost   float64          `json:"total_cost"`
+	TotalTimeMs float64          `json:"total_time_ms"`
+	Root        PlanNode         `json:"root"`
+	Diagnostics []PlanDiagnostic `json:"diagnostics" nullable:"false"`
+	Warnings    []string         `json:"warnings,omitempty"`
+	RawOutput   string           `json:"raw_output"`
+	DurationMs  int64            `json:"duration_ms"`
 }
 
-// Explain 在目标会话或临时连接上执行方言专属 EXPLAIN，并归一化为树结构、火焰占比与静态反模式诊断
+// Explain 在目标会话或临时连接上执行方言专属 EXPLAIN，并归一化为树结构、火焰占比与静态反模式诊断。
+// 当 Analyze=true 时，自动在非活跃事务连接上包裹数据库内核级 READ ONLY 事务并在结束时 ROLLBACK，辅以超时真取消。
 func (s *Service) Explain(ctx context.Context, req ExplainRequest) (*ExplainReport, error) {
 	start := time.Now()
 	cleanSQL := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(req.SQL), ";"))
@@ -74,6 +77,7 @@ func (s *Service) Explain(ctx context.Context, req ExplainRequest) (*ExplainRepo
 	}
 
 	sid := strings.TrimSpace(req.SessionID)
+	isEphemeral := false
 	var cleanup func()
 	if sid == "" {
 		res, closeFn, err := s.openEphemeral(ctx, req.ConnID, req.Database)
@@ -81,33 +85,109 @@ func (s *Service) Explain(ctx context.Context, req ExplainRequest) (*ExplainRepo
 			return nil, err
 		}
 		sid = res.SessionID
+		isEphemeral = true
 		cleanup = closeFn
 		defer cleanup()
 	}
 
+	timeoutMs := req.TimeoutMs
+	if req.Analyze && timeoutMs <= 0 {
+		timeoutMs = 5000
+	}
+	if timeoutMs > 30000 {
+		timeoutMs = 30000
+	}
+
+	execCtx := ctx
+	var cancelExec context.CancelFunc
+	if timeoutMs > 0 {
+		execCtx, cancelExec = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+		defer cancelExec()
+	}
+
 	var report *ExplainReport
-	err := s.sessions.WithConn(ctx, sid, func(conn driver.Conn, meta session.SessionSummary) error {
+	var downgradeWarn string
+	err := s.sessions.WithConn(execCtx, sid, func(conn driver.Conn, meta session.SessionSummary) error {
+		// 超时驱动级真取消协程
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		if timeoutMs > 0 {
+			go func() {
+				select {
+				case <-doneCh:
+					return
+				case <-execCtx.Done():
+					cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cCancel()
+					_ = conn.Cancel(cCtx)
+				}
+			}()
+		}
+
+		// 若请求 Analyze=true 且当前连接未处于用户显式事务中，施加数据库内核级只读事务护栏
+		inUserTx := !isEphemeral && meta.Tx.State != "" && meta.Tx.State != session.TxIdle
+		effAnalyze := req.Analyze
+		if effAnalyze && !inUserTx {
+			switch meta.Dialect.Family() {
+			case core.FamilyPGLike:
+				if _, bErr := conn.ExecPlain(execCtx, "BEGIN TRANSACTION READ ONLY"); bErr == nil {
+					defer func() {
+						rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer rbCancel()
+						_, _ = conn.ExecPlain(rbCtx, "ROLLBACK")
+					}()
+					if timeoutMs > 0 {
+						_, _ = conn.ExecPlain(execCtx, fmt.Sprintf("SET LOCAL statement_timeout = '%dms'", timeoutMs))
+					}
+				}
+			case core.FamilyMySQLLike:
+				if _, bErr := conn.ExecPlain(execCtx, "START TRANSACTION READ ONLY"); bErr == nil {
+					defer func() {
+						rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer rbCancel()
+						_, _ = conn.ExecPlain(rbCtx, "ROLLBACK")
+					}()
+				}
+				if timeoutMs > 0 {
+					_, _ = conn.ExecPlain(execCtx, fmt.Sprintf("SET SESSION max_execution_time = %d", timeoutMs))
+				}
+			case core.FamilySQLite:
+				_, _ = conn.ExecPlain(execCtx, "PRAGMA query_only = ON")
+				defer func() {
+					rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer rbCancel()
+					_, _ = conn.ExecPlain(rbCtx, "PRAGMA query_only = OFF")
+				}()
+			default:
+				effAnalyze = false
+				downgradeWarn = fmt.Sprintf("方言 %s 暂不支持零副作用内核只读 EXPLAIN ANALYZE，已安全降级为静态估算执行计划", meta.Dialect)
+			}
+		}
+
 		var rErr error
 		switch meta.Dialect.Family() {
 		case core.FamilyPGLike:
-			report, rErr = explainPostgres(ctx, conn, meta.Dialect, cleanSQL, req.Analyze)
+			report, rErr = explainPostgres(execCtx, conn, meta.Dialect, cleanSQL, effAnalyze)
 		case core.FamilyMySQLLike:
-			report, rErr = explainMySQL(ctx, conn, meta.Dialect, cleanSQL, req.Analyze)
+			report, rErr = explainMySQL(execCtx, conn, meta.Dialect, cleanSQL, effAnalyze)
 		case core.FamilySQLite:
-			report, rErr = explainSQLite(ctx, conn, meta.Dialect, cleanSQL, req.Analyze)
+			report, rErr = explainSQLite(execCtx, conn, meta.Dialect, cleanSQL, effAnalyze)
 		case core.FamilyTSQL:
-			report, rErr = explainMSSQL(ctx, conn, meta.Dialect, cleanSQL)
+			report, rErr = explainMSSQL(execCtx, conn, meta.Dialect, cleanSQL)
 		case core.FamilyClickHouse:
-			report, rErr = explainClickHouse(ctx, conn, meta.Dialect, cleanSQL)
+			report, rErr = explainClickHouse(execCtx, conn, meta.Dialect, cleanSQL)
 		case core.FamilyOracleLike:
-			report, rErr = explainOracleDM(ctx, conn, meta.Dialect, cleanSQL)
+			report, rErr = explainOracleDM(execCtx, conn, meta.Dialect, cleanSQL)
 		default:
-			report, rErr = explainGeneric(ctx, conn, meta.Dialect, cleanSQL)
+			report, rErr = explainGeneric(execCtx, conn, meta.Dialect, cleanSQL)
 		}
 		return rErr
 	})
 	if err != nil {
 		return nil, err
+	}
+	if downgradeWarn != "" {
+		report.Warnings = append(report.Warnings, downgradeWarn)
 	}
 
 	// 计算节点相对占比 + 运行跨方言静态反模式诊断规则

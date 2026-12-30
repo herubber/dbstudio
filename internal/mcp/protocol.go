@@ -43,10 +43,12 @@ type Tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// ContentBlock MCP 工具执行结果内容块
+// ContentBlock MCP 工具执行结果内容块（兼容 text 与多模态 base64 image）
 type ContentBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 // CallToolResult MCP tools/call 返回载荷

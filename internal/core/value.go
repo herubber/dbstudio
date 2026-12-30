@@ -14,9 +14,9 @@ type ValueKind uint8
 const (
 	KindNull ValueKind = iota
 	KindInt64
-	KindUint64   // 保留 MySQL BIGINT UNSIGNED 精确无符号语义，禁止静默回绕
-	KindFloat64  // NaN / ±Inf 在序列化层安全编码，不让 JSON 失败
-	KindDecimal  // 精确十进制字符串，杜绝 PG NUMERIC / MSSQL DECIMAL 精度截断
+	KindUint64  // 保留 MySQL BIGINT UNSIGNED 精确无符号语义，禁止静默回绕
+	KindFloat64 // NaN / ±Inf 在序列化层安全编码，不让 JSON 失败
+	KindDecimal // 精确十进制字符串，杜绝 PG NUMERIC / MSSQL DECIMAL 精度截断
 	KindBool
 	KindText
 	KindTemporal // 携带日期/时间子类型及 PG ±infinity 哨兵信息
@@ -68,14 +68,14 @@ type Value struct {
 	Bytes    []byte
 }
 
-func NullValue() Value                { return Value{Kind: KindNull} }
-func Int64Value(v int64) Value        { return Value{Kind: KindInt64, I64: v} }
-func Uint64Value(v uint64) Value      { return Value{Kind: KindUint64, U64: v} }
-func Float64Value(v float64) Value    { return Value{Kind: KindFloat64, F64: v} }
-func DecimalValue(s string) Value     { return Value{Kind: KindDecimal, Str: s} }
-func BoolValue(v bool) Value          { return Value{Kind: KindBool, Bool: v} }
-func TextValue(s string) Value        { return Value{Kind: KindText, Str: s} }
-func BytesValue(b []byte) Value       { return Value{Kind: KindBytes, Bytes: b} }
+func NullValue() Value             { return Value{Kind: KindNull} }
+func Int64Value(v int64) Value     { return Value{Kind: KindInt64, I64: v} }
+func Uint64Value(v uint64) Value   { return Value{Kind: KindUint64, U64: v} }
+func Float64Value(v float64) Value { return Value{Kind: KindFloat64, F64: v} }
+func DecimalValue(s string) Value  { return Value{Kind: KindDecimal, Str: s} }
+func BoolValue(v bool) Value       { return Value{Kind: KindBool, Bool: v} }
+func TextValue(s string) Value     { return Value{Kind: KindText, Str: s} }
+func BytesValue(b []byte) Value    { return Value{Kind: KindBytes, Bytes: b} }
 func TemporalValueOf(raw, subKind string, sentinel int8) Value {
 	return Value{
 		Kind: KindTemporal,

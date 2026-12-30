@@ -106,9 +106,9 @@ func runServe(args []string) int {
 	authPasswordHash := fs.String("auth-password-hash", "", "可选：预生成的 scrypt 管理员密码哈希")
 	authSessionTTL := fs.String("auth-session-ttl", "", "登录会话有效期（如 24h、7d、30d）")
 	maxUploadMB := fs.Int64("max-upload-mb", -999, "单次上传文件上限 MB（默认 512；设为 0 表示仅按磁盘安全水位保护）")
-	minFreeDiskMB := fs.Int64("min-free-disk-mb", -999, "允许上传的最低剩余磁盘空间安全线 MB（默认 200）")
-	enableMCPHTTP := fs.Bool("enable-mcp-http", false, "可选：在 /mcp 挂载 Streamable HTTP MCP 服务端点")
-	mcpAllowWrite := fs.Bool("mcp-allow-write", false, "可选：允许 HTTP MCP 端点执行数据库写工具（默认只读）")
+	minFreeDiskMB := fs.Int64("min-free-disk-mb", -999, "允许上传与受管备份的最低剩余磁盘空间安全线 MB（上传默认 200，备份最低 512）")
+	enableMCPHTTP := fs.Bool("enable-mcp-http", false, "可选：在 /mcp 挂载 Streamable HTTP MCP 端点（同步开放免登录自发现 /mcphow、/llms.txt 与 /SKILL.md）")
+	mcpAllowWrite := fs.Bool("mcp-allow-write", false, "可选：允许 HTTP MCP 端点执行数据库写与运维工具（建连/建库/写 SQL/沙盒/受管备份恢复/传输/比对同步，默认只读）")
 	mcpAllowERWrite := fs.Bool("mcp-allow-er-write", true, "可选：允许 HTTP MCP 端点创建/修改/删除 ER 图本地画布（默认开启，传 --mcp-allow-er-write=false 关闭）")
 	_ = fs.Parse(args)
 
@@ -403,8 +403,13 @@ func runMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	fs.Usage = printMCPUsage
 	envFile := fs.String("env-file", "", "可选：指定 .env 文件路径（支持逗号分隔多个；留空自动发现 .env 与 .env.secret）")
+	remoteURL := fs.String("remote", "", "可选：远程代理模式，将本机 stdio 透明转发至运行中的 DBStudio HTTP /mcp（如 http://127.0.0.1:8520，无需访问本地 data/ 目录）")
+	tokenFlag := fs.String("token", "", "可选（配合 --remote）：直接指定 Bearer API 令牌（推荐改用 --token-env 防进程参数泄露）")
+	tokenEnv := fs.String("token-env", "DBSTUDIO_API_TOKEN", "可选（配合 --remote）：从中读取 Bearer API 令牌的环境变量名（默认 DBSTUDIO_API_TOKEN）")
+	remoteTimeout := fs.Duration("timeout", 120*time.Second, "可选（配合 --remote）：单次远程 MCP 请求超时时长")
+	insecureTLS := fs.Bool("insecure-skip-verify", false, "可选（配合 --remote）：跳过自签名 HTTPS 证书校验")
 	dataDir := fs.String("data-dir", "", "本地加密配置库数据目录")
-	allowWrite := fs.Bool("allow-write", false, "显式允许业务库写工具（save_connection / create_database_or_schema / execute_sql / apply_er_ddl），默认只读安全模式")
+	allowWrite := fs.Bool("allow-write", false, "显式解锁全部写与运维工具（建连/建库/结构化改表/编译试跑过程/写 SQL/回滚沙盒/ER 落库/DBA 止血/受管备份恢复/传输/比对同步/后台任务），默认只读安全模式")
 	allowERWrite := fs.Bool("allow-er-write", true, "允许创建/修改/删除 ER 图本地画布（不动业务数据库；默认开启，传 --allow-er-write=false 关闭）")
 	connsCSV := fs.String("connections", "", "可选：仅暴露逗号分隔的连接 ID 白名单（留空暴露全部）")
 	_ = fs.Parse(args)
@@ -412,6 +417,30 @@ func runMCP(args []string) int {
 	if err := loadCLIEnvFiles(*envFile); err != nil {
 		fmt.Fprintf(os.Stderr, "加载环境变量文件失败: %v\n", err)
 		return 2
+	}
+
+	// 远程无锁透明代理模式：不触碰本地 data/ 目录，完美解决独立服务账号 0700 隔离与跨机/Docker 共享连接
+	effRemote := strings.TrimSpace(*remoteURL)
+	if effRemote == "" {
+		effRemote = strings.TrimSpace(os.Getenv("DBSTUDIO_MCP_REMOTE"))
+	}
+	if effRemote != "" {
+		tok := strings.TrimSpace(*tokenFlag)
+		if tok == "" && strings.TrimSpace(*tokenEnv) != "" {
+			tok = strings.TrimSpace(os.Getenv(strings.TrimSpace(*tokenEnv)))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := mcp.ServeRemoteProxy(ctx, os.Stdin, os.Stdout, mcp.RemoteProxyOptions{
+			RemoteURL:          effRemote,
+			BearerToken:        tok,
+			Timeout:            *remoteTimeout,
+			InsecureSkipVerify: *insecureTLS,
+		}); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "MCP 远程代理异常退出: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 	if strings.TrimSpace(*dataDir) == "" {
 		*dataDir = storage.DefaultDataDir()
@@ -434,7 +463,12 @@ func runMCP(args []string) int {
 	jobMgr := job.NewManager(*dataDir)
 	defer jobMgr.Shutdown()
 	pipeSvc := pipeline.NewService(sessions, catSvc, jobMgr, *dataDir)
+	pipeSvc.SetStore(store)
+	cmpSvc := compare.NewService(sessions, catSvc, jobMgr)
+	cmpSvc.SetPipeline(pipeSvc)
+	cmpSvc.SetStore(store)
 	dbaSvc := dba.NewService(store, sessions, jobMgr, pipeSvc, *dataDir)
+	dbaSvc.SetCompare(cmpSvc)
 	rtSvc := routine.NewService(sessions, catSvc, compSvc)
 
 	var allowed []string
@@ -451,6 +485,9 @@ func runMCP(args []string) int {
 		DisableERWrite:     !*allowERWrite,
 		AllowLocalPaths:    true, // 本机 stdio 模式直接由宿主用户运行
 		Drivers:            drivers,
+		Jobs:               jobMgr,
+		Pipeline:           pipeSvc,
+		Compare:            cmpSvc,
 		AllowedConnections: allowed,
 	})
 
@@ -552,7 +589,7 @@ func runMCPTools(args []string) int {
 		fmt.Printf("  - %-28s %s\n", r.URI, r.Description)
 	}
 	if !*allowWrite {
-		fmt.Println("\n提示：追加 `--allow-write` 可查看建连/建库/写 SQL/ER 一键落库工具；追加 `--json` 可输出完整参数 Schema。")
+		fmt.Println("\n提示：追加 `--allow-write` 可查看建连/建库/写 SQL/回滚沙盒/ER 落库与受管备份/恢复/流式传输/双端比对同步/后台任务工具；追加 `--json` 可输出完整参数 Schema。")
 	}
 	return 0
 }
@@ -562,19 +599,36 @@ func printMCPUsage() {
 	if exe == "" {
 		exe = "dbstudio"
 	}
-	fmt.Printf(`DBStudio MCP Server — 47 方言数据库运维与专业 ER 建模协议服务
+	fmt.Printf(`DBStudio MCP Server — 47 方言数据库运维、备份同步与专业 ER 2.0 建模协议服务
 
 用法:
-  dbstudio mcp [运行参数]                  启动标准 stdio MCP Server（默认只读库 + 可写本地 ER 画布）
+  dbstudio mcp [运行参数]                       启动标准 stdio MCP Server（默认只读库 + 可写本地 ER 画布）
   dbstudio mcp tools [--allow-write] [--json]   无锁列出全部可用 MCP 工具、Prompts 与参数 Schema
-  dbstudio mcp skill [--out <path>]        打印或导出内嵌权威 SKILL.md（供任意 AI Agent 理解全流程）
-  dbstudio mcp install-skill [选项]        一键安装或升级 SKILL.md 到本机已存在的 AI 客户端目录
+  dbstudio mcp skill [--out <path>]             打印或导出内嵌权威 SKILL.md（供任意 AI Agent 理解全流程）
+  dbstudio mcp install-skill [选项]             一键安装或升级 SKILL.md 到本机已存在的 AI 客户端目录
 
-运行参数（stdio 模式）:
-  --data-dir <dir>           本地加密配置库数据目录（默认 %s）
-  --allow-er-write=true      允许创建/修改/删除/回滚本地 ER 画布（默认开启，绝不动业务库）
-  --allow-write              显式解锁业务库写工具：save_connection / create_database_or_schema / execute_sql / apply_er_ddl
-  --connections <id1,id2>    可选：仅暴露指定的连接 ID 白名单（跨库 ER 引用自省同样受此白名单约束）
+运行参数（stdio 本地直连模式）:
+  --data-dir <dir>           本地加密配置库数据目录（默认 %s；受管备份持久存放于 <data-dir>/backups）
+  --allow-er-write=true      允许创建/修改/删除/回滚本地 ER 画布与场景用例（默认开启，绝不动业务库）
+  --allow-write              显式解锁业务库写与运维闭环工具（共 49 工具全集）：
+                             • 结构与过程：create_database_or_schema / alter_table_schema / compile_routine / apply_er_ddl
+                             • 数据与沙盒：execute_sql / test_sql_in_rollback_tx / test_routine
+                             • 备份与同步：backup_database / manage_backups / restore_database / transfer_data / apply_compare_sync / manage_jobs
+                             • 止血与建连：dba_terminate_session / save_connection
+                             （HTTP /mcp 下支持 GitHub 风格 8 大原子 Scope、按环境/连接规则与 allow_destructive 硬件破坏锁精细授权，无需一刀切）
+  --connections <id1,id2>    可选：仅暴露指定的连接 ID 白名单（跨库 ER 与备份/任务均受此白名单约束）
+
+远程代理模式（共享常驻 dbstudio serve / Docker / 远程服务器连接、分级令牌与跨会话长任务，零本地目录访问）:
+  --remote <url>             远端 DBStudio 地址（如 http://127.0.0.1:8520 或 https://host:8443/dbstudio/mcp）
+  --token-env <ENV>          读取 Bearer API 令牌（dbs_pat_...）的环境变量名（默认 DBSTUDIO_API_TOKEN）
+  --timeout <dur>            单次远程调用超时（默认 120s）
+  --insecure-skip-verify     跳过自签名 HTTPS 证书校验
+
+免登录在线自发现、短链预填审批与大产物下载票据端点（当 dbstudio serve 开启 HTTP /mcp 时自动开放，关闭时返回 404）:
+  GET  /mcphow 或 /llms.txt          当前实例精简 MCP 接入指南（含 /mcp URL、短链权限申请 API 示例与工具索引）
+  GET  /SKILL.md 或 /skill           单二进制内嵌权威 SKILL.md（可直接 curl -fsSLO 同步至本地 skills 目录）
+  POST /api/v1/mcp/grant-requests    AI Agent 提交最小权限 JSON 申请单，换取 <70 字符短审批链接（30 分钟有效；附带现有 Bearer dbs_pat_ 支持同归属人原地扩容/续期）
+  GET  /mcp/downloads/{ticket}       export_er_diagram / export_data_dictionary 大产物（离线 HTML/Excel .xlsx/Word .docx/SVG/PNG）5 分钟短期高熵安全下载票据（--remote 代理自动拦截 output_path 本机流式直写并校验 SHA-256）
 
 install-skill 常用选项:
   --list                     仅探测本机各 Agent Skill 目录与安装状态
@@ -588,9 +642,9 @@ AI Agent 快速接入示例（T3 Code / Claude Code / Codex / Cursor）:
   3. MCP stdio 配置:
      command: %q
      args:    ["mcp"]                     # 默认安全模式（业务库只读 + ER 建模可写）
-     args:    ["mcp", "--allow-write"]    # 开启全流程建连/建库/写 SQL/ER 落库转正
-  4. T3 Code Agent 可通过 t3_mcp_server_update 直接注册上述 command 与 args，
-     或在已运行 Web 服务（dbstudio serve --enable-mcp-http）时以 Streamable HTTP URL 接入 /mcp。
+     args:    ["mcp", "--allow-write"]    # 开启建连/建库/写 SQL/沙盒/受管备份恢复/传输/比对同步/ER 落库
+  4. 常驻服务模式建议开启 HTTP /mcp 后，使用 --remote 或 Streamable HTTP 直连，
+     支持按连接分级读写/脱敏令牌（dbs_pat_），并确保长耗时备份/同步任务独立于单次会话运行。
 `, storage.DefaultDataDir(), exe, exe, exe)
 }
 
@@ -679,14 +733,14 @@ func envOr(key, fallback string) string {
 }
 
 func printUsage() {
-	fmt.Println(`DBStudio — 新一代跨平台通用数据库查询分析、ER 建模与运维工具（47 方言单二进制）
+	fmt.Println(`DBStudio — 新一代跨平台通用数据库查询分析、ER 2.0 建模与运维工具（47 方言单二进制）
 
 用法:
   dbstudio [子命令] [参数]
 
 子命令:
-  serve         启动 Web 服务端（默认，监听 127.0.0.1:8520；支持 --auth-password 与 --enable-mcp-http）
-  mcp           启动内置 MCP Server（stdio 模式），并提供 tools / skill / install-skill 自发现子命令
+  serve         启动 Web 服务端（默认 127.0.0.1:8520；开启 --enable-mcp-http 同步开放 /mcp 与免登录 /mcphow、/SKILL.md）
+  mcp           启动内置 MCP Server（stdio / --remote 远程代理，含查库、沙盒、受管备份恢复、传输同步、ER 2.0 建模）
   sync          增量数据比对与同步触发器（默认 --dry-run 只读，显式 --apply 写入，适配 Crontab）
   task-trigger  定期任务单次触发器（供系统 crontab / systemd timer 无常驻调用）
   tui           启动终端 TUI 客户端（Phase 10 接入）
@@ -694,9 +748,9 @@ func printUsage() {
   version       打印版本与平台信息
 
 AI Agent / T3 Code 快速发现与接入:
-  dbstudio mcp --help                   查看 MCP 模式、权限开关与接入方式
+  dbstudio mcp --help                   查看 MCP 模式、写与备份同步权限护栏、远程代理与自发现端点
   dbstudio mcp tools [--allow-write]    列出全部可用 MCP 工具、Prompts 与资源（加 --json 输出完整 Schema）
   dbstudio mcp skill                    输出内嵌权威 SKILL.md 使用手册
   dbstudio mcp install-skill            一键安装 SKILL.md 到本机已存在的 Claude / Codex / T3 Code(Gemini) / Cursor / OpenCode
-  dbstudio serve --help                 查看 Web 服务端与 HTTP /mcp 挂载参数`)
+  dbstudio serve --help                 查看 Web 服务端、反代前缀、认证与 HTTP /mcp 挂载参数`)
 }

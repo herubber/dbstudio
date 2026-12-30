@@ -59,6 +59,7 @@ import { AIAssistantDrawer } from '@/features/ai/AIAssistantDrawer';
 import { AIProviderModal } from '@/features/ai/AIProviderModal';
 import { AuthGate, useAuthStore } from '@/features/auth/AuthGate';
 import { SecurityMcpModal } from '@/features/settings/SecurityMcpModal';
+import { MCPGrantApprovalModal } from '@/features/settings/MCPGrantApprovalModal';
 import { CommandPalette } from './CommandPalette';
 import { StatusBar } from './StatusBar';
 
@@ -99,6 +100,21 @@ function WorkbenchShell() {
   const setJobDrawerOpen = useWorkbenchStore((s) => s.setJobDrawerOpen);
   const setAIDrawerOpen = useWorkbenchStore((s) => s.setAIDrawerOpen);
   const setSecurityModalOpen = useWorkbenchStore((s) => s.setSecurityModalOpen);
+  const openMCPGrantModal = useWorkbenchStore((s) => s.openMCPGrantModal);
+
+  // 进入工作台后自动检测 URL 短链审批参数 (?grant=grt_xxx 或 ?open=mcp-grant) 并弹出人类确认卡片
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const grantId = params.get('grant')?.trim();
+    if (grantId) {
+      openMCPGrantModal({ mode: 'grant', requestId: grantId });
+      return;
+    }
+    if (params.get('open') === 'mcp-grant') {
+      openMCPGrantModal({ mode: 'paste' });
+    }
+  }, [openMCPGrantModal]);
   const openQuickHelp = useWorkbenchStore((s) => s.openQuickHelp);
   const helpDrawerOpen = useWorkbenchStore((s) => s.helpDrawerOpen);
   const openTransferModal = useWorkbenchStore((s) => s.openTransferModal);
@@ -783,6 +799,7 @@ function WorkbenchShell() {
       <AIAssistantDrawer />
       <AIProviderModal />
       <SecurityMcpModal />
+      <MCPGrantApprovalModal />
       {helpDrawerOpen && (
         <Suspense fallback={null}>
           <QuickHelpDrawer />

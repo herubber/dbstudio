@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
   Copy,
   HardDrive,
   History,
@@ -14,6 +17,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Sliders,
+  Sparkles,
   Terminal,
   Trash2,
   Unlock,
@@ -21,12 +26,25 @@ import {
   Users,
 } from 'lucide-react';
 import { apiClient } from '@/shared/api/client';
-import { extractApiError, type AuthUserRecord } from '@/shared/api/types';
+import {
+  extractApiError,
+  type APITokenPolicy,
+  type APITokenRecord,
+  type AuthUserRecord,
+  type ConnAccessPolicy,
+} from '@/shared/api/types';
 import { safeCopyText } from '@/shared/lib/clipboard';
 import { Modal } from '@/shared/ui/Modal';
 import { confirmAction, toast } from '@/shared/ui/Toast';
 import { useWorkbenchStore } from '@/entities/workbench/store';
 import { useAuthStore } from '@/features/auth/AuthGate';
+import {
+  ATOMIC_SCOPES,
+  PAT_PRESETS,
+  estimateExposedMCPTools,
+  type PatPresetDef,
+  type TokenScopeKey,
+} from './mcpPatShared';
 
 type SettingsTab = 'security' | 'users' | 'audits' | 'mcp';
 
@@ -46,6 +64,7 @@ function formatBytes(bytes: number): string {
 export function SecurityMcpModal() {
   const open = useWorkbenchStore((s) => s.securityModalOpen);
   const setOpen = useWorkbenchStore((s) => s.setSecurityModalOpen);
+  const openMCPGrantModal = useWorkbenchStore((s) => s.openMCPGrantModal);
   const queryClient = useQueryClient();
 
   const authStatus = useAuthStore((s) => s.status);
@@ -72,11 +91,37 @@ export function SecurityMcpModal() {
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPwdVal, setResetPwdVal] = useState('');
 
-  // API Bearer Token
+  // API Bearer Token & 分级权限持久化令牌 (dbs_pat_)
   const [issuedToken, setIssuedToken] = useState('');
   const [issuingToken, setIssuingToken] = useState(false);
   const [mcpAllowWrite, setMcpAllowWrite] = useState(false);
   const [mcpAllowERWrite, setMcpAllowERWrite] = useState(true);
+  const [updatingMcpHttp, setUpdatingMcpHttp] = useState(false);
+
+  const [patName, setPatName] = useState('AI Agent 工作台令牌');
+  const [patPreset, setPatPreset] = useState<string>('er_architect');
+  const [patTtlDays, setPatTtlDays] = useState(90);
+  const [patScopeMode, setPatScopeMode] = useState<'mcp_only' | 'full_api'>('mcp_only');
+  const [patScopes, setPatScopes] = useState<TokenScopeKey[]>(['db:read', 'workspace:write']);
+  const [patAllowDestructive, setPatAllowDestructive] = useState(false);
+  const [patAdvancedOpen, setPatAdvancedOpen] = useState(false);
+  const [patDefaultAccess, setPatDefaultAccess] = useState<'denied' | 'read_only' | 'read_write'>('read_only');
+  const [patDefaultMask, setPatDefaultMask] = useState(true);
+  const [patEnvRules, setPatEnvRules] = useState<Record<string, ConnAccessPolicy>>({
+    prod: { level: 'read_only', mask_sensitive: true },
+  });
+  const [patConnOverrides, setPatConnOverrides] = useState<
+    Record<string, { level: 'inherit' | 'denied' | 'read_only' | 'read_write'; mask: boolean }>
+  >({});
+  const [issuedPatToken, setIssuedPatToken] = useState('');
+  const [creatingPat, setCreatingPat] = useState(false);
+
+  // 审计页签子视图：登录防爆破 vs 独立 MCP 操作审计
+  const [auditSubTab, setAuditSubTab] = useState<'auth' | 'mcp'>('auth');
+  const [mcpAuditRiskFilter, setMcpAuditRiskFilter] = useState<
+    '' | 'denied' | 'read' | 'workspace' | 'write' | 'destructive'
+  >('');
+  const [mcpAuditToolFilter, setMcpAuditToolFilter] = useState<string>('');
 
   const storageQuery = useQuery({
     queryKey: ['system-storage'],
@@ -107,7 +152,25 @@ export function SecurityMcpModal() {
       if (error || !data) throw new Error(extractApiError(error));
       return data;
     },
-    enabled: open && isAdmin && tab === 'audits',
+    enabled: open && isAdmin && tab === 'audits' && auditSubTab === 'auth',
+  });
+
+  const mcpAuditsQuery = useQuery({
+    queryKey: ['mcp-audits', mcpAuditRiskFilter, mcpAuditToolFilter],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/mcp/audits', {
+        params: {
+          query: {
+            limit: 120,
+            risk_level: mcpAuditRiskFilter || undefined,
+            tool_name: mcpAuditToolFilter.trim() || undefined,
+          },
+        },
+      });
+      if (error || !data) throw new Error(extractApiError(error));
+      return data;
+    },
+    enabled: open && isAdmin && tab === 'audits' && auditSubTab === 'mcp',
   });
 
   const mcpInfoQuery = useQuery({
@@ -120,8 +183,29 @@ export function SecurityMcpModal() {
     enabled: open && isAdmin && tab === 'mcp',
   });
 
+  const policyTokensQuery = useQuery({
+    queryKey: ['policy-api-tokens'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/auth/tokens');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.tokens ?? [];
+    },
+    enabled: open && isAdmin && tab === 'mcp',
+  });
+
+  const mcpConnsQuery = useQuery({
+    queryKey: ['connections'],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET('/api/v1/connections');
+      if (error || !data) throw new Error(extractApiError(error));
+      return data.connections ?? [];
+    },
+    enabled: open && isAdmin && tab === 'mcp',
+  });
+
   const mcpInfo = mcpInfoQuery.data;
   const storageData = storageQuery.data;
+  const activeTokenForConfig = issuedPatToken || issuedToken;
 
   const stdioConfigJSON = useMemo(() => {
     const exe = mcpInfo?.executable_path || 'dbstudio';
@@ -152,8 +236,8 @@ export function SecurityMcpModal() {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8520';
     const endpoint = mcpInfo?.http_endpoint || '/mcp';
     const headers: Record<string, string> = {};
-    if (authStatus.enabled || issuedToken) {
-      headers.Authorization = `Bearer ${issuedToken || '<请先签发 Bearer Token>'}`;
+    if (authStatus.enabled || activeTokenForConfig) {
+      headers.Authorization = `Bearer ${activeTokenForConfig || '<请先签发下方 dbs_pat_ 分级权限令牌>'}`;
     }
     return JSON.stringify(
       {
@@ -167,7 +251,47 @@ export function SecurityMcpModal() {
       null,
       2,
     );
-  }, [mcpInfo, authStatus.enabled, issuedToken]);
+  }, [mcpInfo, authStatus.enabled, activeTokenForConfig]);
+
+  const publicDiscoveryInfo = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8520';
+    const guidePath = mcpInfo?.guide_endpoint || '/mcphow';
+    const skillPath = mcpInfo?.skill_endpoint || '/SKILL.md';
+    const guideUrl = `${origin}${guidePath}`;
+    const skillUrl = `${origin}${skillPath}`;
+    const prompt = `请先阅读 ${guideUrl} 了解本实例 DBStudio MCP 的接入方式与能力清单（完整工作流见 ${skillUrl}），然后按指引帮我完成接入。`;
+    return { guidePath, skillPath, guideUrl, skillUrl, prompt };
+  }, [mcpInfo]);
+
+  const remoteStdioProxyConfigJSON = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8520';
+    const endpoint = mcpInfo?.http_endpoint || '/mcp';
+    const hostname = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
+    const isHttpsSelfSignedCandidate =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      (hostname === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname) || hostname.includes(':'));
+    const exe = mcpInfo?.executable_path || 'dbstudio';
+    const args = ['mcp', '--remote', `${origin}${endpoint}`, '--token-env', 'DBSTUDIO_API_TOKEN'];
+    if (isHttpsSelfSignedCandidate) {
+      args.push('--insecure-skip-verify');
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          dbstudio: {
+            command: exe,
+            args,
+            env: {
+              DBSTUDIO_API_TOKEN: activeTokenForConfig || '<请先签发下方 dbs_pat_ 分级权限令牌>',
+            },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }, [mcpInfo, activeTokenForConfig]);
 
   const canModifySelfPassword =
     !authStatus.enabled ||
@@ -345,6 +469,139 @@ export function SecurityMcpModal() {
     } finally {
       setIssuingToken(false);
     }
+  };
+
+  const handleUpdateMcpHttpSettings = async (patch: {
+    http_enabled?: boolean;
+    allow_er_write?: boolean;
+    allow_write?: boolean;
+  }) => {
+    setUpdatingMcpHttp(true);
+    try {
+      const { error } = await apiClient.PUT('/api/v1/mcp/settings', { body: patch });
+      if (error) {
+        toast.error('更新 MCP 服务端设置失败', extractApiError(error));
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ['mcp-info'] });
+      toast.success('MCP 服务端设置已即时热生效（无需重启服务）');
+    } finally {
+      setUpdatingMcpHttp(false);
+    }
+  };
+
+  const applyPatPreset = (preset: PatPresetDef) => {
+    setPatPreset(preset.id);
+    setPatScopes([...preset.scopes]);
+    setPatDefaultAccess(preset.defaultAccess);
+    setPatDefaultMask(preset.defaultMask);
+    setPatAllowDestructive(preset.allowDestructive);
+    setPatEnvRules({ ...preset.envRules });
+  };
+
+  const togglePatScope = (key: TokenScopeKey) => {
+    setPatPreset('custom');
+    setPatScopes((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const patScopeSet = useMemo(() => new Set<TokenScopeKey>(patScopes), [patScopes]);
+
+  const exposedToolPreview = useMemo(
+    () =>
+      estimateExposedMCPTools(
+        patScopeSet,
+        isAdmin,
+        mcpConnsQuery.data ?? [],
+        patDefaultAccess,
+        patDefaultMask,
+        patEnvRules,
+        patConnOverrides,
+      ),
+    [patScopeSet, isAdmin, mcpConnsQuery.data, patDefaultAccess, patDefaultMask, patEnvRules, patConnOverrides],
+  );
+
+  const handleCreatePolicyToken = async () => {
+    if (!patName.trim() || creatingPat) {
+      toast.warning('请填写令牌名称');
+      return;
+    }
+    if (patScopes.length === 0) {
+      toast.warning('请至少勾选 1 个原子权限 Scope');
+      return;
+    }
+    const connPolicies: Record<string, ConnAccessPolicy> = {};
+    for (const [cid, ov] of Object.entries(patConnOverrides)) {
+      if (ov.level === 'inherit') continue;
+      connPolicies[cid] = {
+        level: ov.level,
+        mask_sensitive: ov.mask,
+      };
+    }
+    const policy: APITokenPolicy = {
+      policy_version: 2,
+      preset: patPreset || 'custom',
+      scope_mode: patScopeMode,
+      scopes: patScopes,
+      allow_destructive: patAllowDestructive,
+      allow_er_write: patScopes.includes('workspace:write'),
+      allow_conn_manage: patScopes.includes('admin:connections'),
+      default_access: patDefaultAccess,
+      default_mask: patDefaultMask,
+      env_rules: Object.keys(patEnvRules).length > 0 ? patEnvRules : undefined,
+      conn_policies: Object.keys(connPolicies).length > 0 ? connPolicies : undefined,
+    };
+
+    setCreatingPat(true);
+    try {
+      const { data, error } = await apiClient.POST('/api/v1/auth/tokens', {
+        body: {
+          name: patName.trim(),
+          ttl_days: patTtlDays,
+          never_expires: patTtlDays === 0,
+          policy,
+        },
+      });
+      if (error || !data) {
+        toast.error('签发分级权限令牌失败', extractApiError(error));
+        return;
+      }
+      setIssuedPatToken(data.token);
+      await queryClient.invalidateQueries({ queryKey: ['policy-api-tokens'] });
+      toast.success('已签发分级权限令牌（明文仅展示一次，请立即复制）');
+    } finally {
+      setCreatingPat(false);
+    }
+  };
+
+  const handleRevokePolicyToken = async (rec: APITokenRecord) => {
+    const { error } = await apiClient.POST('/api/v1/auth/tokens/{token_id}/revoke', {
+      params: { path: { token_id: rec.id } },
+    });
+    if (error) {
+      toast.error('吊销令牌失败', extractApiError(error));
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ['policy-api-tokens'] });
+    toast.info(`已吊销令牌「${rec.name}」`);
+  };
+
+  const handleDeletePolicyToken = async (rec: APITokenRecord) => {
+    const ok = await confirmAction({
+      title: '删除 API 令牌',
+      message: `确认删除令牌「${rec.name}」(${rec.token_prefix}...)？`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    const { error } = await apiClient.DELETE('/api/v1/auth/tokens/{token_id}', {
+      params: { path: { token_id: rec.id } },
+    });
+    if (error) {
+      toast.error('删除令牌失败', extractApiError(error));
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ['policy-api-tokens'] });
+    toast.info(`已删除令牌「${rec.name}」`);
   };
 
   return (
@@ -760,97 +1017,218 @@ export function SecurityMcpModal() {
           </div>
         )}
 
-        {/* ---- 页签 3：防暴力破解锁定列表与登录安全审计（仅管理员） ---- */}
+        {/* ---- 页签 3：防暴力破解锁定、登录审计与独立 MCP 操作审计（仅管理员） ---- */}
         {tab === 'audits' && isAdmin && (
           <div className="space-y-3.5">
-            {/* 当前活跃锁定 */}
-            <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                  当前防爆破锁定条目（{auditsQuery.data?.lockouts?.length ?? 0}）
-                </span>
-                <div className="flex items-center gap-2">
-                  {(auditsQuery.data?.lockouts?.length ?? 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleUnlock('')}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-[11px] cursor-pointer"
-                    >
-                      <Unlock className="w-3 h-3" /> 全部解封
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void auditsQuery.refetch()}
-                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" /> 刷新
-                  </button>
-                </div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setAuditSubTab('auth')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                    auditSubTab === 'auth'
+                      ? 'bg-[var(--accent-primary)] text-white font-medium'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  登录与防爆破审计
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuditSubTab('mcp')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                    auditSubTab === 'mcp'
+                      ? 'bg-[var(--accent-primary)] text-white font-medium'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  MCP 工具操作审计（独立 10,000 条仓）
+                </button>
               </div>
-              {(auditsQuery.data?.lockouts ?? []).length === 0 ? (
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  当前无被锁定的 IP 或账号。策略：15 分钟内同一 IP 或同一账号连续错 5/10/15 次分别锁定 1/5/30 分钟，且已屏蔽伪造 X-Forwarded-For 绕过。
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {(auditsQuery.data?.lockouts ?? []).map((lk) => (
-                    <div
-                      key={lk.key}
-                      className="flex items-center justify-between px-2.5 py-1.5 rounded bg-red-500/10 border border-red-500/30 text-[11px]"
-                    >
-                      <span className="font-mono-code text-red-300">
-                        [{lk.kind === 'ip' ? 'IP' : '账号'}] {lk.target} · 失败 {lk.fail_count} 次 · 剩余 {lk.remaining_secs}s
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleUnlock(lk.key)}
-                        className="px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/35 text-red-200 cursor-pointer"
-                      >
-                        解封
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void (auditSubTab === 'auth' ? auditsQuery.refetch() : mcpAuditsQuery.refetch())
+                }
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" /> 刷新
+              </button>
             </div>
 
-            {/* 最近安全审计记录 */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                近期登录与安全审计日志（含反代透传真实来源 IP）
-              </div>
-              <div className="max-h-60 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
-                {(auditsQuery.data?.audits ?? []).length === 0 ? (
-                  <div className="p-4 text-center text-[var(--text-muted)]">暂无审计记录</div>
-                ) : (
-                  (auditsQuery.data?.audits ?? []).map((a) => (
-                    <div key={a.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 font-mono-code ${
-                            a.event === 'login_ok'
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : a.event === 'locked' || a.event === 'login_fail'
-                                ? 'bg-red-500/15 text-red-400'
-                                : 'bg-sky-500/15 text-sky-400'
-                          }`}
-                        >
-                          {a.event}
-                        </span>
-                        <span className="font-mono-code text-[var(--text-primary)] shrink-0">{a.username || '-'}</span>
-                        <span className="font-mono-code text-[var(--text-muted)] shrink-0">{a.client_ip || '-'}</span>
-                        <span className="text-[var(--text-secondary)] truncate">{a.detail}</span>
+            {auditSubTab === 'mcp' ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={mcpAuditRiskFilter}
+                    onChange={(e) =>
+                      setMcpAuditRiskFilter(
+                        e.target.value as '' | 'denied' | 'read' | 'workspace' | 'write' | 'destructive',
+                      )
+                    }
+                    className="px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                  >
+                    <option value="">全部风险级别</option>
+                    <option value="destructive">destructive（高危破坏/删改）</option>
+                    <option value="denied">denied（越权拦截/硬件锁拒绝）</option>
+                    <option value="write">write（库写入/迁移/备份）</option>
+                    <option value="workspace">workspace（本地画布/片段）</option>
+                    <option value="read">read（只读查库）</option>
+                  </select>
+                  <input
+                    value={mcpAuditToolFilter}
+                    onChange={(e) => setMcpAuditToolFilter(e.target.value)}
+                    placeholder="按工具名过滤（如 execute_sql / backup_database）"
+                    className="flex-1 min-w-[200px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[11px]"
+                  />
+                  <span className="text-[10.5px] text-[var(--text-muted)]">
+                    共 {mcpAuditsQuery.data?.audits?.length ?? 0} 条 · SQL 已自动脱敏为字面量指纹
+                  </span>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
+                  {(mcpAuditsQuery.data?.audits ?? []).length === 0 ? (
+                    <div className="p-6 text-center text-[var(--text-muted)]">暂无匹配的 MCP 操作审计记录</div>
+                  ) : (
+                    (mcpAuditsQuery.data?.audits ?? []).map((a) => (
+                      <div key={a.id} className="px-2.5 py-2 space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`px-1.5 py-0.2 rounded text-[10px] font-mono-code ${
+                                a.status === 'denied' || a.risk_level === 'denied'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : a.risk_level === 'destructive'
+                                    ? 'bg-amber-500/22 text-amber-300'
+                                    : a.status === 'error'
+                                      ? 'bg-rose-500/18 text-rose-300'
+                                      : a.risk_level === 'write'
+                                        ? 'bg-sky-500/18 text-sky-300'
+                                        : 'bg-emerald-500/15 text-emerald-300'
+                              }`}
+                            >
+                              {a.risk_level}/{a.status}
+                            </span>
+                            <code className="font-mono-code font-semibold text-[var(--text-primary)]">
+                              {a.tool_name}
+                            </code>
+                            <span className="px-1 py-0.1 rounded bg-[var(--bg-elevated)] text-[9.5px] font-mono-code text-[var(--text-muted)]">
+                              {a.scope_required}
+                            </span>
+                            <span className="text-[10px] text-[var(--text-secondary)]">
+                              {a.token_name || a.actor_username || 'local'} ({a.transport})
+                            </span>
+                            {a.conn_id && (
+                              <span className="text-[10px] font-mono-code text-sky-300/90">
+                                @{a.conn_id}
+                                {a.database_name ? `/${a.database_name}` : ''}
+                              </span>
+                            )}
+                            {a.target_object && (
+                              <span className="text-[10px] font-mono-code text-[var(--text-muted)]">
+                                [{a.target_object}]
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] font-mono-code text-[var(--text-muted)] shrink-0">
+                            {a.duration_ms}ms · {new Date(a.created_at_ms).toLocaleString()}
+                          </span>
+                        </div>
+                        {a.sql_fingerprint && (
+                          <div className="font-mono-code text-[10.5px] text-[var(--text-muted)] truncate pl-1">
+                            SQL 指纹: {a.sql_fingerprint}
+                          </div>
+                        )}
                       </div>
-                      <span className="text-[10px] text-[var(--text-muted)] font-mono-code shrink-0">
-                        {new Date(a.created_at_ms).toLocaleString()}
-                      </span>
-                    </div>
-                  ))
-                )}
+                    ))
+                  )}
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {/* 当前活跃锁定 */}
+                <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                      当前防爆破锁定条目（{auditsQuery.data?.lockouts?.length ?? 0}）
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {(auditsQuery.data?.lockouts?.length ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUnlock('')}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-[11px] cursor-pointer"
+                        >
+                          <Unlock className="w-3 h-3" /> 全部解封
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {(auditsQuery.data?.lockouts ?? []).length === 0 ? (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      当前无被锁定的 IP 或账号。策略：15 分钟内同一 IP 或同一账号连续错 5/10/15 次分别锁定 1/5/30 分钟，且已屏蔽伪造 X-Forwarded-For 绕过。
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {(auditsQuery.data?.lockouts ?? []).map((lk) => (
+                        <div
+                          key={lk.key}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded bg-red-500/10 border border-red-500/30 text-[11px]"
+                        >
+                          <span className="font-mono-code text-red-300">
+                            [{lk.kind === 'ip' ? 'IP' : '账号'}] {lk.target} · 失败 {lk.fail_count} 次 · 剩余 {lk.remaining_secs}s
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleUnlock(lk.key)}
+                            className="px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/35 text-red-200 cursor-pointer"
+                          >
+                            解封
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 最近安全审计记录 */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    近期登录与安全审计日志（含反代透传真实来源 IP）
+                  </div>
+                  <div className="max-h-60 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
+                    {(auditsQuery.data?.audits ?? []).length === 0 ? (
+                      <div className="p-4 text-center text-[var(--text-muted)]">暂无审计记录</div>
+                    ) : (
+                      (auditsQuery.data?.audits ?? []).map((a) => (
+                        <div key={a.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 font-mono-code ${
+                                a.event === 'login_ok'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : a.event === 'locked' || a.event === 'login_fail'
+                                    ? 'bg-red-500/15 text-red-400'
+                                    : 'bg-sky-500/15 text-sky-400'
+                              }`}
+                            >
+                              {a.event}
+                            </span>
+                            <span className="font-mono-code text-[var(--text-primary)] shrink-0">{a.username || '-'}</span>
+                            <span className="font-mono-code text-[var(--text-muted)] shrink-0">{a.client_ip || '-'}</span>
+                            <span className="text-[var(--text-secondary)] truncate">{a.detail}</span>
+                          </div>
+                          <span className="text-[10px] text-[var(--text-muted)] font-mono-code shrink-0">
+                            {new Date(a.created_at_ms).toLocaleString()}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -911,35 +1289,515 @@ export function SecurityMcpModal() {
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-[var(--text-secondary)]">方式 B：Streamable HTTP 远程端点</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] ${
-                    mcpInfo?.http_enabled
-                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                  }`}
-                >
-                  {mcpInfo?.http_enabled
-                    ? `已挂载 ${mcpInfo.http_endpoint}（业务库${mcpInfo.allow_write ? '读写' : '只读'} · ER图${mcpInfo.allow_er_write ? '可建模' : '只读'}）`
-                    : '未开启（配置 mcp.http_enabled 或 --enable-mcp-http 开启）'}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-secondary)]">
+                  方式 B：Streamable HTTP <code className="font-mono-code">/mcp</code> 服务端点 &amp; <code className="font-mono-code">--remote</code> 无锁代理（服务常驻部署首选）
                 </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={updatingMcpHttp}
+                    onClick={() =>
+                      void handleUpdateMcpHttpSettings({
+                        http_enabled: !mcpInfo?.http_enabled,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
+                      mcpInfo?.http_enabled
+                        ? 'bg-emerald-500/18 border-emerald-500/45 text-emerald-300 hover:bg-emerald-500/28'
+                        : 'bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary-hover)]'
+                    }`}
+                  >
+                    {mcpInfo?.http_enabled ? '已开启 /mcp（点击关闭）' : '一键热开启 /mcp 端点'}
+                  </button>
+                </div>
               </div>
-              <div className="relative">
-                <pre className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[11px] overflow-x-auto leading-relaxed">
-                  {httpConfigJSON}
-                </pre>
+
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    免登录 AI Agent 自发现入口（跟随 <code className="font-mono-code">/mcp</code> 热开关，关闭时返回 404，绝不泄露连接与密钥）
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!mcpInfo?.http_enabled}
+                    onClick={() => {
+                      void safeCopyText(publicDiscoveryInfo.prompt);
+                      toast.success('已复制发给外部 AI Agent 的引导指令');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/40 hover:bg-[var(--accent-primary)]/25 disabled:opacity-45 disabled:cursor-not-allowed text-[var(--accent-primary)] text-[10.5px] font-medium cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" /> 复制给 AI 的引导词
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-[10.5px]">
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                    <div className="min-w-0 truncate">
+                      <span className="text-[var(--text-muted)] mr-1.5">对接指南:</span>
+                      <code className="font-mono-code text-[var(--text-primary)]">{publicDiscoveryInfo.guideUrl}</code>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!mcpInfo?.http_enabled}
+                      onClick={() => {
+                        void safeCopyText(publicDiscoveryInfo.guideUrl);
+                        toast.success('已复制对接指南链接（兼容 /llms.txt）');
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[10px] cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-2.5 h-2.5" /> 复制
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                    <div className="min-w-0 truncate">
+                      <span className="text-[var(--text-muted)] mr-1.5">完整 Skill:</span>
+                      <code className="font-mono-code text-[var(--text-primary)]">{publicDiscoveryInfo.skillUrl}</code>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!mcpInfo?.http_enabled}
+                      onClick={() => {
+                        void safeCopyText(publicDiscoveryInfo.skillUrl);
+                        toast.success('已复制权威 SKILL.md 链接（兼容 /skill）');
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[10px] cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-2.5 h-2.5" /> 复制
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div className="relative">
+                  <div className="text-[10.5px] text-[var(--text-muted)] mb-1">
+                    B1. 本地 stdio 透明远程代理（跨系统用户 / Docker / 远程 VPS 无锁共享连接）
+                  </div>
+                  <pre className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[10.5px] overflow-x-auto leading-relaxed">
+                    {remoteStdioProxyConfigJSON}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void safeCopyText(remoteStdioProxyConfigJSON);
+                      toast.success('已复制 dbstudio mcp --remote 无锁代理配置');
+                    }}
+                    className="absolute top-6 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10.5px] cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" /> 复制
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <div className="text-[10.5px] text-[var(--text-muted)] mb-1">
+                    B2. 原生 Streamable HTTP 直连配置
+                  </div>
+                  <pre className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[10.5px] overflow-x-auto leading-relaxed">
+                    {httpConfigJSON}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void safeCopyText(httpConfigJSON);
+                      toast.success('已复制 HTTP MCP 配置 JSON');
+                    }}
+                    className="absolute top-6 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10.5px] cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" /> 复制
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* GitHub 风格细粒度持久化 API 令牌（dbs_pat_ V2）签发与管理面板 */}
+            <div className="p-3 rounded-lg border border-sky-500/30 bg-[var(--bg-canvas)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+                  GitHub 风格细粒度权限令牌（<code className="font-mono-code">dbs_pat_</code> V2）
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      openMCPGrantModal({ mode: 'paste' });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[10.5px] cursor-pointer"
+                    title="粘贴 AI Agent 给出的权限申请 JSON，自动勾选全部 Scope、环境护栏与连接匹配"
+                  >
+                    <ClipboardPaste className="w-3 h-3" />
+                    粘贴 AI 申请 JSON 一键预填
+                  </button>
+                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-500/14 border border-sky-400/40 text-[10.5px] text-sky-200 font-mono-code">
+                    <Sparkles className="w-3 h-3 text-sky-400" />
+                    预计暴露给 AI：{exposedToolPreview.exposed} / {exposedToolPreview.total} 工具
+                    {mcpConnsQuery.data && mcpConnsQuery.data.length > 0 && (
+                      <span className="text-sky-300/75">
+                        （可读 {exposedToolPreview.readableConns} · 可写 {exposedToolPreview.writableConns}）
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 5 大场景一键预设卡片 */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-1.5">
+                {PAT_PRESETS.map((ps) => {
+                  const active = patPreset === ps.id;
+                  return (
+                    <button
+                      key={ps.id}
+                      type="button"
+                      onClick={() => applyPatPreset(ps)}
+                      className={`p-2 rounded-lg border text-left transition-colors cursor-pointer space-y-1 ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/15 text-[var(--text-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-sky-400/50 text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-[11px] truncate">{ps.name}</span>
+                        <span className="px-1 py-0.1 rounded bg-[var(--bg-elevated)] text-[9px] text-sky-300 shrink-0">
+                          {ps.badge}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)] leading-snug line-clamp-2">
+                        {ps.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                <input
+                  value={patName}
+                  onChange={(e) => setPatName(e.target.value)}
+                  placeholder="令牌名称（如 Claude / T3 Code）"
+                  className="px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                />
+                <select
+                  value={patScopeMode}
+                  onChange={(e) => setPatScopeMode(e.target.value as 'mcp_only' | 'full_api')}
+                  className="px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                >
+                  <option value="mcp_only">仅限 /mcp 端点（推荐，封堵 REST 旁路）</option>
+                  <option value="full_api">允许 /mcp + 受控 REST API（仍禁鉴权/WS）</option>
+                </select>
+                <select
+                  value={patDefaultAccess}
+                  onChange={(e) => {
+                    setPatPreset('custom');
+                    setPatDefaultAccess(e.target.value as 'denied' | 'read_only' | 'read_write');
+                  }}
+                  className="px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                >
+                  <option value="read_only">默认连接级别：只读 (read_only)</option>
+                  <option value="denied">默认连接级别：禁止（严格白名单）</option>
+                  <option value="read_write">默认连接级别：读写 (read_write)</option>
+                </select>
+                <select
+                  value={patTtlDays}
+                  onChange={(e) => setPatTtlDays(Number(e.target.value))}
+                  className="px-2 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs"
+                >
+                  <option value={30}>有效期 30 天</option>
+                  <option value={90}>有效期 90 天</option>
+                  <option value={365}>有效期 365 天</option>
+                  <option value={0}>长期有效（可随时吊销）</option>
+                </select>
+              </div>
+
+              {/* 生产环境 (prod) 护栏快捷条 + 硬件破坏总锁 */}
+              <div className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-red-300 inline-flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    prod 生产环境护栏：
+                  </span>
+                  {(
+                    [
+                      { id: 'denied', label: '禁止访问', rule: { level: 'denied' as const, mask_sensitive: true } },
+                      { id: 'ro_mask', label: '只读+脱敏（推荐）', rule: { level: 'read_only' as const, mask_sensitive: true } },
+                      { id: 'ro_raw', label: '只读明文（可备份）', rule: { level: 'read_only' as const, mask_sensitive: false } },
+                    ] as const
+                  ).map((opt) => {
+                    const curProd = patEnvRules.prod;
+                    const active =
+                      curProd &&
+                      curProd.level === opt.rule.level &&
+                      Boolean(curProd.mask_sensitive) === opt.rule.mask_sensitive;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setPatPreset('custom');
+                          setPatEnvRules((prev) => ({ ...prev, prod: opt.rule }));
+                        }}
+                        className={`px-2 py-0.5 rounded border text-[10.5px] cursor-pointer ${
+                          active
+                            ? 'bg-red-500/20 border-red-400/60 text-red-200 font-medium'
+                            : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border cursor-pointer ${
+                    patAllowDestructive
+                      ? 'bg-red-500/18 border-red-500/50 text-red-200 font-medium'
+                      : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                  }`}
+                  title="关闭时服务端硬件级拦截 DROP / TRUNCATE / 无 WHERE DELETE / 删列 / 恢复删表 / 数据同步删除，AI 无法通过入参绕过"
+                >
+                  <input
+                    type="checkbox"
+                    checked={patAllowDestructive}
+                    onChange={(e) => {
+                      setPatPreset('custom');
+                      setPatAllowDestructive(e.target.checked);
+                    }}
+                  />
+                  <span>
+                    {patAllowDestructive ? '已解锁破坏性删改 (allow_destructive)' : '破坏性操作已硬件锁死（推荐）'}
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={patDefaultMask}
+                      onChange={(e) => {
+                        setPatPreset('custom');
+                        setPatDefaultMask(e.target.checked);
+                      }}
+                    />
+                    <span>默认连接自动脱敏（手机号/身份证/密码哈希）</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPatAdvancedOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-sky-300 cursor-pointer"
+                  >
+                    <Sliders className="w-3 h-3" />
+                    <span>高级：8 大原子 Scope ({patScopes.length}/8)</span>
+                    {patAdvancedOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    void safeCopyText(httpConfigJSON);
-                    toast.success('已复制 HTTP MCP 配置 JSON');
-                  }}
-                  className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+                  disabled={creatingPat}
+                  onClick={() => void handleCreatePolicyToken()}
+                  className="px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer shrink-0"
                 >
-                  <Copy className="w-3 h-3" /> 复制配置
+                  {creatingPat ? '签发中...' : '签发细粒度令牌'}
                 </button>
               </div>
+
+              {/* 折叠 8 大原子 Scope 抽屉 */}
+              {patAdvancedOpen && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                  {ATOMIC_SCOPES.map((sc) => {
+                    const checked = patScopeSet.has(sc.key);
+                    const disabled = sc.key === 'admin:connections' && !isAdmin;
+                    return (
+                      <label
+                        key={sc.key}
+                        className={`p-1.5 rounded border flex items-start gap-2 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-sky-500/45 bg-sky-500/[0.08]'
+                            : 'border-[var(--border-subtle)]/60 hover:bg-[var(--bg-hover)]/40'
+                        } ${disabled ? 'opacity-45 cursor-not-allowed' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disabled}
+                          onChange={() => togglePatScope(sc.key)}
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+                            <span>{sc.label}</span>
+                            {sc.risk === 'high' && (
+                              <span className="px-1 rounded bg-amber-500/18 text-amber-300 text-[9px]">高敏</span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)] leading-snug">{sc.desc}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 按连接精细化权限与脱敏覆盖矩阵 */}
+              {(mcpConnsQuery.data?.length ?? 0) > 0 && (
+                <div className="max-h-40 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]/60">
+                  {mcpConnsQuery.data!.map((c) => {
+                    const cid = c.conn_id ?? '';
+                    const ov = patConnOverrides[cid] ?? { level: 'inherit', mask: patDefaultMask };
+                    return (
+                      <div
+                        key={cid}
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className="font-semibold truncate">{c.name}</span>
+                          <span className="text-[10px] font-mono-code text-[var(--text-muted)]">
+                            ({c.driver})
+                          </span>
+                          {c.env_tag && (
+                            <span
+                              className={`px-1.5 py-0.1 rounded text-[9.5px] uppercase font-mono-code ${
+                                c.env_tag === 'prod'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : c.env_tag === 'uat' || c.env_tag === 'staging'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-emerald-500/15 text-emerald-300'
+                              }`}
+                            >
+                              {c.env_tag}
+                            </span>
+                          )}
+                          {c.read_only && (
+                            <span className="px-1.5 py-0.1 rounded bg-amber-500/18 text-amber-300 text-[9.5px]">
+                              只读硬锁
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <select
+                            value={ov.level}
+                            onChange={(e) => {
+                              const lv = e.target.value as
+                                | 'inherit'
+                                | 'denied'
+                                | 'read_only'
+                                | 'read_write';
+                              setPatConnOverrides((prev) => ({
+                                ...prev,
+                                [cid]: { level: lv, mask: prev[cid]?.mask ?? patDefaultMask },
+                              }));
+                            }}
+                            className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10.5px]"
+                          >
+                            <option value="inherit">跟随默认</option>
+                            <option value="read_only">只读 (read_only)</option>
+                            <option value="read_write" disabled={Boolean(c.read_only)}>
+                              读写 (read_write){c.read_only ? ' [受只读硬锁限制]' : ''}
+                            </option>
+                            <option value="denied">禁止访问 (denied)</option>
+                          </select>
+
+                          {ov.level !== 'inherit' && ov.level !== 'denied' && (
+                            <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={ov.mask}
+                                onChange={(e) => {
+                                  const m = e.target.checked;
+                                  setPatConnOverrides((prev) => ({
+                                    ...prev,
+                                    [cid]: { level: ov.level, mask: m },
+                                  }));
+                                }}
+                              />
+                              脱敏
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {issuedPatToken && (
+                <div className="p-2 rounded bg-emerald-500/12 border border-emerald-500/40 flex items-center gap-2">
+                  <input
+                    readOnly
+                    value={issuedPatToken}
+                    className="flex-1 px-2 py-1 rounded border border-emerald-500/35 bg-[var(--bg-input)] font-mono-code text-[11px] text-emerald-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void safeCopyText(issuedPatToken);
+                      toast.success('已复制分级权限令牌（上方 B1/B2 配置已自动填入该令牌）');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3 h-3" /> 复制令牌
+                  </button>
+                </div>
+              )}
+
+              {(policyTokensQuery.data?.length ?? 0) > 0 && (
+                <div className="space-y-1 pt-1">
+                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                    已签发的持久化令牌（{policyTokensQuery.data!.length}）：
+                  </div>
+                  <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded bg-[var(--bg-surface)]">
+                    {policyTokensQuery.data!.map((tk) => {
+                      const revoked = Boolean(tk.revoked_at_ms);
+                      return (
+                        <div
+                          key={tk.id}
+                          className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="font-semibold truncate">{tk.name}</span>
+                            <code className="text-[10px] font-mono-code text-sky-300">
+                              {tk.token_prefix}...
+                            </code>
+                            <span className="px-1.5 py-0.1 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--text-secondary)]">
+                              {tk.policy.policy_version === 2
+                                ? `V2 · ${(tk.policy.scopes?.length ?? 0)} Scope · ${tk.policy.allow_destructive ? '允许删改' : '破坏已锁'}`
+                                : `V1 · ${tk.policy.scope_mode} · 默认 ${tk.policy.default_access}`}
+                            </span>
+                            {revoked && (
+                              <span className="px-1.5 py-0.1 rounded bg-red-500/18 text-red-400 text-[10px]">
+                                已吊销
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!revoked && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRevokePolicyToken(tk)}
+                                className="px-2 py-0.5 rounded border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-[10.5px] cursor-pointer"
+                              >
+                                吊销
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePolicyToken(tk)}
+                              className="p-1 rounded hover:bg-red-500/15 text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                              title="删除记录"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 方式 C：让外部 AI Agent 自动理解全部工作流（一键安装 / 复制 SKILL.md） */}

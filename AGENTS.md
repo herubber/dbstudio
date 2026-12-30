@@ -26,6 +26,10 @@
    - 注释使用中文；Go 代码遵循 `gofmt` + `go vet` 零警告；前端 TypeScript 严格模式（`tsc --noEmit` 零报错）。
 8. **前端 100% 离线自包含（零外网 CDN 红线）**：
    - 前端所有依赖库、字体、图标、编辑器、图表与样式均通过本地打包随单二进制分发，**严禁**在 HTML/CSS/TS 中引用任何外网 CDN 地址（如 Google Fonts、unpkg、jsDelivr 等），确保纯内网断网环境 100% 正常加载运行。
+9. **开源仓库脱敏与推送前强制自检红线**：
+   - 本仓库为公开开源项目，**严禁**在代码、注释、文档、OpenAPI 契约、单测样例或提交信息中写入任何真实服务器公网 IP、非标测试端口、私有反代/网关名、宿主机绝对路径、真实账号凭证/Token、客户/内部业务项目专有名称或真实行政区划与业务数据。
+   - 示例与测试数据统一使用 RFC 5737 文档保留 IP（`203.0.113.x` / `198.51.100.x` / `192.0.2.x`）、标准示例端口（`8443` / `8520`）及中性通用命名（如 `app_dev`、`billing`、`biz_order`、`biz_node`）。
+   - **每次 `git commit` / `git push` 前必须先执行 `make check-privacy`（零告警通过）**，并核查待推送提交历史无敏感残留；切勿把本地私有黑名单 `.privacy-denylist.local` 加入版本控制。
 
 ## 二、目录职责
 
@@ -57,6 +61,8 @@ make gen-api        # 导出 OpenAPI 3.1 并自动生成前端 TypeScript 类型
 make dev-backend    # 启动后端开发服务（127.0.0.1:8520）
 make dev-web        # 启动前端 Vite 开发服务（代理至后端）
 make test           # 运行全量 Go 测试与前端类型检查
+make check-privacy  # 开源提交/推送前隐私与敏感信息脱敏门禁检查
+make install-hooks  # 启用 .githooks/pre-push 推送前自动防泄露校验
 make build          # 构建前端并产出内嵌前端的静态单二进制 bin/dbstudio
 make build-all      # 静态交叉编译全平台（含 linux/amd64、arm64、loong64）
 ```

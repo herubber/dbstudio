@@ -25,11 +25,11 @@ import (
 // - 采用 JSONCompactEachRowWithNamesAndTypes 实现 O(1) 内存流式逐行解码
 // - 原生支持 TLS、进程内 SSH 隧道（http.Transport.DialContext）与 query_id 驱动级真取消
 type clickhouseConn struct {
-	dialect  core.DialectId
-	baseURL  string
-	username string
-	password string
-	database string
+	dialect       core.DialectId
+	baseURL       string
+	username      string
+	password      string
+	database      string
 	client        *http.Client
 	tunnel        *SSHTunnel
 	mu            sync.Mutex
@@ -61,9 +61,9 @@ func openClickHouse(ctx context.Context, profile core.ConnectionProfile) (Conn, 
 		scheme = "https"
 	}
 	transport := &http.Transport{
-		TLSClientConfig:     tlsCfg,
-		MaxIdleConns:        4,
-		IdleConnTimeout:     60 * time.Second,
+		TLSClientConfig:       tlsCfg,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       60 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 	}
 	if tunnel != nil {

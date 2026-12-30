@@ -328,19 +328,40 @@ func typeFamilyMatch(a, b string) bool {
 
 func normalizeTypeFamily(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	// 先识别数组类型，避免 PG bigint[] 因含 "int" 被误判为普通整型
+	if strings.HasSuffix(s, "[]") || strings.HasPrefix(s, "array") || strings.HasPrefix(s, "_") {
+		return "array"
+	}
+	// 去除括号长度精度，仅提取基础类型名
 	if idx := strings.IndexByte(s, '('); idx > 0 {
 		s = s[:idx]
 	}
+	// 去除 unsigned / signed / zerofill / varying / without time zone 等修饰
 	s = strings.TrimSpace(s)
 	switch {
-	case strings.Contains(s, "int") || strings.Contains(s, "serial") || s == "number":
-		return "int"
-	case strings.Contains(s, "char") || strings.Contains(s, "text") || s == "string" || s == "clob":
-		return "str"
+	case strings.Contains(s, "json"):
+		return "json"
+	case strings.Contains(s, "bool"):
+		return "bool"
 	case strings.Contains(s, "uuid") || s == "uniqueidentifier":
 		return "uuid"
-	case strings.Contains(s, "dec") || strings.Contains(s, "num") || strings.Contains(s, "float") || strings.Contains(s, "double"):
+	case strings.Contains(s, "int") || strings.Contains(s, "serial") || s == "number":
+		return "int"
+	case strings.Contains(s, "char") || strings.Contains(s, "text") || s == "string" || s == "clob" || s == "nvarchar" || s == "varchar2":
+		return "str"
+	case strings.Contains(s, "dec") || strings.Contains(s, "num") || strings.Contains(s, "float") || strings.Contains(s, "double") || s == "real" || s == "money":
 		return "num"
+	case strings.Contains(s, "blob") || strings.Contains(s, "bytea") || strings.Contains(s, "binary") || s == "raw" || s == "image":
+		return "binary"
+	case strings.Contains(s, "timestamp") || strings.Contains(s, "datetime"):
+		return "timestamp"
+	case s == "date":
+		return "date"
+	case strings.HasPrefix(s, "time"):
+		return "time"
 	default:
 		return s
 	}

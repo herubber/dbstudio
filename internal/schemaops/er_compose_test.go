@@ -832,3 +832,256 @@ func TestERCrossDBAIComposeDisambiguationAndSecurity(t *testing.T) {
 		t.Fatalf("expected cross-db inferred candidate reason to include source badge, cands=%+v", infRes.Candidates)
 	}
 }
+
+func TestERScenariosCollisionFreeLayoutAndIsomorphicAlign(t *testing.T) {
+	svc, st, _, primaryConnID := setupERTestEnv(t)
+	ctx := context.Background()
+	adminAccess := storage.ERDiagramAccessContext{UserID: "builtin-admin", Username: "admin", IsAdmin: true, IncludeAll: true}
+
+	// 1. 构建带多分组、同一张表挂 2 张枚举卡、2 个无坐标自由便签/大标题，且一并写入结构化场景用例的 ER 图
+	baseRes, err := svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name:             "SaaS 分类编码底座 v1",
+		ConnID:           primaryConnID,
+		IntrospectTables: []string{"users", "orders"},
+		DraftTables: []ERDraftTableInput{
+			{
+				Table:       "biz_node",
+				Comment:     "标准分类节点表",
+				AccentColor: "emerald",
+				Columns: []ERDraftColumnInput{
+					{Name: "node_code", DataType: "varchar(16)", IsPrimaryKey: true, Comment: "节点编码"},
+					{Name: "source_tag", DataType: "varchar(16)", Comment: "来源标识"},
+					{Name: "status", DataType: "smallint", Comment: "启用状态"},
+					{Name: "merged_into", DataType: "varchar(16)", Comment: "合并后继编码"},
+				},
+			},
+			{
+				Table:   "biz_node_alias",
+				Comment: "标准与外部编码转正映射",
+				Columns: []ERDraftColumnInput{
+					{Name: "id", DataType: "bigint", IsPrimaryKey: true},
+					{Name: "source_code", DataType: "varchar(16)"},
+					{Name: "node_code", DataType: "varchar(16)"},
+				},
+			},
+		},
+		Relations: []ERRelationInput{
+			{
+				Source:       "biz_node_alias",
+				Target:       "biz_node",
+				SourceColumn: "node_code",
+				TargetColumn: "node_code",
+				RelationKind: "logical",
+				Cardinality:  "N:1",
+				Note:         "映射指向生效节点",
+			},
+		},
+		Annotations: []ERAnnotationInput{
+			{
+				Type:    "groupZone",
+				Title:   "分类编码域",
+				Color:   "emerald",
+				Members: []string{"biz_node", "biz_node_alias"},
+			},
+			{
+				Type:    "groupZone",
+				Title:   "订单交易域",
+				Color:   "blue",
+				Members: []string{"users", "orders"},
+			},
+			// 同一张表挂两张枚举卡，必须零重叠且不得误闯「订单交易域」分组框
+			{
+				Type:     "enumCard",
+				Title:    "节点来源 source_tag",
+				AttachTo: "biz_node.source_tag",
+				EnumItems: []EREnumItem{
+					{Code: "STD", Label: "平台标准"},
+					{Code: "EXT", Label: "外部同步"},
+					{Code: "LOCAL", Label: "租户自建"},
+				},
+			},
+			{
+				Type:     "enumCard",
+				Title:    "节点状态 status",
+				AttachTo: "biz_node.status",
+				EnumItems: []EREnumItem{
+					{Code: "0", Label: "正常生效"},
+					{Code: "1", Label: "已合并停用"},
+				},
+			},
+			// 两个未指定坐标的自由标注：大标题应置顶居中，便签应排在底部空白区，绝不堆叠在 (0,0)
+			{
+				Type:    "textNote",
+				Variant: "text",
+				Text:    "IAM 组织与分类编码统一架构",
+			},
+			{
+				Type: "textNote",
+				Text: "自由设计说明便签 A",
+			},
+			{
+				Type: "textNote",
+				Text: "自由设计说明便签 B",
+			},
+		},
+		Scenarios: []storage.ERScenario{
+			{
+				Title:    "用例：节点合并与历史流水追溯",
+				Category: "use_case",
+				Tags:     []string{"分类编码", "历史追溯"},
+				Bindings: []storage.ERScenarioBinding{
+					{Target: "biz_node", Columns: []string{"node_code", "source_tag", "status", "merged_into"}, Role: "主节点"},
+					{Target: "biz_node_alias", Columns: []string{"source_code", "node_code"}, Role: "转正映射"},
+				},
+				Markdown: "当 [[biz_node.source_tag|来源标签]] 为 `LOCAL` 时，通过 [[biz_node_alias.node_code]] 转正。\n```sql\nSELECT ARRAY[[1,2]], 'x' ~ '[[:digit:]]';\n```",
+				SampleDatasets: []storage.ERScenarioSampleDataset{
+					{
+						Table:            "biz_node",
+						Caption:          "合并前后节点对比",
+						HighlightColumns: []string{"node_code", "source_tag", "status"},
+						Rows: []map[string]any{
+							{"node_code": "NODE-1001", "source_tag": "STD", "status": 0, "merged_into": nil},
+							{"node_code": "NODE-1099", "source_tag": "LOCAL", "status": 1, "merged_into": "NODE-1001"},
+						},
+					},
+				},
+			},
+		},
+	}, adminAccess)
+	if err != nil {
+		t.Fatalf("ComposeERDiagram failed: %v", err)
+	}
+
+	// 验证 0 碰撞且 0 分组溢出，且默认省略了冗余 NodeBounds 以省 Token
+	if len(baseRes.Diagnostics.Overlaps) != 0 {
+		t.Fatalf("expected 0 overlaps with PlaceAnnotationsCollisionFree, got: %+v", baseRes.Diagnostics.Overlaps)
+	}
+	if len(baseRes.Diagnostics.GroupOverflows) != 0 {
+		t.Fatalf("expected 0 group overflows, got: %+v", baseRes.Diagnostics.GroupOverflows)
+	}
+	if len(baseRes.Diagnostics.NodeBounds) != 0 {
+		t.Fatalf("expected NodeBounds to be omitted when 0 overlaps and IncludeBounds=false, got %d", len(baseRes.Diagnostics.NodeBounds))
+	}
+	if baseRes.Diagram.ScenarioCount != 1 || baseRes.ScenarioValidation == nil || baseRes.ScenarioValidation.OKCount != 1 {
+		t.Fatalf("expected 1 valid scenario, count=%d val=%+v", baseRes.Diagram.ScenarioCount, baseRes.ScenarioValidation)
+	}
+
+	// 检查自由便签均未落在 (0,0)
+	savedBase, err := st.GetERDiagramForAccess(ctx, baseRes.Diagram.ID, adminAccess)
+	if err != nil {
+		t.Fatalf("get saved base: %v", err)
+	}
+	basePayload, _ := ParseSavedERPayload(savedBase.PayloadJSON)
+	for _, a := range basePayload.Annotations {
+		if a.Position.X == 0 && a.Position.Y == 0 {
+			t.Fatalf("标注 %s (%s) 不应掉落在 (0,0)", a.ID, a.Type)
+		}
+	}
+
+	// 2. 独立更新场景绝不修改画布 UpdatedAtMs（零乐观锁冲突）
+	canvasUpdatedBefore := savedBase.UpdatedAtMs
+	upRes, err := svc.UpsertERScenarios(ctx, savedBase.ID, []storage.ERScenario{
+		{
+			Title:    "用例：节点合并与历史流水追溯", // 同名幂等更新
+			Category: "use_case",
+			Tags:     []string{"分类编码", "幂等更新"},
+			Bindings: []storage.ERScenarioBinding{
+				{Target: "biz_node", Columns: []string{"node_code", "source_tag"}, Role: "核心节点"},
+			},
+			Markdown: "更新后的文档说明 [[biz_node.node_code]]",
+		},
+	}, false, adminAccess)
+	if err != nil {
+		t.Fatalf("UpsertERScenarios failed: %v", err)
+	}
+	if upRes.Validation.Total != 1 || upRes.Validation.OKCount != 1 {
+		t.Fatalf("expected idempotent update total=1 ok=1, got %+v", upRes.Validation)
+	}
+	afterScenarioUpsert, _ := st.GetERDiagramForAccess(ctx, savedBase.ID, adminAccess)
+	if afterScenarioUpsert.UpdatedAtMs != canvasUpdatedBefore {
+		t.Fatalf("场景独立更新不得修改画布 UpdatedAtMs: before=%d after=%d", canvasUpdatedBefore, afterScenarioUpsert.UpdatedAtMs)
+	}
+
+	// 3. 防漂移校验：注入非法枚举值、拼写错误列名与失效行内引用
+	driftRes, err := svc.UpsertERScenarios(ctx, savedBase.ID, []storage.ERScenario{
+		{
+			Title: "漂移探测草稿",
+			Bindings: []storage.ERScenarioBinding{
+				{Target: "biz_node", Columns: []string{"sourc_tag"}}, // 故意少写 e
+			},
+			Markdown: "引用不存在的表 [[ghost_table.id]]",
+			SampleDatasets: []storage.ERScenarioSampleDataset{
+				{
+					Table: "biz_node",
+					Rows: []map[string]any{
+						{"node_code": "100", "source_tag": "INVALID_CODE"},
+					},
+				},
+			},
+		},
+	}, true, adminAccess)
+	if err != nil {
+		t.Fatalf("dry_run validate scenarios failed: %v", err)
+	}
+	if driftRes.Validation.WarningCount != 1 || len(driftRes.Validation.Results[0].Issues) < 3 {
+		t.Fatalf("expected 3 drift warnings (missing col + broken inline ref + invalid enum), got %+v", driftRes.Validation)
+	}
+
+	// 4. 跨图同构对齐排版 (AlignLayoutFromDiagramID) + CloneFromID 场景自动克隆
+	isoRes, err := svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name:                     "Billing 同构业务图",
+		ConnID:                   primaryConnID,
+		AlignLayoutFromDiagramID: savedBase.ID,
+		IntrospectTables:         []string{"users", "orders"},
+		DraftTables: []ERDraftTableInput{
+			{
+				Table:   "biz_node",
+				Columns: []ERDraftColumnInput{{Name: "node_code", DataType: "varchar(16)", IsPrimaryKey: true}},
+			},
+			{
+				Table:   "billing_invoice",
+				Comment: "计费专属差异表",
+				Columns: []ERDraftColumnInput{{Name: "id", DataType: "bigint", IsPrimaryKey: true}},
+			},
+		},
+	}, adminAccess)
+	if err != nil {
+		t.Fatalf("isomorphic ComposeERDiagram failed: %v", err)
+	}
+	isoSaved, _ := st.GetERDiagramForAccess(ctx, isoRes.Diagram.ID, adminAccess)
+	isoPayload, _ := ParseSavedERPayload(isoSaved.PayloadJSON)
+	baseRegion, _ := findTableNode(basePayload, "biz_node")
+	isoRegion, _ := findTableNode(isoPayload, "biz_node")
+	if baseRegion.Position != isoRegion.Position || isoRegion.AccentColor != "emerald" {
+		t.Fatalf("同构对齐未精确继承参考图坐标与色标: base=%+v iso=%+v", baseRegion, isoRegion)
+	}
+	if len(isoRes.Diagnostics.Overlaps) != 0 {
+		t.Fatalf("同构对齐新增差异表不应产生碰撞: %+v", isoRes.Diagnostics.Overlaps)
+	}
+
+	clonedRes, err := svc.ComposeERDiagram(ctx, ComposeERRequest{
+		Name:        "克隆带场景副本",
+		CloneFromID: savedBase.ID,
+	}, adminAccess)
+	if err != nil || clonedRes.Diagram.ScenarioCount != 1 {
+		t.Fatalf("克隆图必须自动携带源图场景用例: count=%d err=%v", clonedRes.Diagram.ScenarioCount, err)
+	}
+
+	// 5. 验证 Markdown 导出包含场景用例章节与 PNG 视觉自检导出（无错误返回或优雅降级）
+	scs, _ := st.ListERScenarios(ctx, savedBase.ID, adminAccess, true)
+	mdExport, err := ExportERDiagram(afterScenarioUpsert, ExportERDiagramOptions{
+		Format:    "markdown",
+		Scenarios: scs,
+	})
+	if err != nil || !strings.Contains(mdExport.Content, "## 业务场景与用例解析") || !strings.Contains(mdExport.Content, "核心节点") {
+		t.Fatalf("Markdown 导出未包含场景用例章节: err=%v content=%s", err, mdExport.Content)
+	}
+
+	pngExport, err := ExportERDiagram(afterScenarioUpsert, ExportERDiagramOptions{
+		Format:             "png",
+		IncludeVisualAudit: true,
+	})
+	if err != nil || pngExport.VisualAudit == nil || len(pngExport.VisualAudit.Overlaps) != 0 {
+		t.Fatalf("PNG 视觉自检导出失败或缺少 visual_audit: err=%v audit=%+v", err, pngExport.VisualAudit)
+	}
+}

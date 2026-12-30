@@ -69,8 +69,8 @@ func (p *SQLGlotPlugin) Transpile(ctx context.Context, sqlText string, srcDialec
 
 	// 通过 stdin 传入 JSON 请求，避免任意 SQL 字符触发命令行注入
 	reqPayload, err := json.Marshal(map[string]string{
-		"sql":  sqlText,
-		"read": srcName,
+		"sql":   sqlText,
+		"read":  srcName,
 		"write": dstName,
 	})
 	if err != nil {

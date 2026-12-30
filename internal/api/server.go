@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -62,28 +63,29 @@ type ServerConfig struct {
 
 // Server 极薄传输层容器，统一承载 OpenAPI HTTP 控制面、WS 流通道与内嵌前端托管
 type Server struct {
-	cfg       ServerConfig
-	store     *storage.Store
-	drivers   *driver.Registry
-	sessions  *session.Manager
-	catalog   *catalog.Service
-	completer *query.Completer
-	runner    *query.Runner
-	editor    *query.Editor
-	schemaOps *schemaops.Service
-	jobs      *job.Manager
-	pipeline  *pipeline.Service
-	compare   *compare.Service
-	dba       *dba.Service
-	ai        *ai.Service
-	routines  *routine.Service
-	debugger  *debugger.Service
-	auth      *auth.Service
-	mcpSrv    *mcp.Server
-	wsHub     *wsBroadcastHub
-	mux       *http.ServeMux
-	humaAPI   huma.API
-	handler   http.Handler
+	cfg            ServerConfig
+	store          *storage.Store
+	drivers        *driver.Registry
+	sessions       *session.Manager
+	catalog        *catalog.Service
+	completer      *query.Completer
+	runner         *query.Runner
+	editor         *query.Editor
+	schemaOps      *schemaops.Service
+	jobs           *job.Manager
+	pipeline       *pipeline.Service
+	compare        *compare.Service
+	dba            *dba.Service
+	ai             *ai.Service
+	routines       *routine.Service
+	debugger       *debugger.Service
+	auth           *auth.Service
+	mcpSrv         *mcp.Server
+	mcpHTTPEnabled atomic.Bool
+	wsHub          *wsBroadcastHub
+	mux            *http.ServeMux
+	humaAPI        huma.API
+	handler        http.Handler
 }
 
 // NormalizeBasePath 将反代前缀归一化："/dbstudio/" / "dbstudio" -> "/dbstudio"；空 / "." / "/" -> ""
@@ -155,6 +157,16 @@ func NewServer(cfg ServerConfig) *Server {
 		if pipeSvc == nil && jobMgr != nil {
 			pipeSvc = pipeline.NewService(cfg.Sessions, catSvc, jobMgr, dataDir)
 		}
+		if pipeSvc != nil {
+			if cfg.Store != nil {
+				pipeSvc.SetStore(cfg.Store)
+			}
+			minFree := cfg.MinFreeDiskMB
+			if minFree < 512 {
+				minFree = 512
+			}
+			pipeSvc.SetMinFreeDiskMB(minFree)
+		}
 		if cmpSvc == nil {
 			cmpSvc = compare.NewService(cfg.Sessions, catSvc, jobMgr)
 			if pipeSvc != nil {
@@ -182,6 +194,15 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	wsHub := newWSBroadcastHub()
+	if cfg.Store != nil {
+		wsHub.connOwnerLookup = func(connID string) (bool, string) {
+			prof, err := cfg.Store.GetConnection(context.Background(), connID)
+			if err != nil {
+				return false, ""
+			}
+			return prof.Visibility == "private", prof.OwnerUserID
+		}
+	}
 	if jobMgr != nil {
 		jobMgr.Subscribe(func(rec job.Record) {
 			wsHub.broadcastJob(rec)
@@ -224,30 +245,6 @@ func NewServer(cfg ServerConfig) *Server {
 			},
 		)
 	}
-	var mcpSrv *mcp.Server
-	if cfg.EnableMCPHTTP && cfg.Sessions != nil {
-		mcpSrv = mcp.NewServer(cfg.Store, cfg.Sessions, catSvc, dbaSvc, routineSvc, mcp.Options{
-			AllowWrite:      cfg.MCPAllowWrite,
-			DisableERWrite:  cfg.MCPDisableERWrite,
-			AllowLocalPaths: cfg.AllowLocalPaths,
-			Drivers:         cfg.Drivers,
-			SchemaOps:       opsSvc,
-			EnforceMultiUser: func(ctx context.Context) bool {
-				return authSvc != nil && authSvc.IsEnabled(ctx)
-			},
-			OnERChanged: func(ev mcp.ERChangeEvent) {
-				wsHub.broadcastERChanged(ERUpdatedWSEvent{
-					Action:      ev.Action,
-					DiagramID:   ev.DiagramID,
-					Name:        ev.Name,
-					ConnID:      ev.ConnID,
-					OwnerUserID: ev.OwnerUserID,
-					UpdatedAtMs: ev.UpdatedAtMs,
-				})
-			},
-		})
-	}
-
 	s := &Server{
 		cfg:       cfg,
 		store:     cfg.Store,
@@ -266,14 +263,59 @@ func NewServer(cfg ServerConfig) *Server {
 		routines:  routineSvc,
 		debugger:  dbgSvc,
 		auth:      authSvc,
-		mcpSrv:    mcpSrv,
 		wsHub:     wsHub,
 		mux:       mux,
 		humaAPI:   humaAPI,
 	}
 
+	if cfg.Sessions != nil {
+		s.mcpSrv = mcp.NewServer(cfg.Store, cfg.Sessions, catSvc, dbaSvc, routineSvc, mcp.Options{
+			AllowWrite:      cfg.MCPAllowWrite,
+			DisableERWrite:  cfg.MCPDisableERWrite,
+			AllowLocalPaths: cfg.AllowLocalPaths,
+			Drivers:         cfg.Drivers,
+			Jobs:            jobMgr,
+			Pipeline:        pipeSvc,
+			SchemaOps:       opsSvc,
+			Compare:         cmpSvc,
+			EnforceMultiUser: func(ctx context.Context) bool {
+				return authSvc != nil && authSvc.IsEnabled(ctx)
+			},
+			DynamicAllowWrite: func(ctx context.Context) bool {
+				return s.isMCPAllowWrite(ctx)
+			},
+			DynamicAllowERWrite: func(ctx context.Context) bool {
+				return s.isMCPAllowERWrite(ctx)
+			},
+			DataDir: func() string {
+				if cfg.Store != nil {
+					return cfg.Store.DataDir()
+				}
+				return ""
+			}(),
+			ResolvePublicBaseURL: func(ctx context.Context) string {
+				opts := s.resolvePublicGuideOptions(httpRequestFromContext(ctx))
+				return strings.TrimSuffix(opts.MCPEndpointURL, "/mcp")
+			},
+			OnERChanged: func(ev mcp.ERChangeEvent) {
+				wsHub.broadcastERChanged(ERUpdatedWSEvent{
+					Action:      ev.Action,
+					Scope:       ev.Scope,
+					DiagramID:   ev.DiagramID,
+					Name:        ev.Name,
+					ConnID:      ev.ConnID,
+					OwnerUserID: ev.OwnerUserID,
+					UpdatedAtMs: ev.UpdatedAtMs,
+				})
+			},
+		})
+	}
+
+	s.refreshMCPHTTPEnabled(context.Background())
+
 	s.registerSystemRoutes()
 	s.registerAuthRoutes()
+	s.registerMCPGrantRoutes()
 	s.registerDialectRoutes()
 	s.registerConnectionRoutes()
 	s.registerSessionRoutes()
@@ -288,13 +330,84 @@ func NewServer(cfg ServerConfig) *Server {
 	s.registerDBARoutes()
 	s.registerAIRoutes()
 	mux.HandleFunc("GET /ws/v1", s.handleWS)
-	if mcpSrv != nil {
-		mux.Handle("/mcp", mcpSrv)
-	}
+	mux.HandleFunc("/mcp", s.handleMCPHTTP)
+	mux.HandleFunc("GET /mcp/downloads/{ticket}", s.handleMCPDownloadHTTP)
+	mux.HandleFunc("HEAD /mcp/downloads/{ticket}", s.handleMCPDownloadHTTP)
+	s.registerPublicMCPDiscoveryRoutes()
 	s.registerStaticFallback()
 
 	s.handler = wrapBasePath(cfg.BasePath, s.withAuth(mux))
 	return s
+}
+
+const (
+	settingMCPHTTPEnabled = "mcp.http_enabled.v1"
+	settingMCPAllowWrite  = "mcp.allow_write.v1"
+	settingMCPAllowER     = "mcp.allow_er_write.v1"
+)
+
+func (s *Server) refreshMCPHTTPEnabled(ctx context.Context) {
+	if s.mcpSrv == nil {
+		s.mcpHTTPEnabled.Store(false)
+		return
+	}
+	enabled := s.cfg.EnableMCPHTTP
+	if s.store != nil {
+		if raw, ok, err := s.store.GetSetting(ctx, settingMCPHTTPEnabled); err == nil && ok && raw != "" {
+			enabled = strings.EqualFold(strings.TrimSpace(raw), "true") || strings.TrimSpace(raw) == "1"
+		}
+	}
+	s.mcpHTTPEnabled.Store(enabled)
+}
+
+func (s *Server) setMCPHTTPEnabledCache(enabled bool) {
+	if s.mcpSrv == nil {
+		s.mcpHTTPEnabled.Store(false)
+		return
+	}
+	s.mcpHTTPEnabled.Store(enabled)
+}
+
+// isMCPHTTPEnabled 走内存原子变量读取，确保 /mcphow、/SKILL.md 与 /mcp 关闭态拦截 100% 零 SQLite I/O
+func (s *Server) isMCPHTTPEnabled(_ context.Context) bool {
+	return s.mcpSrv != nil && s.mcpHTTPEnabled.Load()
+}
+
+func (s *Server) isMCPAllowWrite(ctx context.Context) bool {
+	if s.store != nil {
+		if raw, ok, err := s.store.GetSetting(ctx, settingMCPAllowWrite); err == nil && ok && raw != "" {
+			return strings.EqualFold(strings.TrimSpace(raw), "true") || strings.TrimSpace(raw) == "1"
+		}
+	}
+	return s.cfg.MCPAllowWrite
+}
+
+func (s *Server) isMCPAllowERWrite(ctx context.Context) bool {
+	if s.isMCPAllowWrite(ctx) {
+		return true
+	}
+	if s.store != nil {
+		if raw, ok, err := s.store.GetSetting(ctx, settingMCPAllowER); err == nil && ok && raw != "" {
+			return strings.EqualFold(strings.TrimSpace(raw), "true") || strings.TrimSpace(raw) == "1"
+		}
+	}
+	return !s.cfg.MCPDisableERWrite
+}
+
+func (s *Server) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.isMCPHTTPEnabled(r.Context()) || s.mcpSrv == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.mcpSrv.ServeHTTP(w, r)
+}
+
+func (s *Server) handleMCPDownloadHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.isMCPHTTPEnabled(r.Context()) || s.mcpSrv == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.mcpSrv.ServeDownloadHTTP(w, r, r.PathValue("ticket"))
 }
 
 // Handler 返回可直接交给 http.Server 的最终处理器
@@ -343,7 +456,7 @@ func (s *Server) registerStaticFallback() {
 	}
 	if webFS == nil {
 		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || strings.HasPrefix(r.URL.Path, "/.well-known/") {
 				http.NotFound(w, r)
 				return
 			}
@@ -356,12 +469,13 @@ func (s *Server) registerStaticFallback() {
 
 	fileServer := http.FileServerFS(webFS)
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || strings.HasPrefix(r.URL.Path, "/.well-known/") {
 			http.NotFound(w, r)
 			return
 		}
 		cleaned := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if cleaned == "" || cleaned == "." || cleaned == "index.html" {
+			s.attachIndexDiscoveryLinks(w, r)
 			serveIndexHTML(w, r, webFS, s.cfg.BasePath)
 			return
 		}
@@ -376,13 +490,14 @@ func (s *Server) registerStaticFallback() {
 				return
 			}
 		}
-		// 对 /assets/* 或明确带静态文件扩展名的未命中请求直接返回 404，
-		// 绝不回退返回 index.html（避免浏览器报隐晦的 MIME type text/html 错误掩盖真实路径问题）。
+		// 对 /assets/* 或明确带静态文件扩展名（含 .md）的未命中请求直接返回 404，
+		// 绝不回退返回 index.html（防止把 HTML 污染写进 curl 下载的 .md 文件或掩盖真实路径问题）。
 		if isStaticAssetPath(cleaned) {
 			http.NotFound(w, r)
 			return
 		}
 		// 其余无扩展名 SPA 前端路由回退至 index.html（同样注入反代子路径基址）
+		s.attachIndexDiscoveryLinks(w, r)
 		serveIndexHTML(w, r, webFS, s.cfg.BasePath)
 	})
 }
@@ -396,7 +511,7 @@ func isStaticAssetPath(cleaned string) bool {
 	case ".js", ".mjs", ".cjs", ".css", ".map", ".wasm",
 		".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".avif",
 		".woff", ".woff2", ".ttf", ".eot", ".otf",
-		".json", ".xml", ".txt", ".pdf", ".zip":
+		".json", ".xml", ".txt", ".md", ".pdf", ".zip":
 		return true
 	}
 	return false

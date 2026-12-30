@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Background,
@@ -10,40 +11,49 @@ import {
   useEdgesState,
   useNodesState,
   type Connection,
+  type OnBeforeDelete,
   type OnNodeDrag,
   type OnReconnect,
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  BookOpen,
   ChevronDown,
   Clipboard,
   Download,
   FileCode2,
   FileImage,
+  FileSpreadsheet,
   FileText,
   Filter,
   FolderOpen,
   GitBranchPlus,
   GitCompareArrows,
+  Globe,
   History,
   Layers,
   LayoutGrid,
   Link2,
   Loader2,
+  Lock,
   MessageSquareText,
   Network,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCcw,
   Save,
   SaveAll,
   Search,
+  ShieldAlert,
   SquareDashed,
   Table2,
   TableProperties,
   Tag,
   Trash2,
+  Undo2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -78,6 +88,8 @@ import {
   DEFAULT_CARD_WIDTH_COMMENTS,
   DEFAULT_CARD_WIDTH_COMPACT,
   TableEntityNode,
+  getEffectiveCompact,
+  getEffectiveShowComments,
   getNodeActualWidth,
   getTableNodeApproxHeight,
   parseHandleColumn,
@@ -85,8 +97,21 @@ import {
   type TableNodeActionHandlers,
 } from './ERTableEntityNode';
 import {
+  applyBundleToNodes,
+  cloneERHistorySnapshot,
+  createEmptyERHistory,
+  hydrateRestoredNodes,
+  popERRedo,
+  popERUndo,
+  pushERHistory,
+  unbundleByBundleId,
+  type ERHistorySnapshot,
+  type ERHistoryStacks,
+} from './erHistory';
+import {
   alignOrDistributeCanvasNodes,
   buildFKEdgesFromDiagram,
+  computeEffectiveViewVisibleSet,
   decorateFlowEdge,
   getMiniMapNodeColor,
   isAnnotationNode,
@@ -96,6 +121,7 @@ import {
   type ERAlignOperation,
   type ERCanvasNode,
   type SavedERPayload,
+  type SavedERView,
 } from './erPayloadCodec';
 import {
   copyPNGOrFallbackDownload,
@@ -107,18 +133,32 @@ import { ERSelectionBars } from './ERSelectionBars';
 import { ERPaletteAndLegend, type PalettePlacementMode } from './ERPaletteAndLegend';
 import { ERMiniMap } from './ERMiniMap';
 import {
+  ERSpotlightBanner,
+  ERSpotlightStyle,
+  ERViewportLODMonitor,
+} from './ERSpotlightAndViewport';
+import { useERScenarioStore } from './erScenarioStore';
+import {
   canHavePhysicalFKBetween,
   collectRelatedTablesForDroppedNode,
+  dedupePlannedFkEdgesCoveredByRealFk,
   formatEntitySourceBadge,
   getEffectiveEntityScope,
   isExternalRefEntity,
   isSamePrimaryScope,
   makeExternalTableNodeId,
   makeLocalTableNodeId,
+  preserveColumnSemanticTags,
+  resolveCanvasTableNodeId,
   stitchPhysicalFKEdgesForCanvas,
   tableSchemaToERNode,
   type RelatedTableCandidate,
 } from './erCrossDbUtils';
+
+const LazyERInspectorDrawer = lazy(() => import('./ERInspectorDrawer'));
+const LazyERDiagramCompareModal = lazy(() =>
+  import('./ERDiagramCompareModal').then((m) => ({ default: m.ERDiagramCompareModal })),
+);
 import {
   ERApplyDDLModal,
   ERRefreshProtectModal,
@@ -188,14 +228,42 @@ const edgeTypes = {
   erRelation: ERRelationEdge,
 };
 
-function matchesSearch(entity: ERNode, q: string): boolean {
+function matchesSearch(entity: ERNode, q: string, extraTexts?: string[]): boolean {
   if (!q) return false;
   if (entity.table.toLowerCase().includes(q)) return true;
   if ((entity.schema ?? '').toLowerCase().includes(q)) return true;
   if ((entity.comment ?? '').toLowerCase().includes(q)) return true;
-  return entity.columns.some(
-    (c) => c.name.toLowerCase().includes(q) || (c.comment ?? '').toLowerCase().includes(q),
-  );
+  if (
+    entity.columns.some(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.comment ?? '').toLowerCase().includes(q) ||
+        (c.generated_expr ?? '').toLowerCase().includes(q),
+    )
+  ) {
+    return true;
+  }
+  if (
+    (entity.checks ?? []).some(
+      (ck) => ck.name.toLowerCase().includes(q) || ck.expression.toLowerCase().includes(q),
+    )
+  ) {
+    return true;
+  }
+  if (
+    (entity.indexes ?? []).some(
+      (ix) =>
+        ix.name.toLowerCase().includes(q) ||
+        (ix.where ?? '').toLowerCase().includes(q) ||
+        (ix.op_class ?? '').toLowerCase().includes(q),
+    )
+  ) {
+    return true;
+  }
+  if (extraTexts && extraTexts.some((t) => t.toLowerCase().includes(q))) {
+    return true;
+  }
+  return false;
 }
 
 function quickFallbackGridPositions(
@@ -278,9 +346,61 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   const [edgeLabelMode, setEdgeLabelMode] = useState<EdgeLabelMode>('compact');
   const [notation, setNotation] = useState<ERNotationMode>('arrow');
   const [hideLegend, setHideLegend] = useState(false);
+  const [layoutLocked, setLayoutLocked] = useState(false);
+  const [savedViews, setSavedViews] = useState<SavedERView[]>([]);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [viewMenuRect, setViewMenuRect] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const viewMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [createViewModal, setCreateViewModal] = useState<{
+    open: boolean;
+    name: string;
+    description: string;
+    selectedTableIds: Set<string>;
+  }>({ open: false, name: '', description: '', selectedTableIds: new Set() });
+  const [historyStacks, setHistoryStacks] = useState<ERHistoryStacks>(() => createEmptyERHistory());
   const [relayouting, setRelayouting] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportMenuRect, setExportMenuRect] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const exportMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [exportIncludeLegend, setExportIncludeLegend] = useState(true);
+
+  /** 计算 Portal 下拉菜单的视口防裁切固定坐标（工具栏任意折行位置均 100% 不被左右容器遮挡） */
+  const computeToolbarMenuRect = useCallback((el: HTMLElement | null, menuWidth = 240) => {
+    if (!el) return { top: 88, left: 16, maxHeight: 480 };
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = r.left;
+    if (left + menuWidth > vw - 8) {
+      left = r.right - menuWidth;
+    }
+    left = Math.max(8, Math.min(left, vw - menuWidth - 8));
+    const top = Math.min(r.bottom + 4, Math.max(8, vh - 160));
+    const maxHeight = Math.max(160, vh - top - 12);
+    return { top, left, maxHeight };
+  }, []);
+
+  useEffect(() => {
+    if (!viewMenuOpen && !exportMenuOpen) return;
+    const syncOrClose = () => {
+      if (viewMenuOpen) setViewMenuRect(computeToolbarMenuRect(viewMenuBtnRef.current, 240));
+      if (exportMenuOpen) setExportMenuRect(computeToolbarMenuRect(exportMenuBtnRef.current, 244));
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setViewMenuOpen(false);
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', syncOrClose);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', syncOrClose);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [computeToolbarMenuRect, exportMenuOpen, viewMenuOpen]);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
   const [draftModal, setDraftModal] = useState<{
     open: boolean;
     mode: 'create' | 'edit' | 'clone';
@@ -291,6 +411,39 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
   const [nodes, setNodes, onNodesChange] = useNodesState<ERCanvasNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<ERFlowEdge>([]);
+
+  // 稳定最新引用，让拖拽与连线回调无需依赖 [nodes, edges] 频繁重建
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+  const groupDragRafRef = useRef<number | null>(null);
+
+  const erScopeId = useMemo(() => `er-scope-${tab.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`, [tab.id]);
+  const drawerOpen = useERScenarioStore((s) => s.tabs[tab.id]?.drawerOpen ?? false);
+  const scenariosInTab = useERScenarioStore((s) => s.tabs[tab.id]?.scenarios);
+  const scenarioCountTotal = scenariosInTab?.length ?? 0;
+  const scenarioDriftCount = useERScenarioStore((s) => {
+    const v = s.tabs[tab.id]?.validation;
+    return v ? (v.warning_count ?? 0) + (v.broken_count ?? 0) : 0;
+  });
+  const spotlightActive = useERScenarioStore((s) => s.tabs[tab.id]?.spotlightActive ?? false);
+  const syncScenarioTopology = useERScenarioStore((s) => s.syncTopology);
+  const setScenariosData = useERScenarioStore((s) => s.setScenariosData);
+  const setScenarioLoading = useERScenarioStore((s) => s.setLoading);
+  const openScenarioDrawer = useERScenarioStore((s) => s.openDrawer);
+  const setScenarioDrawerOpen = useERScenarioStore((s) => s.setDrawerOpen);
+  const clearSpotlight = useERScenarioStore((s) => s.clearSpotlight);
+  const disposeScenarioTab = useERScenarioStore((s) => s.disposeTab);
+
+  useEffect(() => {
+    return () => {
+      if (groupDragRafRef.current !== null) {
+        window.cancelAnimationFrame(groupDragRafRef.current);
+      }
+      disposeScenarioTab(tab.id);
+    };
+  }, [disposeScenarioTab, tab.id]);
 
   const [savedMeta, setSavedMeta] = useState<{
     id: string;
@@ -356,6 +509,19 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeDrawPreset]);
 
+  useEffect(() => {
+    if (!spotlightActive || activeDrawPreset) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        clearSpotlight(tab.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDrawPreset, clearSpotlight, spotlightActive, tab.id]);
+
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const rfInstanceRef = useRef<ReactFlowInstance<ERCanvasNode, ERFlowEdge> | null>(null);
   /** 追踪 Shift 键实时状态，供按住 Shift 拖线到同对表自动合并为复合字段关联 */
@@ -391,35 +557,175 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     },
   };
 
-  /** 分组框拖动期间软包容联动缓存：拖动分组框时同步平移框内所有表与便签（按住 Alt 仅移框） */
+  /** 拖动期间联动平移缓存：统一承载「分组框软包容」与「多对象无框组合 (bundleId)」60fps 平移（按住 Alt 单独微调） */
   const groupDragRef = useRef<{
-    groupId: string;
+    leaderId: string;
     startX: number;
     startY: number;
+    label: string;
     children: Array<{ id: string; startX: number; startY: number }>;
   } | null>(null);
+  /** 拖动前轻快照与各节点初始坐标（仅当 DragStop 真实发生位移才入撤回栈，点击选中 0 入栈） */
+  const dragBeforeSnapRef = useRef<{
+    snap: ERHistorySnapshot;
+    startPositions: Map<string, { x: number; y: number }>;
+  } | null>(null);
+  /** 缩放开始前轻快照 */
+  const resizeBeforeSnapRef = useRef<ERHistorySnapshot | null>(null);
+
+  const layoutLockedRef = useRef(layoutLocked);
+  layoutLockedRef.current = layoutLocked;
+  const showCommentsRef = useRef(showComments);
+  showCommentsRef.current = showComments;
+  const compactColumnsRef = useRef(compactColumns);
+  compactColumnsRef.current = compactColumns;
+  const savedViewsRef = useRef(savedViews);
+  savedViewsRef.current = savedViews;
+  const activeViewIdRef = useRef(activeViewId);
+  activeViewIdRef.current = activeViewId;
+  /** 双轨坐标不变量：永远保存全量主视图 (Master View) 的权威坐标字典，切子视图拖动绝不污染主画布坐标 */
+  const masterPositionsRef = useRef<Record<string, { x: number; y: number }>>({});
+
+  const captureCurrentViewMeta = useCallback(
+    () => ({
+      activeViewId: activeViewIdRef.current,
+      views: savedViewsRef.current,
+      masterPositions: masterPositionsRef.current,
+    }),
+    [],
+  );
+
+  /** 记录变更前轻快照入撤回栈（结构共享，绝不深拷贝 entity.columns，并同步保留双轨子视图元信息） */
+  const pushUndoSnapshot = useCallback(
+    (label: string, overrideSnap?: ERHistorySnapshot) => {
+      const snap =
+        overrideSnap ?? cloneERHistorySnapshot(nodesRef.current, edgesRef.current, label, captureCurrentViewMeta());
+      setHistoryStacks((prev) => pushERHistory(prev, snap));
+    },
+    [captureCurrentViewMeta],
+  );
+
+  const resetUndoHistory = useCallback(() => {
+    setHistoryStacks(createEmptyERHistory());
+  }, []);
+
+  /** 若当前画布处于全局布局锁定态，拦截破坏布局的编辑动作 */
+  const guardLayoutUnlocked = useCallback((actionName?: string): boolean => {
+    if (!layoutLockedRef.current) return true;
+    toast.info(
+      actionName
+        ? `当前已锁定画布布局，无法${actionName}（点击顶部「已锁定」解锁后再编辑）`
+        : '当前已锁定画布布局，点击顶部「已锁定」解锁后再编辑',
+    );
+    return false;
+  }, []);
+
+  /** 将新加入画布的节点 ID 自动追加到当前激活子视图（防子视图内新建/拖入表当场隐身），并补全主坐标 */
+  const registerNewNodesInActiveView = useCallback((addedNodes: ERCanvasNode[]) => {
+    if (addedNodes.length === 0) return;
+    let maxMasterRight = 40;
+    for (const n of nodesRef.current) {
+      const mp = masterPositionsRef.current[n.id] ?? n.position;
+      maxMasterRight = Math.max(maxMasterRight, mp.x + 340);
+    }
+    const nextMaster = { ...masterPositionsRef.current };
+    let cursorY = 48;
+    for (const an of addedNodes) {
+      if (!activeViewIdRef.current) {
+        nextMaster[an.id] = { x: Math.round(an.position.x), y: Math.round(an.position.y) };
+      } else {
+        nextMaster[an.id] = { x: Math.round(maxMasterRight), y: cursorY };
+        cursorY += 220;
+      }
+    }
+    masterPositionsRef.current = nextMaster;
+
+    const curViewId = activeViewIdRef.current;
+    if (curViewId) {
+      setSavedViews((prev) =>
+        prev.map((v) => {
+          if (v.id !== curViewId) return v;
+          const idSet = new Set(v.visibleNodeIds);
+          const nextPos = { ...(v.positions ?? {}) };
+          for (const an of addedNodes) {
+            idSet.add(an.id);
+            nextPos[an.id] = { x: Math.round(an.position.x), y: Math.round(an.position.y) };
+          }
+          return { ...v, visibleNodeIds: Array.from(idSet), positions: nextPos };
+        }),
+      );
+    }
+  }, []);
+
+  /** 切换单个节点（表或标注）的锁定状态 */
+  const handleToggleNodeLock = useCallback(
+    (nodeId: string) => {
+      if (!guardLayoutUnlocked('修改对象锁定')) return;
+      const target = nodesRef.current.find((n) => n.id === nodeId);
+      if (!target) return;
+      const nextLocked = !Boolean(target.data.locked);
+      pushUndoSnapshot(nextLocked ? '锁定对象位置' : '解锁对象位置');
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId) return n;
+          return {
+            ...n,
+            draggable: !layoutLockedRef.current && !nextLocked,
+            deletable: !layoutLockedRef.current && !nextLocked,
+            data: { ...n.data, locked: nextLocked },
+          } as ERCanvasNode;
+        }),
+      );
+      setDirty(true);
+      toast.info(nextLocked ? '已锁定该对象位置（防误拖/误删）' : '已解锁该对象位置');
+    },
+    [guardLayoutUnlocked, pushUndoSnapshot, setNodes],
+  );
 
   // 稳定标注节点事件回调引用
   const annotationHandlersRef = useRef<AnnotationActionHandlers>({
     onUpdateData: () => {},
+    onResizeStart: () => {},
     onResizeEnd: () => {},
+    onToggleLock: () => {},
   });
   annotationHandlersRef.current = {
     onUpdateData: (nodeId, patch) => {
+      if (!guardLayoutUnlocked('编辑标注')) return;
+      pushUndoSnapshot('编辑标注');
       setNodes((prev) =>
         prev.map((n) => (n.id === nodeId ? ({ ...n, data: { ...n.data, ...patch } } as ERCanvasNode) : n)),
       );
       setDirty(true);
     },
+    onResizeStart: () => {
+      resizeBeforeSnapRef.current = cloneERHistorySnapshot(nodesRef.current, edgesRef.current, '调整对象尺寸');
+    },
     onResizeEnd: () => {
+      if (resizeBeforeSnapRef.current) {
+        pushUndoSnapshot('调整对象尺寸', resizeBeforeSnapRef.current);
+        resizeBeforeSnapRef.current = null;
+      }
       setDirty(true);
     },
+    onToggleLock: handleToggleNodeLock,
   };
 
   /** 将持久化的 SavedERAnnotation 还原为 React Flow 节点 */
   const restoreAnnotationNode = useCallback(
-    (item: SavedERAnnotation): ERAnnotationNode => {
+    (item: SavedERAnnotation, canvasLocked = false): ERAnnotationNode => {
       const baseStyle = { width: item.width, height: item.height };
+      const itemLocked = Boolean(item.locked);
+      const commonFlags = {
+        draggable: !canvasLocked && !itemLocked,
+        deletable: !canvasLocked && !itemLocked,
+      };
+      const commonData = {
+        locked: itemLocked || undefined,
+        layoutLocked: canvasLocked || undefined,
+        bundleId: item.bundleId || undefined,
+        handlersRef: annotationHandlersRef,
+      };
       if (item.type === 'groupZone') {
         return {
           id: item.id,
@@ -428,7 +734,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           position: item.position ?? { x: 40, y: 40 },
           style: { ...baseStyle, pointerEvents: 'none' },
           zIndex: -10,
-          deletable: true,
+          ...commonFlags,
           data: {
             title: item.data.title ?? '业务分组',
             description: item.data.description ?? '',
@@ -436,7 +742,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             borderStyle: item.data.borderStyle ?? 'dashed',
             zoneStyle: item.data.zoneStyle ?? 'box',
             members: item.data.members,
-            handlersRef: annotationHandlersRef,
+            ...commonData,
           },
         };
       }
@@ -447,7 +753,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           position: item.position ?? { x: 40, y: 40 },
           style: baseStyle,
           zIndex: 8,
-          deletable: true,
+          ...commonFlags,
           data: {
             shape: item.data.shape ?? 'rounded',
             icon: item.data.icon ?? 'none',
@@ -455,7 +761,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             color: item.data.color ?? 'cyan',
             borderStyle: item.data.borderStyle ?? 'solid',
             fontSize: item.data.fontSize ?? 'md',
-            handlersRef: annotationHandlersRef,
+            ...commonData,
           },
         };
       }
@@ -466,13 +772,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           position: item.position ?? { x: 40, y: 40 },
           style: baseStyle,
           zIndex: 9,
-          deletable: true,
+          ...commonFlags,
           data: {
             title: item.data.title ?? '枚举字典',
             color: item.data.color ?? 'purple',
             enumItems: Array.isArray(item.data.enumItems) ? item.data.enumItems : [],
             targetColumn: item.data.targetColumn,
-            handlersRef: annotationHandlersRef,
+            ...commonData,
           },
         };
       }
@@ -482,7 +788,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         position: item.position ?? { x: 40, y: 40 },
         style: baseStyle,
         zIndex: 10,
-        deletable: true,
+        ...commonFlags,
         data: {
           variant: item.data.variant ?? 'note',
           text: item.data.text ?? '',
@@ -490,7 +796,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           fontSize: item.data.fontSize ?? (item.data.variant === 'text' ? 'lg' : 'sm'),
           align: item.data.align ?? 'left',
           targetColumn: item.data.targetColumn,
-          handlersRef: annotationHandlersRef,
+          ...commonData,
         },
       };
     },
@@ -504,6 +810,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       pos: { x: number; y: number },
       box?: { width: number; height: number; anchor?: 'center' | 'top-left' },
     ) => {
+      if (!guardLayoutUnlocked('添加标注元件')) return;
+      pushUndoSnapshot('添加标注元件');
       const id = `anno-${preset}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       const isTopLeft = box?.anchor === 'top-left';
       let node: ERAnnotationNode;
@@ -627,11 +935,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         };
       }
       setNodes((prev) => [...prev.map((n) => (n.selected ? { ...n, selected: false } : n)), node]);
+      registerNewNodesInActiveView([node]);
       setSelectedEdgeId(null);
       setSelectedAnnotationId(id);
       setDirty(true);
     },
-    [setNodes],
+    [guardLayoutUnlocked, pushUndoSnapshot, registerNewNodesInActiveView, setNodes],
   );
 
   /** 点击元件按钮：拖放模式下不凭空往屏幕中央丢元件，仅引导拖入或切到点画模式；点画模式下激活十字准星放置/拉框绘制 */
@@ -661,65 +970,507 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     [showComments],
   );
 
-  /** 分组框软包容拖动开始：锁定当前框内的表/文字/便签/图形 */
+  /** 节点拖动开始：记录拖动前轻快照，启用拖拽 GPU 减负，并收集分组框与多对象组合 (bundleId) 联动成员 */
   const handleNodeDragStart: OnNodeDrag<ERCanvasNode> = useCallback(
     (_ev, dragged) => {
-      if (dragged.type !== 'groupZone') {
+      if (layoutLockedRef.current || dragged.data.locked) {
         groupDragRef.current = null;
+        dragBeforeSnapRef.current = null;
         return;
       }
-      const gBox = getAnyNodeBox(dragged);
-      const gArea = gBox.w * gBox.h;
-      const children: Array<{ id: string; startX: number; startY: number }> = [];
-      for (const other of nodes) {
-        if (other.id === dragged.id || other.hidden) continue;
-        const oBox = getAnyNodeBox(other);
-        if (other.type === 'groupZone' && oBox.w * oBox.h >= gArea) continue;
-        const cx = oBox.x + oBox.w / 2;
-        const cy = oBox.y + oBox.h / 2;
-        if (cx >= gBox.x && cx <= gBox.x + gBox.w && cy >= gBox.y && cy <= gBox.y + gBox.h) {
-          children.push({ id: other.id, startX: other.position.x, startY: other.position.y });
+      canvasWrapRef.current?.classList.add('er-dragging');
+      const curNodes = nodesRef.current;
+      const startPositions = new Map<string, { x: number; y: number }>();
+      for (const n of curNodes) {
+        startPositions.set(n.id, { x: n.position.x, y: n.position.y });
+      }
+      const isBundleDrag = Boolean(dragged.data.bundleId);
+      const dragLabel =
+        dragged.type === 'groupZone'
+          ? '移动分组框'
+          : isBundleDrag
+            ? '移动组合对象'
+            : '移动画布节点';
+      dragBeforeSnapRef.current = {
+        snap: cloneERHistorySnapshot(curNodes, edgesRef.current, dragLabel, captureCurrentViewMeta()),
+        startPositions,
+      };
+
+      const followerMap = new Map<string, { id: string; startX: number; startY: number }>();
+
+      // 1) 分组框软包容联动：收集几何中心落在分组框内部的未锁对象
+      if (dragged.type === 'groupZone') {
+        const gBox = getAnyNodeBox(dragged);
+        const gArea = gBox.w * gBox.h;
+        for (const other of curNodes) {
+          if (other.id === dragged.id || other.hidden || other.data.locked || other.selected) continue;
+          const oBox = getAnyNodeBox(other);
+          if (other.type === 'groupZone' && oBox.w * oBox.h >= gArea) continue;
+          const cx = oBox.x + oBox.w / 2;
+          const cy = oBox.y + oBox.h / 2;
+          if (cx >= gBox.x && cx <= gBox.x + gBox.w && cy >= gBox.y && cy <= gBox.y + gBox.h) {
+            followerMap.set(other.id, { id: other.id, startX: other.position.x, startY: other.position.y });
+          }
         }
       }
-      groupDragRef.current = {
-        groupId: dragged.id,
-        startX: dragged.position.x,
-        startY: dragged.position.y,
-        children,
-      };
+
+      // 2) 多对象无框组合 (bundleId) 联动：收集同组合的其余未锁成员（跳过已被 React Flow 多选同步拖动的节点防双移）
+      if (dragged.data.bundleId) {
+        const bid = dragged.data.bundleId;
+        for (const other of curNodes) {
+          if (other.id === dragged.id || other.hidden || other.data.locked || other.selected) continue;
+          if (other.data.bundleId === bid) {
+            followerMap.set(other.id, { id: other.id, startX: other.position.x, startY: other.position.y });
+          }
+        }
+      }
+
+      groupDragRef.current =
+        followerMap.size > 0
+          ? {
+              leaderId: dragged.id,
+              startX: dragged.position.x,
+              startY: dragged.position.y,
+              label: dragLabel,
+              children: Array.from(followerMap.values()),
+            }
+          : null;
     },
-    [getAnyNodeBox, nodes],
+    [getAnyNodeBox],
   );
 
-  /** 分组框拖动中：未按 Alt 时同步平移框内所有对象，丝滑不掉队 */
+  /** 分组框 / 组合拖动中：requestAnimationFrame 合帧平移同组对象，60fps 丝滑不掉帧（按住 Alt 单独微调） */
   const handleNodeDrag: OnNodeDrag<ERCanvasNode> = useCallback(
     (ev, dragged) => {
       const ctx = groupDragRef.current;
-      if (!ctx || ctx.groupId !== dragged.id || ctx.children.length === 0) return;
+      if (!ctx || ctx.leaderId !== dragged.id || ctx.children.length === 0) return;
       if ('altKey' in ev && ev.altKey) return;
       const dx = dragged.position.x - ctx.startX;
       const dy = dragged.position.y - ctx.startY;
-      const childMap = new Map(ctx.children.map((c) => [c.id, c]));
+      if (groupDragRafRef.current !== null) {
+        window.cancelAnimationFrame(groupDragRafRef.current);
+      }
+      groupDragRafRef.current = window.requestAnimationFrame(() => {
+        groupDragRafRef.current = null;
+        const childMap = new Map(ctx.children.map((c) => [c.id, c]));
+        setNodes((prev) =>
+          prev.map((n) => {
+            const init = childMap.get(n.id);
+            if (!init) return n;
+            return { ...n, position: { x: init.startX + dx, y: init.startY + dy } };
+          }),
+        );
+      });
+    },
+    [setNodes],
+  );
+
+  const handleNodeDragStop: OnNodeDrag<ERCanvasNode> = useCallback(() => {
+    if (groupDragRafRef.current !== null) {
+      window.cancelAnimationFrame(groupDragRafRef.current);
+      groupDragRafRef.current = null;
+    }
+    canvasWrapRef.current?.classList.remove('er-dragging');
+    groupDragRef.current = null;
+    const pending = dragBeforeSnapRef.current;
+    dragBeforeSnapRef.current = null;
+    if (pending) {
+      let moved = false;
+      for (const n of nodesRef.current) {
+        const init = pending.startPositions.get(n.id);
+        if (init && (Math.abs(n.position.x - init.x) > 0.5 || Math.abs(n.position.y - init.y) > 0.5)) {
+          moved = true;
+          break;
+        }
+      }
+      if (moved) {
+        // 双轨坐标同步：全量态更新 masterPositionsRef；子视图态仅更新当前子视图 positions，绝不触碰主视图坐标
+        const curViewId = activeViewIdRef.current;
+        if (!curViewId) {
+          const nextMaster = { ...masterPositionsRef.current };
+          for (const n of nodesRef.current) {
+            nextMaster[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+          }
+          masterPositionsRef.current = nextMaster;
+        } else {
+          setSavedViews((prev) =>
+            prev.map((v) => {
+              if (v.id !== curViewId) return v;
+              const nextPos: Record<string, { x: number; y: number }> = { ...(v.positions ?? {}) };
+              for (const n of nodesRef.current) {
+                if (!n.hidden) {
+                  nextPos[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+                }
+              }
+              return { ...v, positions: nextPos };
+            }),
+          );
+        }
+        pushUndoSnapshot(pending.snap.label, pending.snap);
+        setDirty(true);
+      }
+    }
+  }, [pushUndoSnapshot]);
+
+  /** 撤回上一步画布编辑操作（Ctrl+Z），跨子视图同步还原镜头与双轨坐标 */
+  const handleUndo = useCallback(() => {
+    setHistoryStacks((prev) => {
+      const { stacks, restored } = popERUndo(prev, nodesRef.current, edgesRef.current, captureCurrentViewMeta());
+      if (!restored) return prev;
+      if (restored.viewMeta) {
+        masterPositionsRef.current = { ...restored.viewMeta.masterPositions };
+        setSavedViews(restored.viewMeta.views);
+        setActiveViewId(restored.viewMeta.activeViewId);
+      }
+      const hydrated = hydrateRestoredNodes(restored.nodes, {
+        showComments: showCommentsRef.current,
+        compactColumns: compactColumnsRef.current,
+        layoutLocked: layoutLockedRef.current,
+      });
+      setNodes(hydrated);
+      setEdges(restored.edges);
+      setSelectedEdgeId(null);
+      setSelectedAnnotationId(null);
+      setDirty(true);
+      toast.info(`已撤回：${restored.label}`);
+      return stacks;
+    });
+  }, [captureCurrentViewMeta, setEdges, setNodes]);
+
+  /** 重做已撤回的画布编辑操作（Ctrl+Shift+Z / Ctrl+Y），跨子视图同步还原镜头与双轨坐标 */
+  const handleRedo = useCallback(() => {
+    setHistoryStacks((prev) => {
+      const { stacks, restored } = popERRedo(prev, nodesRef.current, edgesRef.current, captureCurrentViewMeta());
+      if (!restored) return prev;
+      if (restored.viewMeta) {
+        masterPositionsRef.current = { ...restored.viewMeta.masterPositions };
+        setSavedViews(restored.viewMeta.views);
+        setActiveViewId(restored.viewMeta.activeViewId);
+      }
+      const hydrated = hydrateRestoredNodes(restored.nodes, {
+        showComments: showCommentsRef.current,
+        compactColumns: compactColumnsRef.current,
+        layoutLocked: layoutLockedRef.current,
+      });
+      setNodes(hydrated);
+      setEdges(restored.edges);
+      setSelectedEdgeId(null);
+      setSelectedAnnotationId(null);
+      setDirty(true);
+      toast.info(`已重做：${restored.label}`);
+      return stacks;
+    });
+  }, [captureCurrentViewMeta, setEdges, setNodes]);
+
+  /** 切换单模型多子视图镜头（纯阅读切换，0 dirty、不覆盖全量主坐标） */
+  const handleSwitchView = useCallback(
+    (nextViewId: string | null) => {
+      const curViewId = activeViewIdRef.current;
+      if (curViewId === nextViewId) {
+        setViewMenuOpen(false);
+        return;
+      }
+      const curNodes = nodesRef.current;
+      let nextViews = savedViewsRef.current;
+
+      // 1) 切出前缓存当前视图实时坐标
+      if (!curViewId) {
+        const nextMaster: Record<string, { x: number; y: number }> = { ...masterPositionsRef.current };
+        for (const n of curNodes) {
+          nextMaster[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        }
+        masterPositionsRef.current = nextMaster;
+      } else {
+        nextViews = nextViews.map((v) => {
+          if (v.id !== curViewId) return v;
+          const nextPos: Record<string, { x: number; y: number }> = { ...(v.positions ?? {}) };
+          for (const n of curNodes) {
+            if (!n.hidden) {
+              nextPos[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+            }
+          }
+          return { ...v, positions: nextPos };
+        });
+        setSavedViews(nextViews);
+      }
+
+      // 2) 切入目标视图，还原目标视图专属坐标（未覆写则回退全量主坐标）
+      const targetView = nextViewId ? nextViews.find((v) => v.id === nextViewId) ?? null : null;
       setNodes((prev) =>
         prev.map((n) => {
-          const init = childMap.get(n.id);
-          if (!init) return n;
-          return { ...n, position: { x: init.startX + dx, y: init.startY + dy } };
+          const masterP = masterPositionsRef.current[n.id] ?? n.position;
+          const nextP = targetView?.positions?.[n.id] ?? masterP;
+          if (n.position.x === nextP.x && n.position.y === nextP.y) return n;
+          return { ...n, position: { x: nextP.x, y: nextP.y } } as ERCanvasNode;
+        }),
+      );
+      setActiveViewId(targetView ? targetView.id : null);
+      setViewMenuOpen(false);
+      setSelectedEdgeId(null);
+      setSelectedAnnotationId(null);
+
+      window.setTimeout(() => {
+        void rfInstanceRef.current?.fitView({ padding: 0.14, duration: 260 });
+      }, 60);
+    },
+    [setNodes],
+  );
+
+  /** 打开「新建子视图」弹窗（默认预选：已选表 > 激活聚光灯表 > 当前可见表） */
+  const openCreateViewModal = () => {
+    setViewMenuOpen(false);
+    const curTableNodes = nodesRef.current.filter(isTableNode);
+    if (curTableNodes.length === 0) {
+      toast.info('当前画布尚无表节点，无法创建子视图');
+      return;
+    }
+    const selTables = curTableNodes.filter((n) => n.selected && !n.hidden).map((n) => n.id);
+    const spotNodeIds = useERScenarioStore.getState().tabs[tab.id]?.spotlightNodeIds ?? [];
+    const spotTables = spotNodeIds.filter((id) => curTableNodes.some((n) => n.id === id));
+    const initialIds =
+      selTables.length > 0
+        ? selTables
+        : spotTables.length > 0
+          ? spotTables
+          : curTableNodes.filter((n) => !n.hidden).slice(0, 8).map((n) => n.id);
+    setCreateViewModal({
+      open: true,
+      name: `专题子视图 ${savedViews.length + 1}`,
+      description: '',
+      selectedTableIds: new Set(initialIds),
+    });
+  };
+
+  /** 确认新建子视图并立即切入该子视图 */
+  const handleConfirmCreateView = () => {
+    const cleanName = createViewModal.name.trim();
+    if (!cleanName) {
+      toast.warning('请输入子视图名称');
+      return;
+    }
+    if (createViewModal.selectedTableIds.size === 0) {
+      toast.warning('请至少勾选 1 张表加入子视图');
+      return;
+    }
+    pushUndoSnapshot(`新建子视图 ${cleanName}`);
+    // 确保主视图坐标快照完整
+    if (!activeViewIdRef.current) {
+      const m: Record<string, { x: number; y: number }> = { ...masterPositionsRef.current };
+      for (const n of nodesRef.current) {
+        m[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      }
+      masterPositionsRef.current = m;
+    }
+    const visibleIds = Array.from(createViewModal.selectedTableIds);
+    const initPositions: Record<string, { x: number; y: number }> = {};
+    for (const n of nodesRef.current) {
+      if (createViewModal.selectedTableIds.has(n.id)) {
+        const p = masterPositionsRef.current[n.id] ?? n.position;
+        initPositions[n.id] = { x: Math.round(p.x), y: Math.round(p.y) };
+      }
+    }
+    const newView: SavedERView = {
+      id: `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      description: createViewModal.description.trim() || undefined,
+      visibleNodeIds: visibleIds,
+      positions: initPositions,
+    };
+    const nextViews = [...savedViewsRef.current, newView];
+    setSavedViews(nextViews);
+    savedViewsRef.current = nextViews;
+    setCreateViewModal((prev) => ({ ...prev, open: false }));
+    setActiveViewId(newView.id);
+    setDirty(true);
+    toast.success(`已创建并切入子视图「${cleanName}」（${visibleIds.length} 张表，附着枚举卡与分组框自动跟随）`);
+    window.setTimeout(() => {
+      void rfInstanceRef.current?.fitView({ padding: 0.14, duration: 260 });
+    }, 60);
+  };
+
+  /** 删除指定子视图（不影响底层任何表结构与全量画布坐标） */
+  const handleDeleteSavedView = (viewId: string) => {
+    const target = savedViews.find((v) => v.id === viewId);
+    if (!target) return;
+    pushUndoSnapshot(`删除子视图 ${target.name}`);
+    if (activeViewId === viewId) {
+      handleSwitchView(null);
+    }
+    setSavedViews((prev) => prev.filter((v) => v.id !== viewId));
+    setDirty(true);
+    toast.info(`已删除子视图「${target.name}」（全量表结构未受影响）`);
+  };
+
+  /** 将当前框选的 >=2 个对象无框组合为一个整体（拖动任一成员同步平移，Alt+拖可临时单独微调） */
+  const handleBundleSelection = useCallback(() => {
+    if (!guardLayoutUnlocked('组合对象')) return;
+    const targets = nodesRef.current.filter((n) => n.selected && !n.hidden);
+    if (targets.length < 2) {
+      toast.info('请先框选或按住 Ctrl/Shift 选中至少 2 个对象再组合');
+      return;
+    }
+    const existingBids = new Set(targets.map((t) => t.data.bundleId).filter(Boolean));
+    if (existingBids.size === 1 && targets.every((t) => Boolean(t.data.bundleId))) {
+      toast.info('所选对象已在同一个组合中');
+      return;
+    }
+    pushUndoSnapshot('组合多对象');
+    const bid = `bundle-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const idSet = new Set(targets.map((t) => t.id));
+    setNodes((prev) => applyBundleToNodes(prev, idSet, bid));
+    setDirty(true);
+    toast.success(`已组合 ${targets.length} 个对象（拖动任一成员整体移动，按住 Alt 可单独微调）`);
+  }, [guardLayoutUnlocked, pushUndoSnapshot, setNodes]);
+
+  /** 解除指定节点所属的组合 */
+  const handleUnbundleNode = useCallback(
+    (nodeId: string) => {
+      if (!guardLayoutUnlocked('解除组合')) return;
+      const target = nodesRef.current.find((n) => n.id === nodeId);
+      const bid = target?.data.bundleId;
+      if (!bid) return;
+      pushUndoSnapshot('解除对象组合');
+      setNodes((prev) => unbundleByBundleId(prev, bid));
+      setDirty(true);
+      toast.info('已解除对象组合');
+    },
+    [guardLayoutUnlocked, pushUndoSnapshot, setNodes],
+  );
+
+  /** 解除当前所有选中对象所在的组合（Ctrl+Shift+G） */
+  const handleUnbundleSelection = useCallback(() => {
+    if (!guardLayoutUnlocked('解除组合')) return;
+    const bids = new Set(
+      nodesRef.current
+        .filter((n) => n.selected && !n.hidden && n.data.bundleId)
+        .map((n) => n.data.bundleId as string),
+    );
+    if (bids.size === 0) return;
+    pushUndoSnapshot('解除对象组合');
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.data.bundleId && bids.has(n.data.bundleId)
+          ? ({ ...n, data: { ...n.data, bundleId: undefined } } as ERCanvasNode)
+          : n,
+      ),
+    );
+    setDirty(true);
+    toast.info('已解除所选对象的组合');
+  }, [guardLayoutUnlocked, pushUndoSnapshot, setNodes]);
+
+  /** 单表纯阅读态切换「仅关键列 / 全部列」（不触发未保存、自动临时抬高 zIndex 防遮挡） */
+  const handleToggleNodeCompact = useCallback(
+    (nodeId: string) => {
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId || !isTableNode(n)) return n;
+          const curCompact = getEffectiveCompact(n.data);
+          const nextCompact = !curCompact;
+          const nextCompactOverride = nextCompact === compactColumnsRef.current ? undefined : nextCompact;
+          const effComments = getEffectiveShowComments(n.data);
+          const isTempExpanded =
+            (nextCompactOverride === false && compactColumnsRef.current) ||
+            (n.data.commentsOverride === true && !showCommentsRef.current);
+          return {
+            ...n,
+            zIndex: isTempExpanded ? 30 : undefined,
+            data: {
+              ...n.data,
+              compactOverride: nextCompactOverride,
+              // 仅保持原 commentsOverride 不变，顺带校验 effComments 仅用于计算
+              commentsOverride: effComments === showCommentsRef.current ? undefined : n.data.commentsOverride,
+            },
+          };
         }),
       );
     },
     [setNodes],
   );
 
-  const handleNodeDragStop: OnNodeDrag<ERCanvasNode> = useCallback(() => {
-    groupDragRef.current = null;
+  /** 单表纯阅读态切换「显示/隐藏注释」（不触发未保存、自动临时抬高 zIndex 防遮挡；无注释时友好提示） */
+  const handleToggleNodeComments = useCallback(
+    (nodeId: string) => {
+      const target = nodesRef.current.find((n) => n.id === nodeId && isTableNode(n));
+      if (target && isTableNode(target)) {
+        const curComments = getEffectiveShowComments(target.data);
+        const nextComments = !curComments;
+        const hasAnyComment = Boolean(
+          target.data.entity.comment?.trim() ||
+            target.data.entity.columns.some((c) => Boolean(c.comment?.trim())),
+        );
+        if (nextComments && !hasAnyComment) {
+          toast.info(
+            `表「${target.data.entity.table}」当前快照中没有表/字段注释（可在数据库补充 COMMENT 后点顶部「从库刷新」）`,
+          );
+          return;
+        }
+      }
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId || !isTableNode(n)) return n;
+          const curComments = getEffectiveShowComments(n.data);
+          const nextComments = !curComments;
+          const nextCommentsOverride = nextComments === showCommentsRef.current ? undefined : nextComments;
+          const isTempExpanded =
+            (n.data.compactOverride === false && compactColumnsRef.current) ||
+            (nextCommentsOverride === true && !showCommentsRef.current);
+          return {
+            ...n,
+            zIndex: isTempExpanded ? 30 : undefined,
+            data: {
+              ...n.data,
+              commentsOverride: nextCommentsOverride,
+            },
+          };
+        }),
+      );
+    },
+    [setNodes],
+  );
+
+  /** 一键清空全部单表临时全列/注释覆盖，恢复全局整洁视图 */
+  const handleResetSingleNodeOverrides = useCallback(() => {
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (!isTableNode(n)) return n;
+        if (n.data.compactOverride === undefined && n.data.commentsOverride === undefined && n.zIndex === undefined) {
+          return n;
+        }
+        return {
+          ...n,
+          zIndex: undefined,
+          data: {
+            ...n.data,
+            compactOverride: undefined,
+            commentsOverride: undefined,
+          },
+        };
+      }),
+    );
+  }, [setNodes]);
+
+  /** 切换画布全局布局锁（阅览防误拖模式） */
+  const handleToggleLayoutLock = useCallback(() => {
+    setLayoutLocked((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveDrawPreset(null);
+        setDrawDraftRect(null);
+        toast.info('已锁定画布布局（支持平移缩放、单表临时展开/看注释与用例聚光灯，防误拖误删）');
+      } else {
+        toast.info('已解锁画布布局，恢复自由拖拽与编辑');
+      }
+      return next;
+    });
     setDirty(true);
   }, []);
 
   /** 将当前框选的多个对象一键包入一个新的业务分组框 */
   const handleWrapSelectionInGroup = () => {
+    if (!guardLayoutUnlocked('创建分组框')) return;
     const targets = nodes.filter((n) => n.selected && !n.hidden && n.type !== 'groupZone');
     if (targets.length === 0) return;
+    pushUndoSnapshot('创建业务分组框');
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -757,6 +1508,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       },
     };
     setNodes((prev) => [groupNode, ...prev.map((n) => (n.selected ? { ...n, selected: false } : n))]);
+    registerNewNodesInActiveView([groupNode]);
     setSelectedAnnotationId(id);
     setSelectedEdgeId(null);
     setDirty(true);
@@ -894,12 +1646,32 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     [tab.connId, tab.database, tab.id],
   );
 
-  /** 安全将表节点（草稿表或实表）从当前画布移出，绝不删除数据库真实表；同步清理连线与分组 members */
+  /** 安全将表节点（草稿表或实表）从当前画布移出（默认二次确认，绝不删除数据库真实表；支持 Ctrl+Z 撤回） */
   const handleRemoveTableFromCanvas = useCallback(
-    (nodeId: string) => {
-      const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
+    async (nodeId: string, opts?: { skipConfirm?: boolean }) => {
+      const target = nodesRef.current.find((n) => n.id === nodeId && isTableNode(n));
       if (!target || !isTableNode(target)) return;
       const isDraft = Boolean(target.data.entity.is_draft);
+      if (!opts?.skipConfirm) {
+        if (!guardLayoutUnlocked(isDraft ? '删除草稿表' : '移出表节点')) return;
+        if (target.data.locked) {
+          toast.info(`表「${target.data.entity.table}」已锁定，请先解锁后再移出画布`);
+          return;
+        }
+        const relEdgeCount = edgesRef.current.filter(
+          (e) => e.source === nodeId || e.target === nodeId,
+        ).length;
+        const ok = await confirmAction({
+          title: isDraft ? '确认删除草稿表' : '确认移出画布',
+          message: isDraft
+            ? `确认删除离线草稿表「${target.data.entity.table}」吗？未落库的字段定义${relEdgeCount > 0 ? `及 ${relEdgeCount} 条关联连线` : ''}将被移除（删除后可用 Ctrl+Z 撤回）。`
+            : `确认将表「${target.data.entity.table}」移出当前画布吗？${relEdgeCount > 0 ? `将同时移除画布上关联的 ${relEdgeCount} 条连线。` : ''}（仅影响当前 ER 图，绝不删除数据库真实表；移出后可用 Ctrl+Z 撤回）`,
+          confirmText: isDraft ? '删除草稿表' : '移出画布',
+          danger: isDraft,
+        });
+        if (!ok) return;
+      }
+      pushUndoSnapshot(isDraft ? `删除草稿表 ${target.data.entity.table}` : `移出表 ${target.data.entity.table}`);
       setNodes((prev) =>
         prev
           .filter((n) => n.id !== nodeId)
@@ -917,20 +1689,81 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           }),
       );
       setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
+      setSavedViews((prev) =>
+        prev.map((v) => {
+          const nextIds = v.visibleNodeIds.filter((id) => id !== nodeId);
+          if (!v.positions || !(nodeId in v.positions)) {
+            return nextIds.length === v.visibleNodeIds.length ? v : { ...v, visibleNodeIds: nextIds };
+          }
+          const nextPos = { ...v.positions };
+          delete nextPos[nodeId];
+          return { ...v, visibleNodeIds: nextIds, positions: nextPos };
+        }),
+      );
+      if (nodeId in masterPositionsRef.current) {
+        const nextM = { ...masterPositionsRef.current };
+        delete nextM[nodeId];
+        masterPositionsRef.current = nextM;
+      }
       setRelatedSuggestion((cur) => (cur?.anchorNodeId === nodeId ? null : cur));
       setDirty(true);
       toast.success(
         isDraft
-          ? `已移除草稿表「${target.data.entity.table}」`
-          : `已将表「${target.data.entity.table}」移出画布（未影响数据库真实表）`,
+          ? `已移除草稿表「${target.data.entity.table}」（可 Ctrl+Z 撤回）`
+          : `已将表「${target.data.entity.table}」移出画布，未影响库表（可 Ctrl+Z 撤回）`,
       );
     },
-    [nodes, setEdges, setNodes],
+    [guardLayoutUnlocked, pushUndoSnapshot, setEdges, setNodes],
+  );
+
+  /** React Flow 键盘 Delete/Backspace 删元素前统一护栏：锁定拦截 + 删表二次确认 + 压入 Undo 栈 */
+  const handleBeforeDelete: OnBeforeDelete<ERCanvasNode, ERFlowEdge> = useCallback(
+    async ({ nodes: delNodes, edges: delEdges }) => {
+      if (layoutLockedRef.current) {
+        toast.info('当前已锁定画布布局，无法删除元素（点击顶部「已锁定」解锁后再编辑）');
+        return false;
+      }
+      const allowedNodes = delNodes.filter((n) => !n.data.locked);
+      const lockedSkipped = delNodes.length - allowedNodes.length;
+      const allowedEdges = delEdges.filter((e) => e.data?.origin !== 'fk');
+      if (allowedNodes.length === 0 && allowedEdges.length === 0) {
+        if (lockedSkipped > 0) {
+          toast.info('选中对象已锁定，请先解锁后再删除');
+        }
+        return false;
+      }
+      const delTables = allowedNodes.filter(isTableNode);
+      if (delTables.length > 0) {
+        const names = delTables
+          .slice(0, 3)
+          .map((t) => t.data.entity.table)
+          .join('、');
+        const suffix = delTables.length > 3 ? ` 等 ${delTables.length} 张表` : '';
+        const hasDraft = delTables.some((t) => t.data.entity.is_draft);
+        const ok = await confirmAction({
+          title: '确认移出画布',
+          message: `确认将「${names}」${suffix}移出当前画布吗？关联画布连线将一并移除（不删除数据库真实表；移出后可 Ctrl+Z 撤回）。`,
+          confirmText: '确认移出',
+          danger: hasDraft,
+        });
+        if (!ok) return false;
+      }
+      pushUndoSnapshot(
+        delTables.length > 0
+          ? `移出 ${delTables.length} 张表`
+          : allowedNodes.length > 0
+            ? `删除 ${allowedNodes.length} 个标注`
+            : `删除 ${allowedEdges.length} 条连线`,
+      );
+      return { nodes: allowedNodes, edges: allowedEdges };
+    },
+    [pushUndoSnapshot],
   );
 
   // 更新稳定事件处理器
   nodeHandlersRef.current = {
     onToggleCollapse: (nodeId: string) => {
+      pushUndoSnapshot('折叠/展开表卡片');
       setNodes((prev) =>
         prev.map((n) =>
           n.id === nodeId && isTableNode(n)
@@ -940,9 +1773,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       );
       setDirty(true);
     },
+    onToggleNodeCompact: handleToggleNodeCompact,
+    onToggleNodeComments: handleToggleNodeComments,
+    onToggleNodeLock: handleToggleNodeLock,
+    onUnbundleNode: handleUnbundleNode,
     onEditDraftTable: (nodeId: string) => {
+      if (!guardLayoutUnlocked('编辑草稿表')) return;
       const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
       if (!target || !isTableNode(target)) return;
+      if (target.data.locked) {
+        toast.info('该草稿表已锁定，请先解锁后再编辑');
+        return;
+      }
       setDraftModal({
         open: true,
         mode: 'edit',
@@ -952,6 +1794,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       });
     },
     onCloneTableAsDraft: (nodeId: string) => {
+      if (!guardLayoutUnlocked('克隆草稿表')) return;
       const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
       if (!target || !isTableNode(target)) return;
       // 克隆外部引用实表为草稿表时剥离 source_* 字段，自动归入当前主库设计态
@@ -970,7 +1813,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         initialAccentColor: target.data.accentColor,
       });
     },
-    onRemoveTableFromCanvas: handleRemoveTableFromCanvas,
+    onRemoveTableFromCanvas: (nodeId: string) => {
+      void handleRemoveTableFromCanvas(nodeId);
+    },
     onOpenTableData: (entity: ERNode) => {
       const scope = getEffectiveEntityScope(entity, tab.connId, tab.database, tab.driver);
       const targetConn = connById.get(scope.connId) ?? (scope.connId === tab.connId ? currentConn : null);
@@ -1024,7 +1869,60 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         }
       })();
     },
+    onOpenNodeScenarios: (nodeId: string) => {
+      // 表头场景角标快捷联动：若仅关联 1 个场景用例则直接展开并点亮聚光灯；多场景时按该表筛选列表
+      const tabState = useERScenarioStore.getState().tabs[tab.id];
+      const matched: string[] = [];
+      if (tabState) {
+        const { scenarios, topology } = tabState;
+        for (const sc of scenarios) {
+          let hit = false;
+          for (const b of sc.bindings ?? []) {
+            if (resolveCanvasTableNodeId(topology.tables, topology.primaryDatabase, topology.defaultSchema, b.target) === nodeId) {
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) {
+            for (const ds of sc.sample_datasets ?? []) {
+              if (resolveCanvasTableNodeId(topology.tables, topology.primaryDatabase, topology.defaultSchema, ds.table) === nodeId) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (!hit) {
+            for (const st of sc.steps ?? []) {
+              if ((st.focus_tables ?? []).some((ft) => resolveCanvasTableNodeId(topology.tables, topology.primaryDatabase, topology.defaultSchema, ft) === nodeId)) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit) matched.push(sc.id);
+        }
+      }
+      openScenarioDrawer(tab.id, {
+        tab: 'scenarios',
+        scenarioFilterNodeId: matched.length === 1 ? null : nodeId,
+        activeScenarioId: matched.length === 1 ? matched[0] : undefined,
+        inspectedNodeId: nodeId,
+      });
+    },
+    onOpenNodeInspector: (nodeId: string) => {
+      openScenarioDrawer(tab.id, {
+        tab: 'inspector',
+        inspectedNodeId: nodeId,
+      });
+    },
+    onNodeResizeStart: () => {
+      resizeBeforeSnapRef.current = cloneERHistorySnapshot(nodesRef.current, edgesRef.current, '调整表卡片宽度');
+    },
     onNodeResizeEnd: () => {
+      if (resizeBeforeSnapRef.current) {
+        pushUndoSnapshot('调整表卡片宽度', resizeBeforeSnapRef.current);
+        resizeBeforeSnapRef.current = null;
+      }
       setDirty(true);
     },
   };
@@ -1114,6 +2012,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const nextEdgeLabelMode: EdgeLabelMode = payload.options?.edgeLabelMode ?? 'compact';
       const nextNotation: ERNotationMode = payload.options?.notation === 'crowsfoot' ? 'crowsfoot' : 'arrow';
       const nextHideLegend = Boolean(payload.options?.hideLegend);
+      const nextLayoutLocked = Boolean(payload.options?.layoutLocked);
       const multiSchema = computeMultiSchema(payload.nodes);
       const defaultW = nextShowComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 
@@ -1124,19 +2023,25 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           rec.database || tab.database,
           rec.driver || tab.driver,
         );
+        const nodeLocked = Boolean(n.locked);
         return {
           id: n.id,
           type: 'tableEntity',
           position: n.position ?? { x: 40, y: 40 },
           style: { width: n.width && n.width >= 200 ? n.width : defaultW },
-          deletable: true,
+          draggable: !nextLayoutLocked && !nodeLocked,
+          deletable: !nextLayoutLocked && !nodeLocked,
           data: {
+            tabId: tab.id,
             entity: n.entity,
             highlighted: false,
             showComments: nextShowComments,
             showSchemaBadge: multiSchema,
             collapsed: Boolean(n.collapsed),
             compactColumns: nextCompactColumns,
+            locked: nodeLocked || undefined,
+            layoutLocked: nextLayoutLocked || undefined,
+            bundleId: n.bundleId || undefined,
             accentColor: n.accentColor,
             primaryConnId: rec.conn_id || tab.connId,
             linkedCols: [],
@@ -1147,7 +2052,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         };
       });
       const annotationNodes: ERAnnotationNode[] = (payload.annotations ?? []).map((item) =>
-        restoreAnnotationNode(item),
+        restoreAnnotationNode(item, nextLayoutLocked),
       );
       const flowEdges: ERFlowEdge[] = (payload.edges ?? []).map((e) => decorateFlowEdge(e));
 
@@ -1157,6 +2062,18 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setEdgeLabelMode(nextEdgeLabelMode);
       setNotation(nextNotation);
       setHideLegend(nextHideLegend);
+      setSavedViews(Array.isArray(payload.views) ? payload.views : []);
+      setActiveViewId(null);
+      const initMasterPos: Record<string, { x: number; y: number }> = {};
+      for (const n of flowNodes) {
+        initMasterPos[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      }
+      for (const a of annotationNodes) {
+        initMasterPos[a.id] = { x: Math.round(a.position.x), y: Math.round(a.position.y) };
+      }
+      masterPositionsRef.current = initMasterPos;
+      setLayoutLocked(nextLayoutLocked);
+      resetUndoHistory();
       setNodes([...annotationNodes.filter((a) => a.type === 'groupZone'), ...flowNodes, ...annotationNodes.filter((a) => a.type !== 'groupZone')]);
       setEdges(flowEdges);
       setSavedMeta({
@@ -1196,7 +2113,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         return;
       }
       const nodeMap = new Map<string, ERNode>();
-      for (const n of data.nodes) nodeMap.set(n.id, n);
+      let totalCols = 0;
+      for (const n of data.nodes) {
+        nodeMap.set(n.id, n);
+        totalCols += n.columns?.length ?? 0;
+      }
+      // 30+ 张表或总列数 ≥ 350 时默认自动开启「仅关键列」，保障首屏与缩放平移 60fps
+      const autoCompact = data.nodes.length >= 30 || totalCols >= 350;
       const fkEdges = buildFKEdgesFromDiagram(data.edges, nodeMap);
       const multiSchema = computeMultiSchema(data.nodes.map((entity) => ({ entity })));
 
@@ -1225,7 +2148,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           options: {
             showComments: true,
             hideIsolated: false,
-            compactColumns: false,
+            compactColumns: autoCompact,
             edgeLabelMode: 'compact',
           },
         };
@@ -1256,12 +2179,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         style: { width: DEFAULT_CARD_WIDTH_COMMENTS },
         deletable: true,
         data: {
+          tabId: tab.id,
           entity,
           highlighted: false,
           showComments: true,
           showSchemaBadge: multiSchema,
           collapsed: false,
-          compactColumns: false,
+          compactColumns: autoCompact,
           primaryConnId: tab.connId,
           linkedCols: [],
           activeEdgeCols: [],
@@ -1269,12 +2193,23 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           handlersRef: nodeHandlersRef,
         },
       }));
+      setCompactColumns(autoCompact);
+      setSavedViews([]);
+      setActiveViewId(null);
+      const freshMaster: Record<string, { x: number; y: number }> = {};
+      for (const n of flowNodes) {
+        freshMaster[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      }
+      masterPositionsRef.current = freshMaster;
       setNodes(flowNodes);
       setEdges(laidEdges);
       setSavedMeta(null);
       setDirty(false);
       setSelectedEdgeId(null);
       setSelectedAnnotationId(null);
+      if (autoCompact) {
+        toast.info(`当前包含 ${data.nodes.length} 张表，已自动开启「仅关键列」紧凑视图保障流畅浏览`);
+      }
     } finally {
       setLoading(false);
     }
@@ -1313,7 +2248,62 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.erDiagramId]);
 
-  /** 双通道无感热刷新（HTTP /mcp WS 推送 + 窗口焦点探测兼容 stdio 跨进程）：未编辑时自动平滑加载，有未保存改动时防覆盖提醒 */
+  /** 按需拉取当前已保存 ER 图的业务场景用例与实时防漂移报告 */
+  const fetchScenariosForDiagram = useCallback(
+    async (diagramId: string, updatedAtHint?: number) => {
+      if (!diagramId) {
+        setScenariosData(tab.id, '', [], null, 0);
+        return;
+      }
+      setScenarioLoading(tab.id, true);
+      const { data, error } = await apiClient.GET('/api/v1/schema/er/saved/{diagram_id}/scenarios', {
+        params: { path: { diagram_id: diagramId }, query: { include_detail: true } },
+      });
+      if (error || !data) {
+        setScenarioLoading(tab.id, false);
+        return;
+      }
+      setScenariosData(tab.id, diagramId, data.scenarios ?? [], data.validation ?? null, updatedAtHint);
+    },
+    [setScenarioLoading, setScenariosData, tab.id],
+  );
+
+  useEffect(() => {
+    void fetchScenariosForDiagram(savedMeta?.id ?? '');
+  }, [fetchScenariosForDiagram, savedMeta?.id]);
+
+  /** 仅在拓扑结构（表/列签名、边连接关系、库作用域）真变化时同步 Scenario Store，拖拽坐标 0 触发 */
+  const topologySig = useMemo(() => {
+    const tPart = nodes
+      .filter(isTableNode)
+      .map((n) => `${n.id}:${n.data.entity.columns.length}`)
+      .join('|');
+    const ePart = edges.map((e) => `${e.id}:${e.source}->${e.target}:${e.data?.origin ?? ''}`).join('|');
+    const aPart = nodes
+      .filter(isAnnotationNode)
+      .map((a) => `${a.id}:${a.type}`)
+      .join('|');
+    return `${savedMeta?.id ?? ''}::${tab.database ?? ''}::${tab.schema ?? ''}::${tPart}::${ePart}::${aPart}`;
+  }, [edges, nodes, savedMeta?.id, tab.database, tab.schema]);
+
+  useEffect(() => {
+    const curNodes = nodesRef.current;
+    const curEdges = edgesRef.current;
+    syncScenarioTopology(tab.id, savedMeta?.id ?? '', {
+      primaryDatabase: tab.database || '',
+      defaultSchema: tab.schema || '',
+      tables: curNodes.filter(isTableNode).map((n) => ({ id: n.id, entity: n.data.entity })),
+      edges: curEdges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        origin: e.data?.origin,
+      })),
+      annotations: curNodes.filter(isAnnotationNode).map((a) => ({ id: a.id, type: a.type })),
+    });
+  }, [savedMeta?.id, syncScenarioTopology, tab.database, tab.id, tab.schema, topologySig]);
+
+  /** 双通道无感热刷新（HTTP /mcp WS 推送 + 窗口焦点探测兼容 stdio 跨进程）：支持 scope="scenarios" 局部无打扰热更新 */
   const checkExternalRevisionRef = useRef<() => Promise<void>>(async () => {});
   checkExternalRevisionRef.current = async () => {
     if (!savedMeta?.id) return;
@@ -1321,6 +2311,10 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       params: { path: { diagram_id: savedMeta.id } },
     });
     if (error || !data) return;
+    const localScTs = useERScenarioStore.getState().tabs[tab.id]?.scenariosUpdatedAtMs ?? 0;
+    if ((data.scenarios_updated_at_ms ?? 0) > localScTs) {
+      void fetchScenariosForDiagram(savedMeta.id, data.scenarios_updated_at_ms);
+    }
     if (data.updated_at_ms > savedMeta.updatedAtMs) {
       if (!dirty) {
         applySavedRecord(data);
@@ -1334,8 +2328,14 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   useEffect(() => {
     if (!savedMeta?.id) return;
     const onWSUpdated = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ diagram_id?: string; updated_at_ms?: number }>).detail;
+      const detail = (
+        ev as CustomEvent<{ diagram_id?: string; scope?: string; updated_at_ms?: number }>
+      ).detail;
       if (!detail || detail.diagram_id !== savedMeta.id) return;
+      if (detail.scope === 'scenarios') {
+        void fetchScenariosForDiagram(savedMeta.id, detail.updated_at_ms);
+        return;
+      }
       if (detail.updated_at_ms && detail.updated_at_ms <= savedMeta.updatedAtMs) return;
       void checkExternalRevisionRef.current();
     };
@@ -1351,7 +2351,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [savedMeta?.id, savedMeta?.updatedAtMs]);
+  }, [fetchScenariosForDiagram, savedMeta?.id, savedMeta?.updatedAtMs]);
 
   /** 搜索高亮、显示备注、关键列模式、已连线字段与隐藏孤立表：原地更新样式/hidden，绝不重置已拖拽坐标与宽度 */
   useEffect(() => {
@@ -1401,12 +2401,67 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       nodes.filter(isTableNode).map((n) => ({ entity: n.data.entity })),
     );
 
+    const scenarioTextsByNode = new Map<string, string[]>();
+    if (q && scenariosInTab && scenariosInTab.length > 0) {
+      const tblRefs = nodes.filter(isTableNode).map((n) => ({ id: n.id, entity: n.data.entity }));
+      for (const sc of scenariosInTab) {
+        const label = [sc.title, ...(sc.tags ?? [])].join(' ');
+        for (const b of sc.bindings ?? []) {
+          const nid = resolveCanvasTableNodeId(tblRefs, tab.database || '', tab.schema || '', b.target);
+          if (nid) {
+            const arr = scenarioTextsByNode.get(nid) ?? [];
+            arr.push(label);
+            scenarioTextsByNode.set(nid, arr);
+          }
+        }
+      }
+    }
+
+    const activeViewObj = activeViewId ? savedViews.find((v) => v.id === activeViewId) ?? null : null;
+    const activeViewVisibleSet = activeViewObj
+      ? computeEffectiveViewVisibleSet(activeViewObj, nodes, edges)
+      : null;
+
     setNodes((prev) => {
       let changed = false;
+      const selectedBundleIds = new Set<string>();
+      for (const n of prev) {
+        if (n.selected && !n.hidden && n.data.bundleId) {
+          selectedBundleIds.add(n.data.bundleId);
+        }
+      }
       const next = prev.map((n) => {
-        if (!isTableNode(n)) return n;
-        const nextHighlighted = matchesSearch(n.data.entity, q);
-        const nextHidden = hideIsolated && edges.length > 0 && !connectedIds.has(n.id);
+        const nodeLocked = Boolean(n.data.locked);
+        const nextDraggable = !layoutLocked && !nodeLocked;
+        const nextDeletable = !layoutLocked && !nodeLocked;
+        const nextBundleHl = Boolean(n.data.bundleId && selectedBundleIds.has(n.data.bundleId) && !n.selected);
+        const hiddenByView = Boolean(activeViewVisibleSet && !activeViewVisibleSet.has(n.id));
+
+        if (!isTableNode(n)) {
+          if (
+            Boolean(n.hidden) === hiddenByView &&
+            Boolean(n.draggable ?? true) === nextDraggable &&
+            Boolean(n.deletable ?? true) === nextDeletable &&
+            Boolean(n.data.layoutLocked) === layoutLocked &&
+            Boolean(n.data.bundleHighlighted) === nextBundleHl
+          ) {
+            return n;
+          }
+          changed = true;
+          return {
+            ...n,
+            hidden: hiddenByView,
+            draggable: nextDraggable,
+            deletable: nextDeletable,
+            data: {
+              ...n.data,
+              layoutLocked,
+              bundleHighlighted: nextBundleHl,
+            },
+          } as ERCanvasNode;
+        }
+        const nextHighlighted = matchesSearch(n.data.entity, q, scenarioTextsByNode.get(n.id));
+        const nextHidden = hiddenByView || (hideIsolated && edges.length > 0 && !connectedIds.has(n.id));
         const effScope = getEffectiveEntityScope(n.data.entity, tab.connId, tab.database, tab.driver);
         const hasVisibleTargetConn = Boolean(
           effScope.connId && (connById.has(effScope.connId) || effScope.connId === tab.connId && currentConn),
@@ -1421,12 +2476,17 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           nextActiveCols.length === n.data.activeEdgeCols.length &&
           nextActiveCols.every((v, idx) => v === n.data.activeEdgeCols[idx]);
         if (
+          n.data.tabId === tab.id &&
           n.data.highlighted === nextHighlighted &&
           n.data.showComments === showComments &&
           n.data.showSchemaBadge === multiSchema &&
           n.data.compactColumns === compactColumns &&
           n.data.primaryConnId === tab.connId &&
           n.data.canQuickOpen === nextCanQuickOpen &&
+          Boolean(n.data.layoutLocked) === layoutLocked &&
+          Boolean(n.data.bundleHighlighted) === nextBundleHl &&
+          Boolean(n.draggable ?? true) === nextDraggable &&
+          Boolean(n.deletable ?? true) === nextDeletable &&
           sameLinked &&
           sameActive &&
           Boolean(n.hidden) === nextHidden
@@ -1437,12 +2497,17 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         return {
           ...n,
           hidden: nextHidden,
+          draggable: nextDraggable,
+          deletable: nextDeletable,
           data: {
             ...n.data,
+            tabId: tab.id,
             highlighted: nextHighlighted,
             showComments,
             showSchemaBadge: multiSchema,
             compactColumns,
+            layoutLocked,
+            bundleHighlighted: nextBundleHl,
             primaryConnId: tab.connId,
             linkedCols: nextLinked,
             activeEdgeCols: nextActiveCols,
@@ -1452,14 +2517,43 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       });
       return changed ? next : prev;
     });
-  }, [search, showComments, hideIsolated, compactColumns, selectedEdgeId, currentConn, connById, tab.connId, tab.database, tab.driver, edges, nodes.length, setNodes]);
+  }, [search, showComments, hideIsolated, compactColumns, layoutLocked, activeViewId, savedViews, selectedEdgeId, selectedAnnotationId, currentConn, connById, tab.connId, tab.database, tab.schema, tab.driver, tab.id, scenariosInTab, edges, nodes.length, setNodes]);
 
-  /** 折叠态或关键列模式变更时，自动将受影响边的 Handle 柔和收拢到表头或还原回精准字段锚点 */
+  /** 选中节点变化时同步同组合 (bundleId) 共振高亮 */
+  const selectionBundleSig = useMemo(
+    () =>
+      nodes
+        .filter((n) => n.selected && n.data.bundleId)
+        .map((n) => `${n.id}:${n.data.bundleId}`)
+        .join('|'),
+    [nodes],
+  );
+  useEffect(() => {
+    const activeBids = new Set<string>();
+    for (const n of nodesRef.current) {
+      if (n.selected && !n.hidden && n.data.bundleId) activeBids.add(n.data.bundleId);
+    }
+    setNodes((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        const shouldHl = Boolean(n.data.bundleId && activeBids.has(n.data.bundleId) && !n.selected);
+        if (Boolean(n.data.bundleHighlighted) === shouldHl) return n;
+        changed = true;
+        return { ...n, data: { ...n.data, bundleHighlighted: shouldHl } } as ERCanvasNode;
+      });
+      return changed ? next : prev;
+    });
+  }, [selectionBundleSig, setNodes]);
+
+  /** 折叠态或关键列模式（含单表临时覆盖）变更时，自动将受影响边的 Handle 柔和收拢到表头或还原回精准字段锚点 */
   const collapseSignature = useMemo(
     () =>
       nodes
         .filter(isTableNode)
-        .map((n) => `${n.id}:${n.data.collapsed ? 1 : 0}:${n.data.compactColumns ? 1 : 0}`)
+        .map(
+          (n) =>
+            `${n.id}:${n.data.collapsed ? 1 : 0}:${getEffectiveCompact(n.data) ? 1 : 0}:${getEffectiveShowComments(n.data) ? 1 : 0}`,
+        )
         .join('|'),
     [nodes],
   );
@@ -1497,6 +2591,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       toast.info('当前画布尚无表节点，可直接从左侧对象树拖拽表进入画布');
       return;
     }
+    const beforeSnap = cloneERHistorySnapshot(nodesRef.current, edgesRef.current, '从库刷新表结构');
     setSyncing(true);
     try {
       // 按实际来源 (connId::database) 分组，仅刷新画布上已有表
@@ -1588,18 +2683,33 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       let updatedReal = 0;
       let promotedDraft = 0;
       let keptDraft = 0;
+      let syncedCommentCount = 0;
+      let preservedTagCount = 0;
 
       const nextTableNodes: TableFlowNode[] = curTableNodes.map((tn) => {
-        const fresh = refreshedByOldId.get(tn.id);
-        if (fresh) {
+        const freshRaw = refreshedByOldId.get(tn.id);
+        if (freshRaw) {
           if (tn.data.entity.is_draft) promotedDraft++;
           else updatedReal++;
-          if (fresh.id !== tn.id) idRemap.set(tn.id, fresh.id);
+          if (freshRaw.id !== tn.id) idRemap.set(tn.id, freshRaw.id);
+          // 无损继承旧列上的安全语义徽标（semantic_tags），防止刷新清空密文/盲索引/脱敏/业务键标注
+          const { columns: mergedCols, preservedCount } = preserveColumnSemanticTags(
+            tn.data.entity.columns,
+            freshRaw.columns,
+          );
+          preservedTagCount += preservedCount;
+          const fresh: ERNode = { ...freshRaw, columns: mergedCols };
+          if ((fresh.comment ?? '').trim()) syncedCommentCount++;
+          for (const col of fresh.columns) {
+            if ((col.comment ?? '').trim()) syncedCommentCount++;
+          }
           const effSc = getEffectiveEntityScope(fresh, tab.connId, tab.database, tab.driver);
+          const canMutate = !layoutLockedRef.current && !Boolean(tn.data.locked);
           return {
             ...tn,
             id: fresh.id,
-            deletable: true,
+            draggable: canMutate,
+            deletable: canMutate,
             data: {
               ...tn.data,
               entity: fresh,
@@ -1613,6 +2723,21 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         }
         return tn;
       });
+
+      const refreshedTotal = updatedReal + promotedDraft;
+      if (refreshedTotal === 0) {
+        if (missingCandidates.length > 0) {
+          setMissingProtectItems(missingCandidates);
+          setMissingProtectOpen(true);
+        } else {
+          toast.info(
+            skippedExtCount > 0
+              ? `未能刷新任何表（${skippedExtCount} 张外部引用表当前离线或无权限）`
+              : '未检测到可从库刷新的表',
+          );
+        }
+        return;
+      }
 
       const multiSchema = computeMultiSchema(nextTableNodes.map((n) => ({ entity: n.data.entity })));
       const finalTableNodes = nextTableNodes.map((n) => ({
@@ -1634,7 +2759,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         return a;
       });
 
-      const preservedNonFkEdges = edges
+      const remappedNonFkEdges = edges
         .filter((e) => e.data?.origin !== 'fk')
         .map((e) => ({
           ...e,
@@ -1642,7 +2767,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           target: idRemap.get(e.target) ?? e.target,
         }));
 
-      // 基于最新 ERNode.foreign_keys 内存重算全部同源物理外键蓝线
+      // 基于最新 ERNode.foreign_keys 内存重算全部同源物理外键蓝线，并自动剔除已被真实外键覆盖的 planned_fk 防双线重叠
       const freshFkEdges = stitchPhysicalFKEdgesForCanvas(
         finalTableNodes,
         tab.connId,
@@ -1650,7 +2775,32 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         tab.driver,
         [],
       );
+      const { edges: preservedNonFkEdges, removedCount: dedupedPlannedFk } =
+        dedupePlannedFkEdgesCoveredByRealFk(freshFkEdges, remappedNonFkEdges);
 
+      if (idRemap.size > 0) {
+        const nextM = { ...masterPositionsRef.current };
+        for (const [oldId, newId] of idRemap.entries()) {
+          if (oldId in nextM) {
+            nextM[newId] = nextM[oldId]!;
+            delete nextM[oldId];
+          }
+        }
+        masterPositionsRef.current = nextM;
+        setSavedViews((prev) =>
+          prev.map((v) => {
+            const nextIds = Array.from(new Set(v.visibleNodeIds.map((id) => idRemap.get(id) ?? id)));
+            const nextPos = v.positions
+              ? Object.fromEntries(
+                  Object.entries(v.positions).map(([k, pos]) => [idRemap.get(k) ?? k, pos]),
+                )
+              : undefined;
+            return { ...v, visibleNodeIds: nextIds, positions: nextPos };
+          }),
+        );
+      }
+
+      pushUndoSnapshot('从库刷新表结构', beforeSnap);
       setNodes([
         ...nextAnnotations.filter((a) => a.type === 'groupZone'),
         ...finalTableNodes,
@@ -1661,9 +2811,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
       const parts = [`更新 ${updatedReal} 张实表`];
       if (promotedDraft > 0) parts.push(`转正 ${promotedDraft} 张草稿表`);
+      if (syncedCommentCount > 0) parts.push(`同步 ${syncedCommentCount} 条表/列注释`);
+      if (preservedTagCount > 0) parts.push(`保留 ${preservedTagCount} 个安全徽标`);
+      if (dedupedPlannedFk > 0) parts.push(`合并 ${dedupedPlannedFk} 条已落库规划外键`);
       if (keptDraft > 0) parts.push(`保留 ${keptDraft} 张未建草稿表`);
       if (skippedExtCount > 0) parts.push(`跳过 ${skippedExtCount} 张离线/无权外来表`);
-      toast.success(`已从库刷新画布已有表（${parts.join(' · ')}）`);
+      toast.success(`从库刷新完成（${parts.join(' · ')}），点击「保存」即可写入快照`);
 
       if (missingCandidates.length > 0) {
         setMissingProtectItems(missingCandidates);
@@ -1683,6 +2836,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     for (const [id, act] of Object.entries(actions)) {
       if (act === 'remove') removeIds.add(id);
       else if (act === 'convert_draft') convertDraftIds.add(id);
+    }
+    if (removeIds.size > 0 || convertDraftIds.size > 0) {
+      pushUndoSnapshot('处置库中缺失表');
     }
     setNodes((prev) =>
       prev
@@ -1805,6 +2961,11 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       }
       if (newFlowNodes.length === 0) return existingTableNodes;
 
+      pushUndoSnapshot(
+        newFlowNodes.length === 1
+          ? `引入表 ${newFlowNodes[0]!.data.entity.table}`
+          : `引入 ${newFlowNodes.length} 张表到画布`,
+      );
       const allTableNodes = [...existingTableNodes, ...newFlowNodes];
       const multiSchema = computeMultiSchema(allTableNodes.map((n) => ({ entity: n.data.entity })));
 
@@ -1828,6 +2989,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         }));
         return [...updatedPrev, ...annotatedNew];
       });
+      registerNewNodesInActiveView(newFlowNodes);
 
       const stitchedFks = stitchPhysicalFKEdgesForCanvas(
         allTableNodes,
@@ -1842,7 +3004,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setDirty(true);
       return allTableNodes;
     },
-    [compactColumns, connById, edges, nodes, setEdges, setNodes, showComments],
+    [compactColumns, connById, edges, nodes, pushUndoSnapshot, registerNewNodesInActiveView, setEdges, setNodes, showComments],
   );
 
   /** 处理从左侧树拖拽单张表/分区子表到 ER 画布（含空白图自动吸附、去重居中定位、双向外键缝合与非阻塞关联表发现） */
@@ -2266,9 +3428,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   /** 手工拖拽创建新连线（支持 Shift+拖线自动追加到两表已有自定义连线中形成复合字段关联） */
   const handleConnect = useCallback(
     (conn: Connection) => {
+      if (!guardLayoutUnlocked('创建连线')) return;
       if (!conn.source || !conn.target) return;
-      const srcNode = nodes.find((n) => n.id === conn.source);
-      const tgtNode = nodes.find((n) => n.id === conn.target);
+      pushUndoSnapshot('新建关系连线');
+      const curNodes = nodesRef.current;
+      const curEdges = edgesRef.current;
+      const srcNode = curNodes.find((n) => n.id === conn.source);
+      const tgtNode = curNodes.find((n) => n.id === conn.target);
       const involvesAnnotation = isAnnotationNode(srcNode) || isAnnotationNode(tgtNode);
 
       const srcCol = parseHandleColumn(conn.sourceHandle);
@@ -2276,7 +3442,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
       // 按住 Shift 从表列拖向已有同向自定义连线的目标表 → 自动合并为复合多字段映射，避免产生多余重叠线
       if (!involvesAnnotation && shiftPressedRef.current && (srcCol || tgtCol)) {
-        const existing = edges.find(
+        const existing = curEdges.find(
           (e) => e.source === conn.source && e.target === conn.target && e.data?.origin === 'custom',
         );
         if (existing) {
@@ -2338,20 +3504,23 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setSelectedEdgeId(id);
       setDirty(true);
     },
-    [edges, nodes, setEdges],
+    [setEdges],
   );
 
   /** 拖拽自定义/批注连线两端箭头重新吸附到其他字段或节点（免删重连） */
   const handleReconnect: OnReconnect<ERFlowEdge> = useCallback(
     (oldEdge, newConn) => {
+      if (!guardLayoutUnlocked('重连连线')) return;
       if (oldEdge.data?.origin === 'fk') return;
       if (!newConn.source || !newConn.target) return;
+      pushUndoSnapshot('调整连线端点');
       setEdges((prev) => {
+        const curNodes = nodesRef.current;
         const updatedList = reconnectEdge(oldEdge, newConn, prev);
         return updatedList.map((e) => {
           if (e.id !== oldEdge.id) return e;
-          const srcNode = nodes.find((n) => n.id === e.source);
-          const tgtNode = nodes.find((n) => n.id === e.target);
+          const srcNode = curNodes.find((n) => n.id === e.source);
+          const tgtNode = curNodes.find((n) => n.id === e.target);
           const involvesAnno = isAnnotationNode(srcNode) || isAnnotationNode(tgtNode);
           if (involvesAnno) {
             return decorateFlowEdge({
@@ -2390,11 +3559,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       setSelectedEdgeId(oldEdge.id);
       setDirty(true);
     },
-    [nodes, setEdges],
+    [setEdges],
   );
 
   /** 一键将当前选中连线与同方向同对表的其余自定义连线合并为 1 条复合字段连线 */
   const handleMergeSamePairEdges = () => {
+    if (!guardLayoutUnlocked('合并连线')) return;
     if (!selectedEdge || selectedEdge.data?.origin !== 'custom') return;
     const sameList = edges.filter(
       (e) =>
@@ -2403,6 +3573,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         e.data?.origin === 'custom',
     );
     if (sameList.length <= 1) return;
+    pushUndoSnapshot('合并复合连线');
 
     const mergedPairs: ColumnPair[] = [];
     const seen = new Set<string>();
@@ -2445,13 +3616,35 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     toast.success(`已合并 ${sameList.length} 条同类连线为 1 条复合关联（共 ${mergedPairs.length} 组字段）`);
   };
 
-  /** 计算渲染期边列表：自动错峰、注入线标模式与页签隔离的箭头/鸦足 Marker */
+  /** 签名稳定化的 entityById 映射：仅在表集合或列/索引结构变化时更新，拖动节点坐标时保持引用恒定 */
+  const entityStructSig = useMemo(
+    () =>
+      nodes
+        .filter(isTableNode)
+        .map(
+          (n) =>
+            `${n.id}:${n.data.entity.columns.length}:${n.data.entity.indexes?.length ?? 0}:${n.data.entity.columns
+              .filter((c) => c.is_primary_key || c.unique)
+              .map((c) => c.name)
+              .join(',')}`,
+        )
+        .join('|'),
+    [nodes],
+  );
+  const stableEntityMapRef = useRef<Map<string, ERNode>>(new Map());
+  const stableEntityById = useMemo(() => {
+    const m = new Map<string, ERNode>();
+    for (const n of nodesRef.current) {
+      if (isTableNode(n)) m.set(n.id, n.data.entity);
+    }
+    stableEntityMapRef.current = m;
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entityStructSig]);
+
+  /** 计算渲染期边列表：与节点拖拽 position 完全解耦，拖动期间 0 重算 */
   const renderedEdges = useMemo(() => {
     const groups = new Map<string, string[]>();
-    const entityById = new Map<string, ERNode>();
-    for (const n of nodes) {
-      if (isTableNode(n)) entityById.set(n.id, n.data.entity);
-    }
     for (const e of edges) {
       if (e.hidden) continue;
       const pairKey = [e.source, e.target].sort().join('::');
@@ -2465,7 +3658,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const pairIndex = Math.max(0, arr.indexOf(e.id));
       const pairCount = arr.length;
       const isSel = e.id === selectedEdgeId;
-      const markers = resolveEdgeMarkerIds(e, tab.id, notation, entityById.get(e.source));
+      const markers = resolveEdgeMarkerIds(e, tab.id, notation, stableEntityById.get(e.source));
       return {
         ...e,
         type: 'erRelation',
@@ -2484,7 +3677,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         },
       } as ERFlowEdge;
     });
-  }, [edges, edgeLabelMode, notation, nodes, selectedEdgeId, tab.id]);
+  }, [edges, edgeLabelMode, notation, stableEntityById, selectedEdgeId, tab.id]);
 
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
@@ -2554,6 +3747,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
   /** 打开「+ 新增关系连线」弹窗 */
   const openAddEdgeModal = () => {
+    if (!guardLayoutUnlocked('新增连线')) return;
     const tblNodes = nodes.filter(isTableNode);
     if (tblNodes.length === 0) return;
     const first = tblNodes[0]!;
@@ -2577,11 +3771,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   const handleConfirmAddEdge = () => {
+    if (!guardLayoutUnlocked('创建连线')) return;
     const { sourceId, targetId, pairs, cardinality, note } = addEdgeModal;
     if (!sourceId || !targetId) {
       toast.warning('请选择源表和目标表');
       return;
     }
+    pushUndoSnapshot('新增自定义连线');
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const edgeData = normalizeEdgePairsData(
@@ -2873,9 +4069,11 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   const deleteSelectedCustomEdge = () => {
+    if (!guardLayoutUnlocked('删除连线')) return;
     if (!selectedEdgeId) return;
     const target = edges.find((e) => e.id === selectedEdgeId);
     if (!target || target.data?.origin === 'fk') return;
+    pushUndoSnapshot('删除连线');
     setEdges((prev) => prev.filter((e) => e.id !== selectedEdgeId));
     setSelectedEdgeId(null);
     setDirty(true);
@@ -2883,7 +4081,9 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
 
   /** 复制当前选中的标注元件（向右下方轻微错位放置） */
   const duplicateSelectedAnnotation = () => {
+    if (!guardLayoutUnlocked('复制标注')) return;
     if (!selectedAnnotation) return;
+    pushUndoSnapshot('复制标注元件');
     const { width, height } = getAnnotationBounds(selectedAnnotation);
     const id = `anno-${selectedAnnotation.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const cloned = {
@@ -2898,40 +4098,118 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         selectedAnnotation.type === 'groupZone'
           ? { width, height, pointerEvents: 'none' as const }
           : { width, height },
+      draggable: !layoutLocked,
+      deletable: !layoutLocked,
       selected: true,
-      data: { ...selectedAnnotation.data },
+      data: { ...selectedAnnotation.data, locked: undefined, bundleId: undefined },
     } as ERAnnotationNode;
     setNodes((prev) => [
       ...prev.map((n) => (n.selected ? { ...n, selected: false } : n)),
       cloned,
     ]);
+    registerNewNodesInActiveView([cloned]);
     setSelectedAnnotationId(id);
     setDirty(true);
   };
 
   /** 删除当前选中的标注元件（绝不影响框内的物理表节点） */
   const deleteSelectedAnnotation = () => {
+    if (!guardLayoutUnlocked('删除标注')) return;
     if (!selectedAnnotationId) return;
+    const target = nodes.find((n) => n.id === selectedAnnotationId);
+    if (target?.data.locked) {
+      toast.info('该标注元件已锁定，请先解锁后再删除');
+      return;
+    }
+    pushUndoSnapshot('删除标注元件');
     setNodes((prev) => prev.filter((n) => n.id !== selectedAnnotationId));
     setEdges((prev) => prev.filter((e) => e.source !== selectedAnnotationId && e.target !== selectedAnnotationId));
     setSelectedAnnotationId(null);
     setDirty(true);
   };
 
-  /** 序列化当前画布的统一助手（保存、后端排布与后端导出全部共用此单一源，彻底消灭前后端漂移） */
-  const buildCurrentPayload = useCallback((): SavedERPayload => {
-    return serializeCanvasToPayload(nodes, edges, {
-      showComments,
-      hideIsolated,
-      compactColumns,
-      edgeLabelMode,
-      notation,
-      hideLegend,
-    });
-  }, [compactColumns, edgeLabelMode, edges, hideIsolated, hideLegend, nodes, notation, showComments]);
+  /**
+   * 落盘专用全量序列化（严格双轨坐标不变量）：
+   * - nodes[].position / annotations[].position 永远写入全量主视图坐标（绝不让子视图拖动覆盖主坐标）；
+   * - 同时把当前激活子视图的实时坐标同步进 views[].positions。
+   */
+  const buildMasterPayloadForSave = useCallback((): SavedERPayload => {
+    const curNodes = nodesRef.current;
+    const curEdges = edgesRef.current;
+    const curViewId = activeViewIdRef.current;
+    let syncedViews = savedViewsRef.current;
+    let masterPos = masterPositionsRef.current;
+
+    if (!curViewId) {
+      const nextMaster: Record<string, { x: number; y: number }> = { ...masterPos };
+      for (const n of curNodes) {
+        nextMaster[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      }
+      masterPositionsRef.current = nextMaster;
+      masterPos = nextMaster;
+    } else {
+      syncedViews = syncedViews.map((v) => {
+        if (v.id !== curViewId) return v;
+        const nextPos: Record<string, { x: number; y: number }> = { ...(v.positions ?? {}) };
+        for (const n of curNodes) {
+          if (!n.hidden) {
+            nextPos[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+          }
+        }
+        return { ...v, positions: nextPos };
+      });
+    }
+
+    return serializeCanvasToPayload(
+      curNodes,
+      curEdges,
+      {
+        showComments,
+        hideIsolated,
+        compactColumns,
+        edgeLabelMode,
+        notation,
+        hideLegend,
+        layoutLocked,
+      },
+      {
+        overridePositions: curViewId ? masterPos : undefined,
+        views: syncedViews,
+      },
+    );
+  }, [compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
+
+  /**
+   * 导出 / 自动排布 / 实时规范体检专用序列化：
+   * - 全量态下导出全部节点；
+   * - 子视图激活态下仅过滤出当前子视图可见节点与内部边，并使用子视图当前实时坐标（绝不导出隐藏表或打乱主图）。
+   */
+  const buildActiveViewPayloadForRender = useCallback((): SavedERPayload => {
+    const curNodes = nodesRef.current;
+    const curEdges = edgesRef.current;
+    const curViewId = activeViewIdRef.current;
+    const activeView = curViewId ? savedViewsRef.current.find((v) => v.id === curViewId) ?? null : null;
+    const onlyVisibleIds = activeView ? computeEffectiveViewVisibleSet(activeView, curNodes, curEdges) : undefined;
+    return serializeCanvasToPayload(
+      curNodes,
+      curEdges,
+      {
+        showComments,
+        hideIsolated,
+        compactColumns,
+        edgeLabelMode,
+        notation,
+        hideLegend,
+        layoutLocked,
+      },
+      { onlyVisibleIds },
+    );
+  }, [compactColumns, edgeLabelMode, hideIsolated, hideLegend, layoutLocked, notation, showComments]);
 
   /** 离线新建 / 编辑 / 克隆草稿表确认回调 */
   const handleConfirmDraftTable = (result: DraftTableEditorResult) => {
+    if (!guardLayoutUnlocked('保存草稿表')) return;
+    pushUndoSnapshot(draftModal.mode === 'edit' ? `编辑草稿表 ${result.entity.table}` : `新增草稿表 ${result.entity.table}`);
     const { entity, accentColor } = result;
     const defaultW = showComments ? DEFAULT_CARD_WIDTH_COMMENTS : DEFAULT_CARD_WIDTH_COMPACT;
 
@@ -2976,6 +4254,29 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             source: e.source === oldId ? newId : e.source,
             target: e.target === oldId ? newId : e.target,
           })),
+        );
+        // 同步重映射主视图坐标和子视图可见清单/坐标中的旧草稿表 ID
+        if (masterPositionsRef.current[oldId]) {
+          const nextMaster = { ...masterPositionsRef.current };
+          nextMaster[newId] = nextMaster[oldId]!;
+          delete nextMaster[oldId];
+          masterPositionsRef.current = nextMaster;
+        }
+        setSavedViews((prev) =>
+          prev.map((v) => {
+            const hasInVisible = v.visibleNodeIds.includes(oldId);
+            const hasInPos = Boolean(v.positions?.[oldId]);
+            if (!hasInVisible && !hasInPos) return v;
+            const nextVisible = hasInVisible
+              ? Array.from(new Set(v.visibleNodeIds.map((id) => (id === oldId ? newId : id))))
+              : v.visibleNodeIds;
+            let nextPositions = v.positions;
+            if (hasInPos && v.positions) {
+              nextPositions = { ...v.positions, [newId]: v.positions[oldId]! };
+              delete nextPositions[oldId];
+            }
+            return { ...v, visibleNodeIds: nextVisible, positions: nextPositions };
+          }),
         );
       }
       setDirty(true);
@@ -3037,6 +4338,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         isTableNode(n) ? { ...n, data: { ...n.data, showSchemaBadge: multiSchema } } : n,
       );
     });
+    registerNewNodesInActiveView([newNode]);
     setSelectedEdgeId(null);
     setSelectedAnnotationId(null);
     setDirty(true);
@@ -3044,6 +4346,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   const handleSetTableAccent = (nodeId: string, accentColor?: TableAccentColorKey) => {
+    pushUndoSnapshot('修改表头色标');
     setNodes((prev) =>
       prev.map((n) =>
         n.id === nodeId && isTableNode(n)
@@ -3055,26 +4358,25 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
   };
 
   const handleDeleteDraftTable = (nodeId: string) => {
-    const target = nodes.find((n) => n.id === nodeId && isTableNode(n));
-    if (!target || !isTableNode(target) || !target.data.entity.is_draft) return;
-    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
-    setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
-    setDirty(true);
-    toast.success(`已移除草稿表「${target.data.entity.table}」`);
+    void handleRemoveTableFromCanvas(nodeId);
   };
 
   const handleAlignSelection = (op: ERAlignOperation) => {
+    if (!guardLayoutUnlocked('对齐分布')) return;
+    pushUndoSnapshot('多选对齐/分布');
     setNodes((prev) => alignOrDistributeCanvasNodes(prev, op, showComments));
     setDirty(true);
   };
 
-  /** 调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 最优锚点），彻底替代前端简陋网格 */
+  /** 调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 最优锚点）；子视图态下仅重排当前可见节点绝不打乱全量主画布 */
   const handleRelayout = async () => {
+    if (!guardLayoutUnlocked('自动排布')) return;
     const tblNodes = nodes.filter(isTableNode);
     if (tblNodes.length === 0 || relayouting) return;
+    const beforeSnap = cloneERHistorySnapshot(nodes, edges, '智能自动排布', captureCurrentViewMeta());
     setRelayouting(true);
     try {
-      const payload = buildCurrentPayload();
+      const payload = buildActiveViewPayloadForRender();
       const { data, error } = await apiClient.POST('/api/v1/schema/er/layout', {
         body: { mode: 'auto', payload: payload as never },
       });
@@ -3082,6 +4384,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         toast.error('后端自动排布失败', extractApiError(error));
         return;
       }
+      pushUndoSnapshot('智能自动排布', beforeSnap);
       const nextNodePos = new Map((data.payload.nodes ?? []).map((n) => [n.id, n.position]));
       const nextAnnoMap = new Map(
         (data.payload.annotations ?? []).map((a) => [a.id, a]),
@@ -3113,6 +4416,24 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           return n;
         }),
       );
+      // 同步排布后坐标回对应的双轨坐标存储
+      const curViewId = activeViewIdRef.current;
+      if (!curViewId) {
+        const nextM = { ...masterPositionsRef.current };
+        for (const [nid, pos] of nextNodePos.entries()) nextM[nid] = { x: Math.round(pos.x), y: Math.round(pos.y) };
+        for (const [aid, ann] of nextAnnoMap.entries()) nextM[aid] = { x: Math.round(ann.position.x), y: Math.round(ann.position.y) };
+        masterPositionsRef.current = nextM;
+      } else {
+        setSavedViews((prev) =>
+          prev.map((v) => {
+            if (v.id !== curViewId) return v;
+            const nextPos = { ...(v.positions ?? {}) };
+            for (const [nid, pos] of nextNodePos.entries()) nextPos[nid] = { x: Math.round(pos.x), y: Math.round(pos.y) };
+            for (const [aid, ann] of nextAnnoMap.entries()) nextPos[aid] = { x: Math.round(ann.position.x), y: Math.round(ann.position.y) };
+            return { ...v, positions: nextPos };
+          }),
+        );
+      }
       setEdges((prev) =>
         prev.map((e) => {
           const h = nextEdgeHandles.get(e.id);
@@ -3120,20 +4441,26 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         }),
       );
       setDirty(true);
-      toast.success('已完成后端智能分层排布');
+      toast.success(curViewId ? '已完成当前子视图智能排布（主画布坐标不受影响）' : '已完成后端智能分层排布');
     } finally {
       setRelayouting(false);
     }
   };
 
-  /** 序列化当前画布（含业务分组框/泳道/枚举卡/色标/记法等全量字段）并发往后端 SQLite 持久化 */
-  const persistDiagram = async (id: string | undefined, name: string, description: string) => {
+  /** 序列化当前画布（含业务分组框/泳道/枚举卡/色标/记法/多子视图等全量字段）并发往后端 SQLite 持久化 */
+  const persistDiagram = async (
+    id: string | undefined,
+    name: string,
+    description: string,
+    cloneScenariosFromId?: string,
+  ) => {
     const tblNodes = nodes.filter(isTableNode);
-    const payload = buildCurrentPayload();
+    const payload = buildMasterPayloadForSave();
 
     const { data, error } = await apiClient.POST('/api/v1/schema/er/saved', {
       body: {
         id: id || undefined,
+        clone_scenarios_from_id: !id && cloneScenariosFromId ? cloneScenariosFromId : undefined,
         expected_updated_at_ms: id && savedMeta?.id === id ? savedMeta.updatedAtMs : undefined,
         name: name.trim(),
         description: description.trim() || undefined,
@@ -3182,6 +4509,110 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     setSaveDialog({ open: true, saveAs: false, name: defaultName, description: '', saving: false });
   };
 
+  /** 从右侧用例/规范体检抽屉点击 [[table.col]] 或告警项时：跨子视图自动切回全量、展开折叠表、飞镜平滑居中并脉冲闪烁目标字段 */
+  const handleFlyToNodeAndColumn = useCallback(
+    (nodeId: string, column?: string) => {
+      const curNodes = nodesRef.current;
+      const target = curNodes.find((n) => n.id === nodeId && isTableNode(n)) as TableFlowNode | undefined;
+      if (!target) {
+        toast.warning(`画布中未找到节点 ${nodeId}`);
+        return;
+      }
+      // 若目标表不在当前激活子视图内，自动切回全量视图后再飞镜定位，防止对着空白区域闪烁
+      let targetPos = target.position;
+      if (activeViewIdRef.current && target.hidden) {
+        handleSwitchView(null);
+        targetPos = masterPositionsRef.current[nodeId] ?? target.position;
+      }
+      if (target.hidden && hideIsolated) {
+        setHideIsolated(false);
+      }
+      if (target.data.collapsed) {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === nodeId && isTableNode(n) ? { ...n, data: { ...n.data, collapsed: false } } : n,
+          ),
+        );
+      }
+      useERScenarioStore.getState().flashColumn(tab.id, nodeId, column || '');
+
+      const rf = rfInstanceRef.current;
+      if (rf) {
+        const w = getNodeActualWidth(target, showComments);
+        const h = getTableNodeApproxHeight(target, showComments);
+        const cx = targetPos.x + w / 2;
+        const cy = targetPos.y + Math.min(h / 2, 180);
+        const curZoom = rf.getZoom();
+        window.setTimeout(() => {
+          void rf.setCenter(cx, cy, {
+            zoom: Math.max(curZoom, 0.9),
+            duration: 340,
+          });
+        }, 40);
+      }
+    },
+    [handleSwitchView, hideIsolated, setNodes, showComments, tab.id],
+  );
+
+  /** 从用例 Markdown 代码块一键打开对应跨库/主库连接的新查询页签试跑 SQL */
+  const handleTryRunScenarioSQL = useCallback(
+    (sqlText: string, preferredTargetTable?: string) => {
+      let targetConnId = tab.connId;
+      let targetDb = tab.database;
+      let targetSchema = tab.schema;
+
+      if (preferredTargetTable) {
+        const tblRefs = nodesRef.current
+          .filter(isTableNode)
+          .map((n) => ({ id: n.id, entity: n.data.entity }));
+        const nid = resolveCanvasTableNodeId(
+          tblRefs,
+          tab.database || '',
+          tab.schema || '',
+          preferredTargetTable,
+        );
+        const hit = nid ? tblRefs.find((t) => t.id === nid) : undefined;
+        if (hit) {
+          const scope = getEffectiveEntityScope(hit.entity, tab.connId, tab.database, tab.driver);
+          if (scope.connId) targetConnId = scope.connId;
+          if (scope.database) targetDb = scope.database;
+          if (hit.entity.schema) targetSchema = hit.entity.schema;
+        }
+      }
+
+      const conn =
+        (targetConnId ? connById.get(targetConnId) : undefined) ??
+        (targetConnId === tab.connId ? currentConn : null);
+      if (!conn) {
+        openTextOutputTab('Scenario_SQL.sql', sqlText, 'sql');
+        toast.info('当前画布未绑定可用数据库连接，已在新文本页签打开 SQL');
+        return;
+      }
+      openNewQueryTab(conn, targetDb, targetSchema, sqlText);
+      toast.success(`已在连接「${conn.name}」打开查询页签，点击运行即可验证`);
+    },
+    [connById, currentConn, tab.connId, tab.database, tab.driver, tab.schema],
+  );
+
+  const drawerTableNodes = useMemo(
+    () => nodes.filter(isTableNode).map((n) => ({ id: n.id, entity: n.data.entity })),
+    [entityStructSig], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  const handleRequestSaveFirst = useCallback(() => {
+    const defaultName = [tab.database, tab.schema].filter(Boolean).join('.') || tab.connName || 'ER 关系图';
+    setSaveDialog({ open: true, saveAs: false, name: defaultName, description: '', saving: false });
+  }, [tab.connName, tab.database, tab.schema]);
+
+  const handleRefreshScenarios = useCallback(
+    async (tsHint?: number) => {
+      if (savedMeta?.id) {
+        await fetchScenariosForDiagram(savedMeta.id, tsHint);
+      }
+    },
+    [fetchScenariosForDiagram, savedMeta?.id],
+  );
+
   const handleClickSaveAs = () => {
     if (nodes.length === 0) return;
     const base = savedMeta?.name
@@ -3204,7 +4635,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     setSaveDialog((prev) => ({ ...prev, saving: true }));
     try {
       const targetId = saveDialog.saveAs ? undefined : savedMeta?.id;
-      const ok = await persistDiagram(targetId, saveDialog.name, saveDialog.description);
+      const cloneFrom = saveDialog.saveAs && savedMeta?.id ? savedMeta.id : undefined;
+      const ok = await persistDiagram(targetId, saveDialog.name, saveDialog.description, cloneFrom);
       if (ok) {
         setSaveDialog((prev) => ({ ...prev, open: false }));
       }
@@ -3381,10 +4813,12 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
       const existingEdgeIds = new Set(edges.map((e) => e.id));
       const appendedEdges = fkNew.filter((e) => !existingEdgeIds.has(e.id));
 
+      pushUndoSnapshot(`引入模式 ${pickedSchema} 的 ${appendedNodes.length} 张表`);
       setNodes((prev) => [
         ...prev.map((n) => (isTableNode(n) ? { ...n, data: { ...n.data, showSchemaBadge: true } } : n)),
         ...appendedNodes,
       ]);
+      registerNewNodesInActiveView(appendedNodes);
       if (appendedEdges.length > 0) {
         setEdges((prev) => [...prev, ...appendedEdges]);
       }
@@ -3396,16 +4830,22 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
-  /** 调用后端唯一无状态渲染端点（POST /api/v1/schema/er/render），未保存与编辑中画布均可实时导出最新产物 */
+  /** 调用后端唯一无状态渲染端点（POST /api/v1/schema/er/render），未保存、编辑中与子视图画布均可实时导出最新产物 */
   const renderViaBackend = async (opts: {
-    format: 'svg' | 'mermaid' | 'ddl' | 'markdown';
+    format: 'svg' | 'mermaid' | 'ddl' | 'markdown' | 'html' | 'xlsx' | 'docx';
     theme?: 'dark' | 'light';
     includeLegend?: boolean;
   }) => {
-    const baseName = savedMeta?.name || tab.schema || tab.database || 'er_diagram';
-    const payload = buildCurrentPayload();
+    const activeView = activeViewIdRef.current
+      ? savedViewsRef.current.find((v) => v.id === activeViewIdRef.current)
+      : null;
+    const baseNameRaw = savedMeta?.name || tab.schema || tab.database || 'er_diagram';
+    const baseName = activeView ? `${baseNameRaw}_${activeView.name}` : baseNameRaw;
+    const payload = buildActiveViewPayloadForRender();
+    const curScenarios = useERScenarioStore.getState().tabs[tab.id]?.scenarios ?? [];
     const { data, error } = await apiClient.POST('/api/v1/schema/er/render', {
       body: {
+        diagram_id: savedMeta?.id || undefined,
         name: baseName,
         description: savedMeta?.description || undefined,
         conn_name: tab.connName || undefined,
@@ -3417,6 +4857,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         ddl_scope: 'draft_only',
         theme: opts.theme,
         include_legend: opts.includeLegend,
+        scenarios: curScenarios.length > 0 ? curScenarios : undefined,
         payload: payload as never,
       },
     });
@@ -3484,12 +4925,44 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     }
   };
 
-  /** 调用后端统一多格式导出引擎（Mermaid / 47 方言权威 DDL / 完整架构设计 Markdown，无需先保存） */
-  const handleBackendExport = async (format: 'mermaid' | 'ddl' | 'markdown') => {
+  /** 调用后端统一多格式导出引擎（Mermaid / 47 方言权威 DDL / Markdown / 离线交互式 HTML / 原生 Excel .xlsx / Word .docx） */
+  const handleBackendExport = async (format: 'mermaid' | 'ddl' | 'markdown' | 'html' | 'xlsx' | 'docx') => {
     setExportMenuOpen(false);
     setExportingFormat(format);
     try {
-      const data = await renderViaBackend({ format });
+      const data = await renderViaBackend({
+        format,
+        theme: format === 'html' ? (theme === 'light' ? 'light' : 'dark') : undefined,
+        includeLegend: format === 'html' ? exportIncludeLegend : undefined,
+      });
+      if (format === 'xlsx' || format === 'docx') {
+        const b64 = data.binary_base64 ?? '';
+        if (!b64) {
+          throw new Error('后端未返回二进制文档数据');
+        }
+        const rawStr = window.atob(b64);
+        const bytes = new Uint8Array(rawStr.length);
+        for (let i = 0; i < rawStr.length; i++) bytes[i] = rawStr.charCodeAt(i);
+        const blob = new Blob([bytes], {
+          type:
+            data.mime_type ||
+            (format === 'xlsx'
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+        });
+        triggerBlobDownload(blob, data.filename);
+        toast.success(
+          format === 'xlsx'
+            ? `已导出交付级 Excel 数据字典 (${data.filename})`
+            : `已导出 Word 架构设计说明书 (${data.filename})`,
+        );
+        return;
+      }
+      if (format === 'html') {
+        downloadTextFile(data.filename, data.content, 'text/html;charset=utf-8');
+        toast.success(`已导出 100% 离线交互式 ER 架构手册 (${data.filename})`);
+        return;
+      }
       const tabFmt = format === 'ddl' ? 'sql' : 'md';
       openTextOutputTab(data.filename, data.content, tabFmt);
       toast.success(`已生成最新画布产物 ${data.filename}`);
@@ -3667,10 +5140,72 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
     () => nodes.filter((n) => n.selected && !n.hidden && n.type !== 'groupZone').length,
     [nodes],
   );
+  const selectedAnyCount = useMemo(
+    () => nodes.filter((n) => n.selected && !n.hidden).length,
+    [nodes],
+  );
+  const selectedHasBundle = useMemo(
+    () => nodes.some((n) => n.selected && !n.hidden && Boolean(n.data.bundleId)),
+    [nodes],
+  );
   const selectedTableNode = useMemo(() => {
     const sel = nodes.filter((n) => n.selected && !n.hidden && isTableNode(n));
     return sel.length === 1 ? (sel[0] as TableFlowNode) : null;
   }, [nodes]);
+  const selectedTableBundleSize = useMemo(() => {
+    const bid = selectedTableNode?.data.bundleId;
+    if (!bid) return 0;
+    return nodes.filter((n) => n.data.bundleId === bid).length;
+  }, [nodes, selectedTableNode]);
+  const selectedAnnotationBundleSize = useMemo(() => {
+    const bid = selectedAnnotation?.data.bundleId;
+    if (!bid) return 0;
+    return nodes.filter((n) => n.data.bundleId === bid).length;
+  }, [nodes, selectedAnnotation]);
+  const singleOverrideCount = useMemo(
+    () =>
+      tableNodes.filter(
+        (n) =>
+          (n.data.compactOverride !== undefined && n.data.compactOverride !== compactColumns) ||
+          (n.data.commentsOverride !== undefined && n.data.commentsOverride !== showComments),
+      ).length,
+    [compactColumns, showComments, tableNodes],
+  );
+
+  // 画布全局快捷键：Ctrl/Cmd+Z 撤回、Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做、Ctrl/Cmd+G 组合、Ctrl/Cmd+Shift+G 解组
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      // 有弹窗打开时不拦截，避免弹窗内编辑或复制触发背后画布快捷键
+      if (document.querySelector('[role="dialog"]')) return;
+      // 仅当当前 ER 标签页可见时响应（避免后台隐藏标签页误触发）
+      if (!canvasWrapRef.current || canvasWrapRef.current.offsetParent === null) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (key === 'g' && !e.shiftKey) {
+        if (nodesRef.current.filter((n) => n.selected && !n.hidden).length >= 2) {
+          e.preventDefault();
+          handleBundleSelection();
+        }
+      } else if (key === 'g' && e.shiftKey) {
+        if (nodesRef.current.some((n) => n.selected && !n.hidden && Boolean(n.data.bundleId))) {
+          e.preventDefault();
+          handleUnbundleSelection();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleBundleSelection, handleRedo, handleUnbundleSelection, handleUndo]);
   const fkCount = useMemo(() => edges.filter((e) => e.data?.origin === 'fk').length, [edges]);
   const customCount = useMemo(
     () => edges.filter((e) => e.data?.origin === 'custom' || e.data?.origin === 'annotation').length,
@@ -3728,15 +5263,134 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜表名 / 字段 / 备注..."
+              placeholder="搜表名 / 字段 / 约束 / 备注..."
               className="w-full pl-7 pr-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
             />
+          </div>
+
+          {/* 单模型多子视图（Saved Lenses）轻量切换器（纯内存切镜头 0 dirty，底层共享表结构；Portal 固定定位防遮挡） */}
+          <div className="relative">
+            <button
+              ref={viewMenuBtnRef}
+              type="button"
+              disabled={tableNodes.length === 0}
+              onClick={() => {
+                setViewMenuOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setExportMenuOpen(false);
+                    setViewMenuRect(computeToolbarMenuRect(viewMenuBtnRef.current, 240));
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer disabled:opacity-45 ${
+                activeViewId
+                  ? 'border-cyan-400/70 bg-cyan-500/18 text-cyan-200 font-medium'
+                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="切换单模型多子视图（仅过滤可见表与保留专属坐标，与全量主画布共享表结构且绝不覆盖主坐标）"
+            >
+              <Layers className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="max-w-[110px] truncate">
+                {activeViewId
+                  ? (savedViews.find((v) => v.id === activeViewId)?.name ?? '子视图')
+                  : `全量视图${savedViews.length > 0 ? ` (${savedViews.length})` : ''}`}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {viewMenuOpen &&
+              viewMenuRect &&
+              createPortal(
+                <>
+                  <div className="fixed inset-0 z-[9998]" onClick={() => setViewMenuOpen(false)} />
+                  <div
+                    style={{
+                      top: viewMenuRect.top,
+                      left: viewMenuRect.left,
+                      maxHeight: viewMenuRect.maxHeight,
+                    }}
+                    className="fixed w-60 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1 z-[9999] text-xs overflow-y-auto"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchView(null)}
+                      className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer ${
+                        !activeViewId ? 'text-sky-300 font-semibold bg-sky-500/10' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span>全量视图（主画布）</span>
+                      <span className="text-[10px] text-[var(--text-muted)]">{tableNodes.length} 表</span>
+                    </button>
+
+                    {savedViews.length > 0 && <div className="my-1 border-t border-[var(--border-subtle)]" />}
+                    {savedViews.map((v) => {
+                      const active = activeViewId === v.id;
+                      return (
+                        <div
+                          key={v.id}
+                          className={`px-2 py-1 flex items-center justify-between gap-1 hover:bg-[var(--bg-hover)] ${
+                            active ? 'bg-cyan-500/12 text-cyan-200 font-medium' : 'text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchView(v.id)}
+                            className="flex-1 min-w-0 px-1 py-0.5 text-left truncate cursor-pointer"
+                            title={v.description || `${v.name}（${v.visibleNodeIds.length} 项）`}
+                          >
+                            {v.name}
+                            <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
+                              ({v.visibleNodeIds.length})
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={layoutLocked}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteSavedView(v.id);
+                            }}
+                            className="p-1 rounded hover:bg-red-500/15 text-[var(--text-muted)] hover:text-red-400 disabled:opacity-35 cursor-pointer shrink-0"
+                            title="删除此子视图（不影响全量表）"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      onClick={openCreateViewModal}
+                      className="w-full px-3 py-1.5 flex items-center gap-1.5 hover:bg-[var(--bg-hover)] text-sky-300 font-medium text-left cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>新建专题子视图...</span>
+                    </button>
+                  </div>
+                </>,
+                document.body,
+              )}
           </div>
 
           <button
             type="button"
             onClick={() => {
               setShowComments((v) => !v);
+              setNodes((prev) =>
+                prev.map((n) =>
+                  isTableNode(n) && n.data.commentsOverride !== undefined
+                    ? {
+                        ...n,
+                        zIndex: n.data.compactOverride === false && compactColumns ? 30 : undefined,
+                        data: { ...n.data, commentsOverride: undefined },
+                      }
+                    : n,
+                ),
+              );
               setDirty(true);
             }}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${
@@ -3744,7 +5398,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                 ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/15 text-[var(--text-primary)]'
                 : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="显示 / 隐藏表备注与字段备注（拖表卡片右下角可拉宽完整查看长备注）"
+            title="全局显示 / 隐藏表备注与字段备注（单张表也可点击表头右上角独立开关临时切换）"
           >
             <MessageSquareText className="w-3.5 h-3.5" />
             备注
@@ -3754,6 +5408,17 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             type="button"
             onClick={() => {
               setCompactColumns((v) => !v);
+              setNodes((prev) =>
+                prev.map((n) =>
+                  isTableNode(n) && n.data.compactOverride !== undefined
+                    ? {
+                        ...n,
+                        zIndex: n.data.commentsOverride === true && !showComments ? 30 : undefined,
+                        data: { ...n.data, compactOverride: undefined },
+                      }
+                    : n,
+                ),
+              );
               setDirty(true);
             }}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${
@@ -3761,10 +5426,70 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                 : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="仅显示主键 (PK)、外键 (FK) 与已连线字段，适合字段很多的大表总览"
+            title="全局仅显示主键 (PK)、外键 (FK) 与已连线字段（单张表也可点表头或底部提示独立临时展开）"
           >
             <Filter className="w-3.5 h-3.5" />
             仅关键列
+          </button>
+
+          {singleOverrideCount > 0 && (
+            <button
+              type="button"
+              onClick={handleResetSingleNodeOverrides}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-500/50 bg-sky-500/12 hover:bg-sky-500/22 text-sky-300 text-[11px] cursor-pointer"
+              title="一键收齐所有单表临时展开的全部列/备注，恢复全图紧凑整洁态"
+            >
+              <RotateCcw className="w-3 h-3" />
+              还原视图 ({singleOverrideCount})
+            </button>
+          )}
+
+          {/* 撤回 / 重做（结构共享 40 步零卡顿历史栈） */}
+          <div className="inline-flex items-center rounded border border-[var(--border-subtle)] overflow-hidden">
+            <button
+              type="button"
+              disabled={historyStacks.past.length === 0}
+              onClick={handleUndo}
+              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+              title={
+                historyStacks.past.length > 0
+                  ? `撤回：${historyStacks.past[historyStacks.past.length - 1]!.label} (Ctrl+Z)`
+                  : '暂无可撤回操作 (Ctrl+Z)'
+              }
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={historyStacks.future.length === 0}
+              onClick={handleRedo}
+              className="px-1.5 py-1 border-l border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+              title={
+                historyStacks.future.length > 0
+                  ? `重做：${historyStacks.future[historyStacks.future.length - 1]!.label} (Ctrl+Shift+Z)`
+                  : '暂无可重做操作 (Ctrl+Shift+Z)'
+              }
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleLayoutLock}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer transition-colors ${
+              layoutLocked
+                ? 'border-amber-400/75 bg-amber-500/22 text-amber-200 font-medium'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={
+              layoutLocked
+                ? '画布布局已锁定（可平移缩放、单表临时展开全列/备注与看用例聚光灯，禁止拖动/连线/删表）；点击解锁'
+                : '锁定画布布局，防止评审阅览时误拖动或误删表'
+            }
+          >
+            {layoutLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+            {layoutLocked ? '已锁定' : '锁定'}
           </button>
 
           <button
@@ -3942,14 +5667,24 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             </button>
           )}
 
-          {/* 统一后端渲染与多格式导出菜单（未保存与编辑中画布均实时导出最新结果） */}
+          {/* 统一后端渲染与多格式导出菜单（未保存与编辑中画布均实时导出最新结果；Portal 固定定位彻底防折行裁切） */}
           <div className="relative">
             <button
+              ref={exportMenuBtnRef}
               type="button"
               disabled={nodes.length === 0 || exportingFormat !== null}
-              onClick={() => setExportMenuOpen((v) => !v)}
+              onClick={() => {
+                setExportMenuOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setViewMenuOpen(false);
+                    setExportMenuRect(computeToolbarMenuRect(exportMenuBtnRef.current, 244));
+                  }
+                  return next;
+                });
+              }}
               className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
-              title="统一导出 100% 离线矢量 SVG / 2x 高清 PNG（暗色/浅色）/ 剪贴板图片 / Mermaid / 47 方言 DDL / 架构设计文档"
+              title="统一导出 100% 离线矢量 SVG / 2x 高清 PNG / Excel 数据字典 / Word 架构说明书 / Mermaid / 47 方言 DDL / 离线交互 HTML"
             >
               {exportingFormat ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
@@ -3960,96 +5695,130 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
             </button>
 
-            {exportMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setExportMenuOpen(false)}
-                />
-                <div className="absolute right-0 mt-1 w-60 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1.5 z-40 text-xs">
-                  <label className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
-                    <span>图片导出附带图例栏</span>
-                    <input
-                      type="checkbox"
-                      checked={exportIncludeLegend}
-                      onChange={(e) => setExportIncludeLegend(e.target.checked)}
-                    />
-                  </label>
-                  <div className="px-3 pt-1.5 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
-                    高清图片（100% 离线渲染）
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportPNG(theme === 'light' ? 'light' : 'dark', true)}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+            {exportMenuOpen &&
+              exportMenuRect &&
+              createPortal(
+                <>
+                  <div
+                    className="fixed inset-0 z-[9998]"
+                    onClick={() => setExportMenuOpen(false)}
+                  />
+                  <div
+                    style={{
+                      top: exportMenuRect.top,
+                      left: exportMenuRect.left,
+                      maxHeight: exportMenuRect.maxHeight,
+                    }}
+                    className="fixed w-[244px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl py-1.5 z-[9999] text-xs overflow-y-auto"
                   >
-                    <Clipboard className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>复制 2x 高清图到剪贴板</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportPNG('light', false)}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <FileImage className="w-3.5 h-3.5 text-amber-400" />
-                    <span>导出 PNG（浅色文档打印版）</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportPNG('dark', false)}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <FileImage className="w-3.5 h-3.5 text-sky-400" />
-                    <span>导出 PNG（暗色主题 2x）</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportSVG('light')}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-amber-400" />
-                    <span>导出矢量 SVG（浅色版）</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportSVG('dark')}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-sky-400" />
-                    <span>导出矢量 SVG（暗色版）</span>
-                  </button>
+                    <label className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
+                      <span>图片导出附带图例栏</span>
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeLegend}
+                        onChange={(e) => setExportIncludeLegend(e.target.checked)}
+                      />
+                    </label>
+                    <div className="px-3 pt-1.5 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
+                      高清图片（100% 离线渲染）
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportPNG(theme === 'light' ? 'light' : 'dark', true)}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <Clipboard className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>复制 2x 高清图到剪贴板</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportPNG('light', false)}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileImage className="w-3.5 h-3.5 text-amber-400" />
+                      <span>导出 PNG（浅色文档打印版）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportPNG('dark', false)}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileImage className="w-3.5 h-3.5 text-sky-400" />
+                      <span>导出 PNG（暗色主题 2x）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSVG('light')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-amber-400" />
+                      <span>导出矢量 SVG（浅色版）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSVG('dark')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-400" />
+                      <span>导出矢量 SVG（暗色版）</span>
+                    </button>
 
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  <div className="px-3 pt-0.5 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
-                    代码与架构设计文档
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <div className="px-3 pt-0.5 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
+                      代码与架构设计文档
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('xlsx')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>导出 Excel 数据字典 (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('docx')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-400" />
+                      <span>导出 Word 架构说明书 (.docx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('ddl')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>导出 47 方言权威 DDL (.sql)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('html')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>导出离线交互式架构包 (.html)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('markdown')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-sky-400" />
+                      <span>导出架构设计文档 (.md)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBackendExport('mermaid')}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                    >
+                      <Network className="w-3.5 h-3.5 text-purple-400" />
+                      <span>导出 Mermaid erDiagram</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleBackendExport('ddl')}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>导出 47 方言权威 DDL (.sql)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleBackendExport('markdown')}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-sky-400" />
-                    <span>导出架构设计文档 (.md)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleBackendExport('mermaid')}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-                  >
-                    <Network className="w-3.5 h-3.5 text-purple-400" />
-                    <span>导出 Mermaid erDiagram</span>
-                  </button>
-                </div>
-              </>
-            )}
+                </>,
+                document.body,
+              )}
           </div>
 
           {savedMeta && (
@@ -4063,6 +5832,52 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
               历史
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setCompareModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            title="并排对比两张已保存 ER 图（四色标识同构表、差异表与专属表，视口同步联动）"
+          >
+            <GitCompareArrows className="w-3.5 h-3.5 text-cyan-400" />
+            双图对比
+          </button>
+
+          <button
+            type="button"
+            disabled={tableNodes.length === 0}
+            onClick={() => openScenarioDrawer(tab.id, { tab: 'lint' })}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-primary)] disabled:opacity-45 cursor-pointer"
+            title="运行 9 项表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名与冗余索引）"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+            <span>规范体检</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScenarioDrawerOpen(tab.id, !drawerOpen)}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer transition-colors ${
+              drawerOpen
+                ? 'border-sky-500/60 bg-sky-500/18 text-sky-200 font-medium'
+                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+            }`}
+            title="打开/收起右侧「业务场景用例 & 表结构约束检视」双页签抽屉"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+            <span>用例/约束</span>
+            {scenarioCountTotal > 0 && (
+              <span className="px-1 py-0.1 rounded-full bg-sky-500/25 text-sky-200 text-[10px] font-mono-code">
+                {scenarioCountTotal}
+              </span>
+            )}
+            {scenarioDriftCount > 0 && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-amber-400"
+                title={`有 ${scenarioDriftCount} 个场景用例检测到表/列/枚举漂移`}
+              />
+            )}
+          </button>
 
           <QuickHelpButton
             topicId="er-cross-db-modeling"
@@ -4105,10 +5920,13 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         </div>
       )}
 
-      {/* 画布主体（支持元件箱拖放 + 左侧对象树拖表/模式/库 + 点画拉框绘制） */}
+      {/* 画布与右侧按需检视抽屉并排容器（右侧抽屉展开时不遮挡左侧画布，聚光灯与飞镜双向联动） */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
       <div
         ref={canvasWrapRef}
-        className={`flex-1 min-h-0 relative ${
+        data-er-scope={erScopeId}
+        data-lod="high"
+        className={`flex-1 min-w-0 min-h-0 relative ${
           isDraggingPaletteOver || isDraggingTreeOver
             ? 'ring-2 ring-inset ring-[var(--accent-primary)]/80 bg-[var(--accent-primary)]/[0.03]'
             : ''
@@ -4139,6 +5957,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           const preset = e.dataTransfer.getData(ER_ANNOTATION_DRAG_MIME) as PalettePresetKind | '';
           if (preset) {
             e.preventDefault();
+            if (!guardLayoutUnlocked('拖入标注')) return;
             const rf = rfInstanceRef.current;
             const pos = rf
               ? rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
@@ -4150,6 +5969,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           const treeObj = parseTreeObjectDragData(e.dataTransfer);
           if (!treeObj) return;
           e.preventDefault();
+          if (!guardLayoutUnlocked('拖入表')) return;
           if (treeObj.kind === 'table') {
             const rf = rfInstanceRef.current;
             const pos = rf
@@ -4242,6 +6062,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         ) : (
           <>
           <ERCrowsFootDefs tabId={tab.id} />
+          <ERSpotlightStyle tabId={tab.id} scopeId={erScopeId} />
+          <ERSpotlightBanner tabId={tab.id} />
           <ReactFlow
             className={theme === 'dark' ? 'dark' : ''}
             nodes={nodes}
@@ -4287,14 +6109,20 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             onNodeDragStart={handleNodeDragStart}
             onNodeDrag={handleNodeDrag}
             onNodeDragStop={handleNodeDragStop}
+            onBeforeDelete={handleBeforeDelete}
             onConnect={handleConnect}
             onReconnect={handleReconnect}
+            nodesDraggable={!layoutLocked}
+            nodesConnectable={!layoutLocked}
             onNodeClick={(_ev, node) => {
               setSelectedEdgeId(null);
               if (isAnnotationNode(node)) {
                 setSelectedAnnotationId(node.id);
               } else {
                 setSelectedAnnotationId(null);
+                if (drawerOpen && isTableNode(node)) {
+                  useERScenarioStore.getState().setInspectedNode(tab.id, node.id);
+                }
               }
             }}
             onEdgeClick={(_ev, edge) => {
@@ -4317,7 +6145,8 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             proOptions={{ hideAttribution: true }}
           >
             <Background gap={18} size={1} />
-            <Controls />
+            <Controls showInteractive={false} />
+            <ERViewportLODMonitor wrapRef={canvasWrapRef} />
             <ERMiniMap
               theme={theme}
               minZoom={0.15}
@@ -4431,14 +6260,15 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           onSwitchPlacementMode={switchPlacementMode}
           onPaletteClick={handlePaletteButtonClick}
           onDragEnd={() => setIsDraggingPaletteOver(false)}
-          onOpenNewDraftTable={() =>
+          onOpenNewDraftTable={() => {
+            if (!guardLayoutUnlocked('新建草稿表')) return;
             setDraftModal({
               open: true,
               mode: 'create',
               editingNodeId: null,
               initialEntity: null,
-            })
-          }
+            });
+          }}
           onToggleLegend={() => {
             setHideLegend((v) => !v);
             setDirty(true);
@@ -4453,7 +6283,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           onDismiss={() => setRelatedSuggestion(null)}
         />
 
-        {/* 底部统一悬浮属性条（多选 6 向对齐/等距分布 + 单表色标/草稿/移出画布 + 标注属性 + 连线属性） */}
+        {/* 底部统一悬浮属性条（多选组合/对齐分布 + 单表色标/锁定/草稿/移出画布 + 标注属性 + 连线属性） */}
         <ERSelectionBars
           hasConn={Boolean(tab.connId)}
           primaryConnId={tab.connId}
@@ -4464,19 +6294,28 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
             tab.database,
             tab.driver,
           )}
+          layoutLocked={layoutLocked}
           selectedWrappableCount={selectedWrappableCount}
+          selectedAnyCount={selectedAnyCount}
+          selectedHasBundle={selectedHasBundle}
           selectedTableNode={selectedTableNode}
+          selectedTableBundleSize={selectedTableBundleSize}
           selectedAnnotation={selectedAnnotation}
+          selectedAnnotationBundleSize={selectedAnnotationBundleSize}
           selectedEdge={selectedEdge}
           selectedEdgeNodes={selectedEdgeNodes}
           samePairCustomEdgeCount={samePairCustomEdgeCount}
           onWrapSelectionInGroup={handleWrapSelectionInGroup}
+          onBundleSelection={handleBundleSelection}
+          onUnbundleSelection={handleUnbundleSelection}
+          onToggleNodeLock={handleToggleNodeLock}
+          onUnbundleNode={handleUnbundleNode}
           onAlignSelection={handleAlignSelection}
           onSetTableAccent={handleSetTableAccent}
           onEditDraftTable={(nodeId) => nodeHandlersRef.current.onEditDraftTable?.(nodeId)}
           onCloneTableAsDraft={(nodeId) => nodeHandlersRef.current.onCloneTableAsDraft?.(nodeId)}
           onDeleteDraftTable={handleDeleteDraftTable}
-          onRemoveTableFromCanvas={handleRemoveTableFromCanvas}
+          onRemoveTableFromCanvas={(nodeId) => void handleRemoveTableFromCanvas(nodeId)}
           onUpdateAnnotationData={(nodeId, patch) =>
             annotationHandlersRef.current.onUpdateData(nodeId, patch)
           }
@@ -4492,6 +6331,34 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
           onDeleteEdge={deleteSelectedCustomEdge}
           onCloseEdge={() => setSelectedEdgeId(null)}
         />
+      </div>
+
+      {/* 按需懒加载右侧双页签检视抽屉（未点开时 0 Markdown JS 执行与 DOM 开销） */}
+      {drawerOpen && (
+        <Suspense
+          fallback={
+            <aside className="w-[430px] max-w-[46vw] shrink-0 h-full border-l border-[var(--border-strong)] bg-[var(--bg-surface)] flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+              正在加载检视抽屉...
+            </aside>
+          }
+        >
+          <LazyERInspectorDrawer
+            tabId={tab.id}
+            diagramId={savedMeta?.id ?? ''}
+            driver={tab.driver}
+            primaryDatabase={tab.database || ''}
+            defaultSchema={tab.schema || ''}
+            tableNodes={drawerTableNodes}
+            edges={edges}
+            getActivePayload={buildActiveViewPayloadForRender}
+            onRequestSaveDiagramFirst={handleRequestSaveFirst}
+            onRefreshScenarios={handleRefreshScenarios}
+            onFlyToNodeAndColumn={handleFlyToNodeAndColumn}
+            onTryRunScenarioSQL={handleTryRunScenarioSQL}
+          />
+        </Suspense>
+      )}
       </div>
 
       {/* 保存 / 另存为命名弹窗 */}
@@ -5151,7 +7018,7 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         }}
         onConvertMissingToDraft={handleConvertMissingToDraft}
         onRemoveMissingFromCanvas={(tableId) => {
-          handleRemoveTableFromCanvas(tableId);
+          void handleRemoveTableFromCanvas(tableId, { skipConfirm: true });
           setDiffModalOpen(false);
         }}
         onApplySelected={(sel) => void handleApplySelectedDDL(sel)}
@@ -5247,6 +7114,126 @@ export function ERDiagramWorkspace({ tab }: ERDiagramWorkspaceProps) {
         onOpenChange={(open) => setDraftModal((prev) => ({ ...prev, open }))}
         onConfirm={handleConfirmDraftTable}
       />
+
+      {/* 新建专题子视图（Saved Lens）轻量弹窗 */}
+      <Modal
+        open={createViewModal.open}
+        onOpenChange={(open) => setCreateViewModal((prev) => ({ ...prev, open }))}
+        title="新建专题子视图（Saved Lens）"
+        description="子视图与全量画布 100% 共享底层表结构、连线与场景用例，仅过滤可见表并独立维护子视图坐标（附着枚举卡与分组框自动跟随）。"
+        widthClass="max-w-lg"
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block text-[11px] text-[var(--text-secondary)] mb-1">子视图名称 *</label>
+            <input
+              type="text"
+              value={createViewModal.name}
+              onChange={(e) => setCreateViewModal((prev) => ({ ...prev, name: e.target.value }))}
+              placeholder="例如：RBAC 权限专题、行政区划专题"
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--text-secondary)] mb-1">说明（可选）</label>
+            <input
+              type="text"
+              value={createViewModal.description}
+              onChange={(e) => setCreateViewModal((prev) => ({ ...prev, description: e.target.value }))}
+              placeholder="简短描述此专题视角关注的核心业务..."
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+              <span>选择包含的数据表（已选 {createViewModal.selectedTableIds.size}/{tableNodes.length}）</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCreateViewModal((prev) => ({
+                      ...prev,
+                      selectedTableIds: new Set(tableNodes.map((n) => n.id)),
+                    }))
+                  }
+                  className="text-sky-400 hover:underline cursor-pointer"
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCreateViewModal((prev) => ({ ...prev, selectedTableIds: new Set() }))
+                  }
+                  className="text-[var(--text-muted)] hover:underline cursor-pointer"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div className="max-h-56 overflow-y-auto rounded border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]/50">
+              {tableNodes.map((tn) => {
+                const checked = createViewModal.selectedTableIds.has(tn.id);
+                return (
+                  <label
+                    key={tn.id}
+                    className="flex items-center gap-2 px-2.5 py-1.5 hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setCreateViewModal((prev) => {
+                          const next = new Set(prev.selectedTableIds);
+                          if (next.has(tn.id)) next.delete(tn.id);
+                          else next.add(tn.id);
+                          return { ...prev, selectedTableIds: next };
+                        })
+                      }
+                    />
+                    <span className="font-mono-code text-[11px] text-[var(--text-primary)] truncate">
+                      {tn.data.entity.schema ? `${tn.data.entity.schema}.` : ''}
+                      {tn.data.entity.table}
+                    </span>
+                    {tn.data.entity.comment && (
+                      <span className="text-[10px] text-[var(--text-muted)] truncate ml-auto max-w-[45%]">
+                        {tn.data.entity.comment}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setCreateViewModal((prev) => ({ ...prev, open: false }))}
+              className="px-3 py-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmCreateView}
+              className="px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer"
+            >
+              创建并切入子视图
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 双 ER 图并排视口联动 Diff 视图（按需懒加载，零首屏开销） */}
+      {compareModalOpen && (
+        <Suspense fallback={null}>
+          <LazyERDiagramCompareModal
+            open={compareModalOpen}
+            initialLeftId={savedMeta?.id}
+            onOpenChange={setCompareModalOpen}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

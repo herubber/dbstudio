@@ -517,6 +517,28 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
   URL.revokeObjectURL(url);
 }
 
+/** 将后端返回的 Base64 二进制文档（如 .xlsx / .docx）解码为纯离线 Blob 触发浏览器下载 */
+export function downloadBase64File(
+  filename: string,
+  base64: string,
+  mime = 'application/octet-stream',
+): void {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function exportRowsAsCSV(cols: ColumnMeta[], rows: unknown[][]): string {
   const esc = (v: string) => {
     if (/[",\r\n]/.test(v)) return `"${v.replace(/"/g, '""')}"`;

@@ -381,7 +381,7 @@ function buildEdgeHoverLines(data?: ERFlowEdgeData): string[] {
  * - 同对表多条连线自动错开折线中轴（stepPosition）与标签偏移
  * - 批注连线支持可选双向箭头与虚线流动动效
  */
-export function ERRelationEdge({
+export const ERRelationEdge = memo(function ERRelationEdge({
   id,
   sourceX,
   sourceY,
@@ -488,13 +488,14 @@ export function ERRelationEdge({
       {shortText && (
         <EdgeLabelRenderer>
           <div
+            data-edge-id={id}
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${finalLabelX}px, ${finalLabelY}px)`,
               pointerEvents: 'all',
               zIndex: selected ? 1002 : hovered ? 1001 : 20 + pairIndex,
             }}
-            className="nodrag nopan"
+            className="er-edge-label nodrag nopan"
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
             onClick={(e) => {
@@ -549,4 +550,4 @@ export function ERRelationEdge({
       )}
     </>
   );
-}
+});

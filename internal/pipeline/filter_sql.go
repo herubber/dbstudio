@@ -355,7 +355,7 @@ func (s *Service) StartBatchImport(req BatchImportRequest) (job.Record, error) {
 	}
 
 	title := fmt.Sprintf("批量导入 (%d 表)", len(req.Items))
-	rec := s.jobs.Submit(job.KindImport, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindImport, title, job.SubmitMeta{TargetConnID: req.ConnID}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("连接目标库并分析外键依赖顺序")
 		sess, closeSess, err := s.openDedicatedSession(ctx, req.ConnID, req.Database)
 		if err != nil {

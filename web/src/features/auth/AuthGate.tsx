@@ -141,12 +141,20 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   if (status.enabled && !status.authenticated) {
+    const pendingGrantHint =
+      typeof window !== 'undefined' &&
+      (window.location.search.includes('grant=') || window.location.search.includes('open=mcp-grant'));
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4">
         <form
           onSubmit={(e) => void handleLogin(e)}
           className="w-full max-w-sm rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl p-6 space-y-5"
         >
+          {pendingGrantHint && (
+            <div className="px-3 py-2 rounded-lg border border-sky-500/40 bg-sky-500/12 text-[11px] text-sky-200 leading-relaxed">
+              检测到待审阅的 <strong>AI Agent 权限申请单</strong>，请先完成身份验证，登录后将自动打开权限确认卡片。
+            </div>
+          )}
           <div className="flex flex-col items-center text-center space-y-2">
             <div className="w-11 h-11 rounded-xl bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/40 flex items-center justify-center text-[var(--accent-primary)]">
               <Lock className="w-5 h-5" />

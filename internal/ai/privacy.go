@@ -3,16 +3,14 @@ package ai
 import (
 	"regexp"
 	"strings"
+
+	"github.com/herubber/dbstudio/internal/core"
 )
 
 var (
-	sensitiveColKeywords = []string{
-		"password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
-		"private_key", "credential", "salt", "cvv", "pin",
-	}
 	piiColKeywords = []string{
-		"phone", "mobile", "tel", "id_card", "idcard", "identity", "ssn",
-		"email", "mail", "bank_card", "card_no", "address", "real_name",
+		"phone", "mobile", "tel", "id_card", "idcard", "id_no", "cert_no", "identity",
+		"ssn", "email", "mail", "bank_card", "card_no", "address", "real_name", "blind_idx",
 	}
 	reCNPhone = regexp.MustCompile(`\b1[3-9]\d{9}\b`)
 	reIDCard  = regexp.MustCompile(`\b\d{6}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`)
@@ -26,11 +24,9 @@ func SanitizeCell(privacyMode, colName, raw string) string {
 		trimmed = trimmed[:200] + "...(截断)"
 	}
 	lowCol := strings.ToLower(colName)
-	// 任何模式下，显式密码/密钥/Token 列一律彻底红抹
-	for _, kw := range sensitiveColKeywords {
-		if strings.Contains(lowCol, kw) {
-			return "[REDACTED]"
-		}
+	// 任何模式下，显式密码/密钥/Token 列一律彻底红抹（采用切词防误杀 + 三锁联动，不再误伤 shipping/mapping 与 pwd_iterations 等纯标量元数据列）
+	if core.IsRedactedCredentialCell(colName, "", trimmed) {
+		return "[REDACTED]"
 	}
 	if privacyMode == "schema_only" {
 		return "[MASKED:schema_only]"

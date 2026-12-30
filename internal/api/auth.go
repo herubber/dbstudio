@@ -130,6 +130,69 @@ type AuthUnlockHTTPRequest struct {
 	}
 }
 
+// MCPSettingsUpdateHTTPRequest 管理员动态热更新 HTTP MCP 挂载开关与默认策略请求
+type MCPSettingsUpdateHTTPRequest struct {
+	Body struct {
+		HTTPEnabled  *bool `json:"http_enabled,omitempty" doc:"是否开启 Streamable HTTP /mcp 服务端点（热生效，无需重启）"`
+		AllowWrite   *bool `json:"allow_write,omitempty" doc:"未携带分级策略令牌时的默认数据库写开关（建议保持 false，改用分级权限令牌授权）"`
+		AllowERWrite *bool `json:"allow_er_write,omitempty" doc:"未携带分级策略令牌时的默认 ER 图画布建模开关"`
+	}
+}
+
+// AuthCreatePolicyTokenHTTPRequest 创建持久化分级权限 API / MCP 令牌请求
+type AuthCreatePolicyTokenHTTPRequest struct {
+	Body auth.CreatePolicyTokenInput
+}
+
+// AuthUpdatePolicyTokenHTTPRequest 原地扩容/续期已有未吊销 API 令牌请求体
+type AuthUpdatePolicyTokenHTTPRequest struct {
+	TokenID string `path:"token_id" doc:"目标 API 令牌 ID"`
+	Body    auth.UpdatePolicyTokenInput
+}
+
+// AuthCreatePolicyTokenHTTPResponse 创建分级权限令牌响应（明文 Token 仅返回一次）
+type AuthCreatePolicyTokenHTTPResponse struct {
+	Body struct {
+		Token  string                 `json:"token" doc:"一次性明文令牌（dbs_pat_...，请立即复制妥善保存）"`
+		Record storage.APITokenRecord `json:"record" doc:"已持久化的令牌元数据与分级策略"`
+	}
+}
+
+// AuthPolicyTokensListHTTPResponse 持久化 API / MCP 令牌列表响应
+type AuthPolicyTokensListHTTPResponse struct {
+	Body struct {
+		Tokens []storage.APITokenRecord `json:"tokens" nullable:"false"`
+	}
+}
+
+// AuthPolicyTokenHTTPResponse 单条持久化 API 令牌响应
+type AuthPolicyTokenHTTPResponse struct {
+	Body storage.APITokenRecord
+}
+
+// AuthTokenIDPath 令牌 ID 路径参数
+type AuthTokenIDPath struct {
+	TokenID string `path:"token_id"`
+}
+
+// MCPAuditListRequest MCP 操作审计日志查询参数
+type MCPAuditListRequest struct {
+	TokenID   string `query:"token_id" doc:"按令牌 ID 过滤"`
+	ToolName  string `query:"tool_name" doc:"按工具名过滤"`
+	ConnID    string `query:"conn_id" doc:"按连接 ID 过滤"`
+	Status    string `query:"status" enum:",ok,error,denied" doc:"按调用状态过滤"`
+	RiskLevel string `query:"risk_level" enum:",read,workspace,write,destructive,denied" doc:"按风险级别过滤"`
+	Query     string `query:"q" doc:"关键字检索（工具名/令牌名/对象/SQL指纹/错误码）"`
+	Limit     int    `query:"limit" default:"100" doc:"返回条数上限（默认 100，最大 300）"`
+}
+
+// MCPAuditListResponse MCP 操作审计日志列表响应
+type MCPAuditListResponse struct {
+	Body struct {
+		Audits []storage.MCPAuditRecord `json:"audits" nullable:"false"`
+	}
+}
+
 // MCPInfoHTTPResponse MCP 接入配置引导信息响应
 type MCPInfoHTTPResponse struct {
 	Body struct {
@@ -137,6 +200,8 @@ type MCPInfoHTTPResponse struct {
 		DataDir        string `json:"data_dir" doc:"当前本地加密配置库目录"`
 		HTTPEnabled    bool   `json:"http_enabled" doc:"当前 serve 实例是否启用了 Streamable HTTP /mcp"`
 		HTTPEndpoint   string `json:"http_endpoint" doc:"相对站点根的 MCP HTTP 端点路径"`
+		GuideEndpoint  string `json:"guide_endpoint" doc:"相对站点根的免登录 MCP 对接指南路径（开启 /mcp 时可读）"`
+		SkillEndpoint  string `json:"skill_endpoint" doc:"相对站点根的免登录权威 SKILL.md 路径（开启 /mcp 时可读）"`
 		AllowWrite     bool   `json:"allow_write" doc:"当前 HTTP MCP 是否放行数据库写工具（execute_sql/save_connection）"`
 		AllowERWrite   bool   `json:"allow_er_write" doc:"当前 HTTP MCP 是否放行 ER 图本地画布建模写工具"`
 		AuthEnabled    bool   `json:"auth_enabled" doc:"是否已启用访问认证"`
@@ -156,7 +221,35 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		r = r.WithContext(ctx)
 
 		p := r.URL.Path
-		isProtectedArea := strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/") || p == "/mcp" || strings.HasPrefix(p, "/mcp/")
+		isMCPPath := p == "/mcp" || strings.HasPrefix(p, "/mcp/")
+		// HTTP /mcp 关闭时提前返回 404，避免在 withAuth 层提前暴露 401/403 指纹，与公开引导页关闭态一致
+		if isMCPPath && !s.isMCPHTTPEnabled(ctx) {
+			http.NotFound(w, r)
+			return
+		}
+		// 高熵短期导出下载票据端点（GET/HEAD /mcp/downloads/dl_...）：
+		// 严格限定在 /mcp/ 边界内并跟随 HTTP /mcp 开关；以 256-bit 短期限次票据鉴权，
+		// 响应头强制 attachment + CSP sandbox 防同源 XSS，使原生 HTTP MCP 与浏览器均可无痛下载大导出包。
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(p, "/mcp/downloads/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// 短链权限申请单路由严格跟随 HTTP /mcp 开关启停：
+		// - 关闭时统一返回 404 零指纹隐身；
+		// - 开启时 POST /api/v1/mcp/grant-requests 允许匿名或携带旧/只读 dbs_pat_ 直接发起申请（8KB 硬限防 OOM），
+		//   GET/DELETE 仍走下方人类浏览器会话严格鉴权并拒绝一切 dbs_pat_。
+		if p == "/api/v1/mcp/grant-requests" || strings.HasPrefix(p, "/api/v1/mcp/grant-requests/") {
+			if !s.isMCPHTTPEnabled(ctx) {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodPost && p == "/api/v1/mcp/grant-requests" {
+				r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		isProtectedArea := strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/") || isMCPPath
 		if !isProtectedArea {
 			next.ServeHTTP(w, r)
 			return
@@ -168,33 +261,73 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			return
 		}
 
+		rawToken := auth.ExtractTokenFromRequest(r)
+		hasPolicyToken := strings.HasPrefix(strings.TrimSpace(rawToken), auth.APITokenPrefix)
 		authEnabled := s.auth != nil && s.auth.IsEnabled(ctx)
-		if !authEnabled {
-			// 安全护栏：未启用认证时，/mcp HTTP 端点仅允许本机环回访问，避免公网裸奔
-			if (p == "/mcp" || strings.HasPrefix(p, "/mcp/")) && !s.isLoopbackRequest(r) {
-				writeJSONUnauthorized(w, http.StatusForbidden, "FORBIDDEN", "远程访问 /mcp 端点请先启用访问认证，并在请求头携带 Authorization: Bearer <token>")
+
+		var (
+			principal auth.Principal
+			ok        bool
+		)
+		if hasPolicyToken {
+			// 显式携带 dbs_pat_ 策略令牌：无论是否开启 Web 密码，一律按令牌哈希、吊销态与降权策略严格鉴权
+			if s.auth == nil {
+				writeJSONUnauthorized(w, http.StatusUnauthorized, string(core.CodeUnauthorized), "鉴权服务未初始化")
 				return
 			}
-			localPrincipal := auth.Principal{
+			principal, ok = s.auth.AuthenticateWithIP(ctx, rawToken, s.clientIP(r))
+			if !ok {
+				if isMCPPath {
+					s.writeMCPAuthRequired(w, r, http.StatusUnauthorized, string(core.CodeUnauthorized), "API 令牌无效、已过期或已被吊销")
+				} else {
+					writeJSONUnauthorized(w, http.StatusUnauthorized, string(core.CodeUnauthorized), "API 令牌无效、已过期或已被吊销")
+				}
+				return
+			}
+		} else if !authEnabled {
+			// 安全护栏：未启用认证且未带策略令牌时，/mcp HTTP 端点仅允许本机环回访问，避免公网裸奔
+			if isMCPPath && !s.isLoopbackRequest(r) {
+				s.writeMCPAuthRequired(w, r, http.StatusForbidden, "FORBIDDEN", "远程访问 /mcp 端点请先启用访问认证或携带分级 API 令牌 Authorization: Bearer dbs_pat_...")
+				return
+			}
+			principal = auth.Principal{
 				UserID:      auth.BuiltinAdminID,
 				Username:    "local",
 				DisplayName: "本地管理员",
 				Role:        storage.RoleAdmin,
 			}
 			if s.auth != nil {
-				localPrincipal.Username = s.auth.AdminUsername()
+				principal.Username = s.auth.AdminUsername()
 			}
-			r = r.WithContext(auth.WithPrincipal(ctx, localPrincipal))
-			next.ServeHTTP(w, r)
-			return
+		} else {
+			principal, ok = s.auth.AuthenticateWithIP(ctx, rawToken, s.clientIP(r))
+			if !ok {
+				if isMCPPath {
+					s.writeMCPAuthRequired(w, r, http.StatusUnauthorized, string(core.CodeUnauthorized), "访问 /mcp 需携带 Authorization: Bearer dbs_pat_... 分级权限令牌")
+				} else {
+					writeJSONUnauthorized(w, http.StatusUnauthorized, string(core.CodeUnauthorized), "当前会话未登录或已过期，请重新验证身份")
+				}
+				return
+			}
 		}
 
-		token := auth.ExtractTokenFromRequest(r)
-		principal, ok := s.auth.Authenticate(ctx, token)
-		if !ok {
-			writeJSONUnauthorized(w, http.StatusUnauthorized, string(core.CodeUnauthorized), "当前会话未登录或已过期，请重新验证身份")
-			return
+		// 分级策略令牌网关层硬隔离：
+		// 1. 默认 scope_mode == "mcp_only" 时，物理拦截一切非 /mcp 的 REST API 与 WebSocket 旁路；
+		// 2. 即使显式设为 "full_api"，亦严禁访问 WS、账号/令牌/MCP 设置、AI 网关、定时任务与调试器，并按路径强制校验原子 Scope。
+		if principal.TokenPolicy != nil {
+			pol := principal.TokenPolicy.Normalize()
+			if pol.ScopeMode == "mcp_only" && !isMCPPath {
+				writeJSONUnauthorized(w, http.StatusForbidden, "FORBIDDEN", "该 API 令牌作用域受限为 mcp_only，仅允许访问 /mcp 端点")
+				return
+			}
+			if !isMCPPath {
+				if denyReason := enforceFullAPITokenGuard(r.Method, p, principal, pol); denyReason != "" {
+					writeJSONUnauthorized(w, http.StatusForbidden, "FORBIDDEN", denyReason)
+					return
+				}
+			}
 		}
+
 		r = r.WithContext(auth.WithPrincipal(ctx, principal))
 		next.ServeHTTP(w, r)
 	})
@@ -233,12 +366,31 @@ func principalFromContext(ctx context.Context) auth.Principal {
 func (s *Server) erAccessContext(ctx context.Context) storage.ERDiagramAccessContext {
 	actor := principalFromContext(ctx)
 	authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-	return storage.ERDiagramAccessContext{
+	out := storage.ERDiagramAccessContext{
 		UserID:     actor.UserID,
 		Username:   actor.Username,
 		IsAdmin:    actor.IsAdmin(),
 		IncludeAll: !authOn,
 	}
+	if actor.TokenPolicy != nil {
+		out.RestrictConnScope = true
+		allowed := make(map[string]struct{})
+		if s.store != nil {
+			if all, err := s.store.ListConnectionsForUser(ctx, actor.UserID, !authOn); err == nil {
+				pol := actor.TokenPolicy.Normalize()
+				for _, c := range all {
+					if lvl, _ := pol.EffectiveConnAccess(c); lvl != "denied" {
+						allowed[c.ConnID] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(allowed) == 0 {
+			allowed["__none__"] = struct{}{}
+		}
+		out.AllowedConnIDs = allowed
+	}
+	return out
 }
 
 func requireAdmin(ctx context.Context) (auth.Principal, error) {
@@ -560,6 +712,130 @@ func (s *Server) registerAuthRoutes() {
 		return nil, nil
 	})
 
+	// ---- 持久化分级权限 API / MCP 令牌管理 ----
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auth-list-policy-tokens",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/auth/tokens",
+		Summary:     "列出当前可见的持久化分级权限 API/MCP 令牌（管理员看全量，成员看本人）",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, _ *struct{}) (*AuthPolicyTokensListHTTPResponse, error) {
+		if s.auth == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "鉴权服务未初始化", nil))
+		}
+		items, err := s.auth.ListPolicyTokens(ctx, principalFromContext(ctx))
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &AuthPolicyTokensListHTTPResponse{}
+		resp.Body.Tokens = items
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auth-create-policy-token",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/tokens",
+		Summary:     "签发按连接分级权限与敏感数据脱敏的持久化 API/MCP 令牌（明文仅返回一次）",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, input *AuthCreatePolicyTokenHTTPRequest) (*AuthCreatePolicyTokenHTTPResponse, error) {
+		if s.auth == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "鉴权服务未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		plain, rec, err := s.auth.CreatePolicyToken(ctx, actor, s.clientIP(httpRequestFromContext(ctx)), input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &AuthCreatePolicyTokenHTTPResponse{}
+		resp.Body.Token = plain
+		resp.Body.Record = rec
+		return resp, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auth-update-policy-token",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/auth/tokens/{token_id}",
+		Summary:     "同归属人原地扩容/续期已有未吊销 API/MCP 令牌的权限策略与有效期（客户端免重配立即热生效）",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, input *AuthUpdatePolicyTokenHTTPRequest) (*AuthPolicyTokenHTTPResponse, error) {
+		if s.auth == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "鉴权服务未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		rec, err := s.auth.UpdatePolicyToken(ctx, actor, s.clientIP(httpRequestFromContext(ctx)), input.TokenID, input.Body)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &AuthPolicyTokenHTTPResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auth-revoke-policy-token",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/tokens/{token_id}/revoke",
+		Summary:     "立即吊销指定的持久化 API/MCP 令牌（本人或管理员）",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, req *AuthTokenIDPath) (*AuthPolicyTokenHTTPResponse, error) {
+		if s.auth == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "鉴权服务未初始化", nil))
+		}
+		rec, err := s.auth.RevokePolicyToken(ctx, principalFromContext(ctx), s.clientIP(httpRequestFromContext(ctx)), req.TokenID)
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		return &AuthPolicyTokenHTTPResponse{Body: rec}, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "auth-delete-policy-token",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/auth/tokens/{token_id}",
+		Summary:     "删除指定的持久化 API/MCP 令牌记录（本人或管理员）",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, req *AuthTokenIDPath) (*struct{}, error) {
+		if s.auth == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "鉴权服务未初始化", nil))
+		}
+		if err := s.auth.DeletePolicyToken(ctx, principalFromContext(ctx), s.clientIP(httpRequestFromContext(ctx)), req.TokenID); err != nil {
+			return nil, mapHumaError(err)
+		}
+		return nil, nil
+	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "mcp-list-audits",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/mcp/audits",
+		Summary:     "查询独立的 MCP 工具操作审计日志（管理员看全量，成员看本人名下令牌）",
+		Tags:        []string{"mcp"},
+	}, func(ctx context.Context, input *MCPAuditListRequest) (*MCPAuditListResponse, error) {
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		actor := principalFromContext(ctx)
+		authOn := s.auth != nil && s.auth.IsEnabled(ctx)
+		items, err := s.store.ListMCPAudits(ctx, storage.MCPAuditFilter{
+			ActorUserID: actor.UserID,
+			IncludeAll:  !authOn || actor.IsAdmin(),
+			TokenID:     input.TokenID,
+			ToolName:    input.ToolName,
+			ConnID:      input.ConnID,
+			Status:      input.Status,
+			RiskLevel:   input.RiskLevel,
+			Query:       input.Query,
+			Limit:       input.Limit,
+		})
+		if err != nil {
+			return nil, mapHumaError(err)
+		}
+		resp := &MCPAuditListResponse{}
+		resp.Body.Audits = items
+		return resp, nil
+	})
+
 	huma.Register(s.humaAPI, huma.Operation{
 		OperationID: "mcp-info",
 		Method:      http.MethodGet,
@@ -570,24 +846,188 @@ func (s *Server) registerAuthRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		exe, _ := os.Executable()
-		if exe == "" {
-			exe = "dbstudio"
-		}
-		dataDir := ""
-		if s.store != nil {
-			dataDir = s.store.DataDir()
-		}
-		base := resolveEffectiveBasePath(s.cfg.BasePath, httpRequestFromContext(ctx))
-		resp := &MCPInfoHTTPResponse{}
-		resp.Body.ExecutablePath = exe
-		resp.Body.DataDir = dataDir
-		resp.Body.HTTPEnabled = s.mcpSrv != nil
-		resp.Body.HTTPEndpoint = base + "/mcp"
-		resp.Body.AllowWrite = s.mcpSrv != nil && s.mcpSrv.AllowWrite()
-		resp.Body.AllowERWrite = s.mcpSrv != nil && s.mcpSrv.AllowERWrite()
-		resp.Body.AuthEnabled = s.auth != nil && s.auth.IsEnabled(ctx)
-		resp.Body.SkillMarkdown = mcp.SkillMarkdown()
-		return resp, nil
+		return s.buildMCPInfoResponse(ctx), nil
 	})
+
+	huma.Register(s.humaAPI, huma.Operation{
+		OperationID: "mcp-update-settings",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/mcp/settings",
+		Summary:     "动态热开启/关闭 Streamable HTTP /mcp 端点及默认安全策略（仅管理员，无需重启）",
+		Tags:        []string{"mcp"},
+	}, func(ctx context.Context, input *MCPSettingsUpdateHTTPRequest) (*MCPInfoHTTPResponse, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		if s.store == nil {
+			return nil, mapHumaError(core.NewError(core.CodeInternal, "配置仓库未初始化", nil))
+		}
+		boolStr := func(v bool) string {
+			if v {
+				return "true"
+			}
+			return "false"
+		}
+		if input.Body.HTTPEnabled != nil {
+			if err := s.store.SetSetting(ctx, settingMCPHTTPEnabled, boolStr(*input.Body.HTTPEnabled)); err != nil {
+				return nil, mapHumaError(err)
+			}
+			s.setMCPHTTPEnabledCache(*input.Body.HTTPEnabled)
+		}
+		if input.Body.AllowWrite != nil {
+			if err := s.store.SetSetting(ctx, settingMCPAllowWrite, boolStr(*input.Body.AllowWrite)); err != nil {
+				return nil, mapHumaError(err)
+			}
+		}
+		if input.Body.AllowERWrite != nil {
+			if err := s.store.SetSetting(ctx, settingMCPAllowER, boolStr(*input.Body.AllowERWrite)); err != nil {
+				return nil, mapHumaError(err)
+			}
+		}
+		return s.buildMCPInfoResponse(ctx), nil
+	})
+}
+
+func (s *Server) buildMCPInfoResponse(ctx context.Context) *MCPInfoHTTPResponse {
+	exe, _ := os.Executable()
+	if exe == "" {
+		exe = "dbstudio"
+	}
+	dataDir := ""
+	if s.store != nil {
+		dataDir = s.store.DataDir()
+	}
+	base := resolveEffectiveBasePath(s.cfg.BasePath, httpRequestFromContext(ctx))
+	resp := &MCPInfoHTTPResponse{}
+	resp.Body.ExecutablePath = exe
+	resp.Body.DataDir = dataDir
+	resp.Body.HTTPEnabled = s.isMCPHTTPEnabled(ctx)
+	resp.Body.HTTPEndpoint = base + "/mcp"
+	resp.Body.GuideEndpoint = base + "/mcphow"
+	resp.Body.SkillEndpoint = base + "/SKILL.md"
+	resp.Body.AllowWrite = s.isMCPAllowWrite(ctx)
+	resp.Body.AllowERWrite = s.isMCPAllowERWrite(ctx)
+	resp.Body.AuthEnabled = s.auth != nil && s.auth.IsEnabled(ctx)
+	resp.Body.SkillMarkdown = mcp.SkillMarkdown()
+	return resp
+}
+
+// enforceFullAPITokenGuard 对显式设置为 full_api 的策略令牌施加网关级硬禁区与原子 Scope 兜底校验，
+// 防止通过 REST/WS 旁路绕过细粒度权限、盗刷 AI 网关、植入 Cron 定时任务或自我提权。
+func enforceFullAPITokenGuard(method, p string, principal auth.Principal, pol storage.APITokenPolicy) string {
+	// 1. 绝对硬禁区：任何 API 令牌一律不得访问
+	if strings.HasPrefix(p, "/ws/") ||
+		strings.HasPrefix(p, "/api/v1/auth/") ||
+		strings.HasPrefix(p, "/api/v1/mcp/") ||
+		strings.HasPrefix(p, "/api/v1/ai/") ||
+		strings.HasPrefix(p, "/api/v1/tasks") ||
+		strings.HasPrefix(p, "/api/v1/debug/") {
+		return "禁止使用 API 令牌访问账号、令牌签发、MCP 设置、AI 网关、定时任务、调试器或 WebSocket 接口"
+	}
+
+	// 2. REST 写与敏感动作按原子 Scope 强约束
+	isWriteMethod := method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+
+	if strings.HasPrefix(p, "/api/v1/connections") {
+		if p == "/api/v1/connections/test" {
+			if !pol.HasAnyScope(storage.ScopeDBRead, storage.ScopeAdminConnections) {
+				return "当前 API 令牌缺少 db:read 或 admin:connections 权限"
+			}
+			return ""
+		}
+		if isWriteMethod {
+			if !principal.IsAdmin() || !pol.HasScope(storage.ScopeAdminConnections) {
+				return "修改或删除数据库连接配置需要管理员签发的 admin:connections Scope"
+			}
+		}
+		return ""
+	}
+
+	if p == "/api/v1/dba/activity/terminate" {
+		if !pol.HasScope(storage.ScopeDBAControl) {
+			return "终止数据库活跃会话需要 dba:control Scope"
+		}
+		return ""
+	}
+
+	if strings.HasPrefix(p, "/api/v1/pipeline/") {
+		if p == "/api/v1/pipeline/backup" || p == "/api/v1/pipeline/backup/inspect" || p == "/api/v1/pipeline/export" {
+			if !pol.HasScope(storage.ScopeOpsBackup) {
+				return "执行备份、预检或导出操作需要 ops:backup Scope"
+			}
+			return ""
+		}
+		if !pol.HasScope(storage.ScopeOpsSync) {
+			return "执行恢复、传输、复制或导入操作需要 ops:sync Scope"
+		}
+		return ""
+	}
+
+	if strings.HasPrefix(p, "/api/v1/compare/") && isWriteMethod {
+		if strings.HasSuffix(p, "/apply") || strings.Contains(p, "/apply-") {
+			if strings.HasPrefix(p, "/api/v1/compare/schema") {
+				if !pol.HasScope(storage.ScopeSchemaMigrate) {
+					return "应用结构比对同步需要 schema:migrate Scope"
+				}
+				return ""
+			}
+			if !pol.HasScope(storage.ScopeOpsSync) {
+				return "应用数据比对同步或补丁重放需要 ops:sync Scope"
+			}
+			return ""
+		}
+		return ""
+	}
+
+	if strings.HasPrefix(p, "/api/v1/schema/") && isWriteMethod {
+		if strings.Contains(p, "/er/") {
+			if strings.Contains(p, "apply-ddl") {
+				if !pol.HasScope(storage.ScopeSchemaMigrate) {
+					return "将 ER 草稿表落库转正需要 schema:migrate Scope"
+				}
+				return ""
+			}
+			if !pol.HasScope(storage.ScopeWorkspaceWrite) {
+				return "创建或修改本地 ER 图与场景用例需要 workspace:write Scope"
+			}
+			return ""
+		}
+		if strings.Contains(p, "apply") || strings.Contains(p, "execute") || strings.Contains(p, "drop") || strings.Contains(p, "truncate") || strings.Contains(p, "rename") || strings.Contains(p, "create") {
+			if !pol.HasScope(storage.ScopeSchemaMigrate) {
+				return "执行数据库结构变更需要 schema:migrate Scope"
+			}
+			return ""
+		}
+		return ""
+	}
+
+	if strings.HasPrefix(p, "/api/v1/snippets") && isWriteMethod {
+		if !pol.HasScope(storage.ScopeWorkspaceWrite) {
+			return "维护 SQL 代码片段收藏夹需要 workspace:write Scope"
+		}
+		return ""
+	}
+
+	if strings.HasPrefix(p, "/api/v1/sessions/") && isWriteMethod {
+		if strings.Contains(p, "/routines/compile") {
+			if !pol.HasScope(storage.ScopeSchemaMigrate) {
+				return "编译存储过程/函数需要 schema:migrate Scope"
+			}
+			return ""
+		}
+		if strings.Contains(p, "/routines/execute") || strings.Contains(p, "/edit/") {
+			if !pol.HasScope(storage.ScopeDBWrite) {
+				return "执行存储过程或数据网格写入需要 db:write Scope"
+			}
+			return ""
+		}
+	}
+
+	if strings.HasPrefix(p, "/api/v1/query/") && isWriteMethod && !strings.HasSuffix(p, "/diagnose") && !strings.HasSuffix(p, "/explain") {
+		if !pol.HasScope(storage.ScopeDBWrite) {
+			return "通过 REST 执行自由 SQL 需要 db:write Scope"
+		}
+	}
+
+	return ""
 }

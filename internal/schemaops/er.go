@@ -9,17 +9,75 @@ import (
 	"github.com/herubber/dbstudio/internal/core"
 )
 
+// ERColumnSemanticTagInfo 字段安全语义徽标元数据定义（白名单 5 类，前后端与 SVG/MD/HTML 共享单一事实源）
+type ERColumnSemanticTagInfo struct {
+	Code      string `json:"code"`
+	Label     string `json:"label"`
+	ShortText string `json:"short_text"` // 用于离线 SVG 胶囊渲染（零 Emoji 缺字风险）
+	Color     string `json:"color"`
+}
+
+// AllowedColumnSemanticTags 字段安全语义徽标白名单列表（严格约束，避免自由文本撑乱卡片行高）
+var AllowedColumnSemanticTags = []ERColumnSemanticTagInfo{
+	{Code: "encrypted", Label: "密文存储", ShortText: "密", Color: "#f59e0b"},
+	{Code: "blind_index", Label: "盲索引", ShortText: "盲", Color: "#8b5cf6"},
+	{Code: "masked", Label: "脱敏展示", ShortText: "脱", Color: "#06b6d4"},
+	{Code: "immutable", Label: "历史不可变", ShortText: "定", Color: "#64748b"},
+	{Code: "business_key", Label: "稳定业务键", ShortText: "键", Color: "#10b981"},
+}
+
+var allowedColumnSemanticTagMap = func() map[string]ERColumnSemanticTagInfo {
+	m := make(map[string]ERColumnSemanticTagInfo, len(AllowedColumnSemanticTags))
+	for _, it := range AllowedColumnSemanticTags {
+		m[it.Code] = it
+	}
+	return m
+}()
+
+// NormalizeColumnSemanticTags 规范化并按白名单过滤去重列语义徽标
+func NormalizeColumnSemanticTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(tags))
+	out := make([]string, 0, len(tags))
+	for _, raw := range tags {
+		code := strings.ToLower(strings.TrimSpace(raw))
+		if code == "" || seen[code] {
+			continue
+		}
+		if _, ok := allowedColumnSemanticTagMap[code]; !ok {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ColumnSemanticTagMeta 查询指定语义徽标元数据
+func ColumnSemanticTagMeta(code string) (ERColumnSemanticTagInfo, bool) {
+	info, ok := allowedColumnSemanticTagMap[strings.ToLower(strings.TrimSpace(code))]
+	return info, ok
+}
+
 // ERColumn 供 ER 图表卡片渲染与无损设计态建模的列定义（向后兼容旧版 6 字段快照）
 type ERColumn struct {
-	Name          string `json:"name"`
-	DataType      string `json:"data_type"`
-	Nullable      bool   `json:"nullable"`
-	IsPrimaryKey  bool   `json:"is_primary_key"`
-	IsForeignKey  bool   `json:"is_foreign_key"`
-	DefaultExpr   string `json:"default_expr,omitempty"`
-	AutoIncrement bool   `json:"auto_increment,omitempty"`
-	Unique        bool   `json:"unique,omitempty"`
-	Comment       string `json:"comment,omitempty"`
+	Name            string   `json:"name"`
+	DataType        string   `json:"data_type"`
+	Nullable        bool     `json:"nullable"`
+	IsPrimaryKey    bool     `json:"is_primary_key"`
+	IsForeignKey    bool     `json:"is_foreign_key"`
+	DefaultExpr     string   `json:"default_expr,omitempty"`
+	AutoIncrement   bool     `json:"auto_increment,omitempty"`
+	Unique          bool     `json:"unique,omitempty"`
+	GeneratedExpr   string   `json:"generated_expr,omitempty"`
+	GeneratedStored bool     `json:"generated_stored,omitempty"`
+	Comment         string   `json:"comment,omitempty"`
+	SemanticTags    []string `json:"semantic_tags,omitempty"` // 白名单安全语义徽标：encrypted|blind_index|masked|immutable|business_key
 }
 
 // ERNode ER 图中的一张表实体节点（支持真实自省表、设计态草稿表及跨库/跨连接只读外部引用表，无损承载索引、外键与检查约束）
@@ -189,6 +247,8 @@ type SavedERNode struct {
 	Width       int        `json:"width,omitempty"`
 	Collapsed   bool       `json:"collapsed,omitempty"`
 	AccentColor string     `json:"accentColor,omitempty"` // 可选表头色标：blue | emerald | purple | amber | rose | cyan | slate
+	Locked      bool       `json:"locked,omitempty"`      // 单对象布局锁定（禁止拖动/缩放/删除）
+	BundleID    string     `json:"bundleId,omitempty"`    // 多对象无框组合 ID（整体联动平移）
 	Entity      ERNode     `json:"entity"`
 }
 
@@ -224,6 +284,8 @@ type SavedERAnnotation struct {
 	Position ERPosition            `json:"position"`
 	Width    int                   `json:"width"`
 	Height   int                   `json:"height"`
+	Locked   bool                  `json:"locked,omitempty"`   // 单对象布局锁定
+	BundleID string                `json:"bundleId,omitempty"` // 多对象无框组合 ID
 	Data     SavedERAnnotationData `json:"data"`
 }
 
@@ -245,6 +307,16 @@ type SavedEROptions struct {
 	EdgeLabelMode  string `json:"edgeLabelMode,omitempty"` // compact | full | hidden
 	Notation       string `json:"notation,omitempty"`      // arrow(默认) | crowsfoot(专业鸦足记法)
 	HideLegend     bool   `json:"hideLegend,omitempty"`    // 是否折叠画布右下角/右上角图例
+	LayoutLocked   bool   `json:"layoutLocked,omitempty"`  // 画布全局布局锁定态（防误拖只读阅览）
+}
+
+// SavedERView 单模型多子视图（Saved Lens）：仅保存可见节点集合与专属坐标覆写，底层与全量画布 100% 共享表结构、连线与场景
+type SavedERView struct {
+	ID             string                `json:"id"`
+	Name           string                `json:"name"`
+	Description    string                `json:"description,omitempty"`
+	VisibleNodeIDs []string              `json:"visibleNodeIds" nullable:"false"`
+	Positions      map[string]ERPosition `json:"positions,omitempty"`
 }
 
 // SavedERPayload 与前端 ERDiagramWorkspace 完全一致的 v1 画布快照协议
@@ -253,7 +325,64 @@ type SavedERPayload struct {
 	Nodes       []SavedERNode       `json:"nodes"`
 	Annotations []SavedERAnnotation `json:"annotations,omitempty"`
 	Edges       []SavedEREdge       `json:"edges"`
+	Views       []SavedERView       `json:"views,omitempty"`
 	Options     SavedEROptions      `json:"options"`
+}
+
+// PruneRemovedNodeIDsFromViews 从所有子视图中同步清理已删除的节点 ID 及其专属坐标
+func PruneRemovedNodeIDsFromViews(payload *SavedERPayload, removedSet map[string]bool) {
+	if payload == nil || len(payload.Views) == 0 || len(removedSet) == 0 {
+		return
+	}
+	for i := range payload.Views {
+		v := &payload.Views[i]
+		if len(v.VisibleNodeIDs) > 0 {
+			kept := make([]string, 0, len(v.VisibleNodeIDs))
+			for _, id := range v.VisibleNodeIDs {
+				if !removedSet[id] {
+					kept = append(kept, id)
+				}
+			}
+			v.VisibleNodeIDs = kept
+		}
+		for id := range removedSet {
+			delete(v.Positions, id)
+		}
+	}
+}
+
+// RemapNodeIDsInViews 在草稿表转正导致节点 ID 升级（如 users -> public.users）时同步重写所有子视图引用
+func RemapNodeIDsInViews(payload *SavedERPayload, idRemap map[string]string) {
+	if payload == nil || len(payload.Views) == 0 || len(idRemap) == 0 {
+		return
+	}
+	for i := range payload.Views {
+		v := &payload.Views[i]
+		if len(v.VisibleNodeIDs) > 0 {
+			seen := make(map[string]bool, len(v.VisibleNodeIDs))
+			nextIDs := make([]string, 0, len(v.VisibleNodeIDs))
+			for _, id := range v.VisibleNodeIDs {
+				if mapped, ok := idRemap[id]; ok {
+					id = mapped
+				}
+				if !seen[id] {
+					seen[id] = true
+					nextIDs = append(nextIDs, id)
+				}
+			}
+			v.VisibleNodeIDs = nextIDs
+		}
+		if len(v.Positions) > 0 {
+			nextPos := make(map[string]ERPosition, len(v.Positions))
+			for id, pos := range v.Positions {
+				if mapped, ok := idRemap[id]; ok {
+					id = mapped
+				}
+				nextPos[id] = pos
+			}
+			v.Positions = nextPos
+		}
+	}
 }
 
 // ParseSavedERPayload 安全反序列化画布快照 JSON（自动归一化空切片与默认视图选项）
@@ -336,15 +465,17 @@ func BuildERDiagram(database, schema string, tables []catalog.TableSchema) ERDia
 				defVal = *c.DefaultExpr
 			}
 			cols = append(cols, ERColumn{
-				Name:          c.Name,
-				DataType:      c.DataType,
-				Nullable:      c.Nullable,
-				IsPrimaryKey:  c.IsPrimaryKey,
-				IsForeignKey:  fkColSet[strings.ToLower(c.Name)],
-				DefaultExpr:   defVal,
-				AutoIncrement: c.AutoIncrement,
-				Unique:        singleUniqueSet[strings.ToLower(c.Name)],
-				Comment:       c.Comment,
+				Name:            c.Name,
+				DataType:        c.DataType,
+				Nullable:        c.Nullable,
+				IsPrimaryKey:    c.IsPrimaryKey,
+				IsForeignKey:    fkColSet[strings.ToLower(c.Name)],
+				DefaultExpr:     defVal,
+				AutoIncrement:   c.AutoIncrement,
+				Unique:          singleUniqueSet[strings.ToLower(c.Name)],
+				GeneratedExpr:   c.GeneratedExpr,
+				GeneratedStored: c.GeneratedStored,
+				Comment:         c.Comment,
 			})
 		}
 
@@ -454,14 +585,16 @@ func ERNodeToTableSchema(node ERNode, edges []SavedEREdge, nodeByID map[string]E
 			existingSingleUnique[strings.ToLower(c.Name)] = true
 		}
 		cols = append(cols, catalog.ColumnDef{
-			Name:          c.Name,
-			Ordinal:       i + 1,
-			DataType:      c.DataType,
-			Nullable:      c.Nullable && !c.IsPrimaryKey,
-			DefaultExpr:   defPtr,
-			AutoIncrement: c.AutoIncrement,
-			IsPrimaryKey:  c.IsPrimaryKey,
-			Comment:       c.Comment,
+			Name:            c.Name,
+			Ordinal:         i + 1,
+			DataType:        c.DataType,
+			Nullable:        c.Nullable && !c.IsPrimaryKey,
+			DefaultExpr:     defPtr,
+			AutoIncrement:   c.AutoIncrement,
+			IsPrimaryKey:    c.IsPrimaryKey,
+			GeneratedExpr:   c.GeneratedExpr,
+			GeneratedStored: c.GeneratedStored,
+			Comment:         c.Comment,
 		})
 	}
 

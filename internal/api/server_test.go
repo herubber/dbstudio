@@ -362,7 +362,7 @@ func TestCatalogStreamingQueryAndEditEndToEnd(t *testing.T) {
 
 func TestBasePathIndexHTMLInjectionAndRedirect(t *testing.T) {
 	mockWeb := fstest.MapFS{
-		"index.html": {Data: []byte(`<!doctype html><html><head><title>DBStudio</title></head><body><script src="./assets/app.js"></script></body></html>`)},
+		"index.html":    {Data: []byte(`<!doctype html><html><head><title>DBStudio</title></head><body><script src="./assets/app.js"></script></body></html>`)},
 		"assets/app.js": {Data: []byte(`console.log("ok");`)},
 	}
 

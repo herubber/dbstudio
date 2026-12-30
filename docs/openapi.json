@@ -88,6 +88,136 @@
         ],
         "type": "object"
       },
+      "APITokenPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_conn_manage": {
+            "description": "兼容字段：对应 admin:connections（是否允许新建/更新连接配置）",
+            "type": "boolean"
+          },
+          "allow_destructive": {
+            "description": "硬件级破坏性操作总锁（V2 默认 false，强制拦截 DROP/TRUNCATE/删列/覆盖删表/数据删除）",
+            "type": "boolean"
+          },
+          "allow_er_write": {
+            "description": "兼容字段：对应 workspace:write（是否允许创建/修改本地 ER 画布与片段）",
+            "type": "boolean"
+          },
+          "conn_policies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConnAccessPolicy"
+            },
+            "description": "按 conn_id 定制的最高优先级细粒度权限与脱敏策略",
+            "type": "object"
+          },
+          "default_access": {
+            "description": "未单独配置连接的默认级别（默认 denied 白名单制）",
+            "enum": [
+              "denied",
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "default_mask": {
+            "description": "默认级别下是否强制敏感数据脱敏",
+            "type": "boolean"
+          },
+          "env_rules": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConnAccessPolicy"
+            },
+            "description": "按连接 env_tag (dev/test/uat/staging/prod/untagged) 批量授权与脱敏规则",
+            "type": "object"
+          },
+          "policy_version": {
+            "description": "策略代数：2 为细粒度 Scope 模型；缺省/0 按 V1 策略无损自动映射",
+            "format": "int64",
+            "type": "integer"
+          },
+          "preset": {
+            "description": "可选 UI 角色预设标识：readonly_analyst | er_architect | app_developer | backup_inspector | release_dba | custom",
+            "type": "string"
+          },
+          "scope_mode": {
+            "description": "令牌适用入口：mcp_only 仅限 /mcp（默认推荐，封堵 REST/WS 旁路）| full_api 允许受控访问 REST API",
+            "enum": [
+              "mcp_only",
+              "full_api"
+            ],
+            "type": "string"
+          },
+          "scopes": {
+            "description": "V2 正交原子能力 Scope 列表（db:read / workspace:write / schema:migrate / db:write / ops:backup / ops:sync / dba:control / admin:connections）",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scope_mode",
+          "default_access",
+          "allow_er_write"
+        ],
+        "type": "object"
+      },
+      "APITokenRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_used_ip": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/APITokenPolicy"
+          },
+          "revoked_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "token_prefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "owner_user_id",
+          "owner_username",
+          "policy",
+          "expires_at_ms",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
       "ActivitySession": {
         "additionalProperties": false,
         "properties": {
@@ -614,6 +744,24 @@
         ],
         "type": "object"
       },
+      "AuthCreatePolicyTokenHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/APITokenRecord",
+            "description": "已持久化的令牌元数据与分级策略"
+          },
+          "token": {
+            "description": "一次性明文令牌（dbs_pat_...，请立即复制妥善保存）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "record"
+        ],
+        "type": "object"
+      },
       "AuthDisablePasswordHTTPRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -701,6 +849,21 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "AuthPolicyTokensListHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/APITokenRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokens"
         ],
         "type": "object"
       },
@@ -1451,6 +1614,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "not_valid": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1764,6 +1930,28 @@
           "presence",
           "is_primary_key",
           "is_temporal"
+        ],
+        "type": "object"
+      },
+      "CompareERDiagramsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "left_diagram_id": {
+            "description": "左侧基准 ER 图 ID",
+            "type": "string"
+          },
+          "right_diagram_id": {
+            "description": "右侧对比 ER 图 ID",
+            "type": "string"
+          },
+          "target_dialect": {
+            "description": "可选：生成表级对齐参考 DDL 的目标方言（留空自动取右侧或左侧图方言）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "left_diagram_id",
+          "right_diagram_id"
         ],
         "type": "object"
       },
@@ -2132,6 +2320,9 @@
       "ComposeERRequest": {
         "additionalProperties": false,
         "properties": {
+          "align_layout_from_diagram_id": {
+            "type": "string"
+          },
           "annotations": {
             "items": {
               "$ref": "#/components/schemas/ERAnnotationInput"
@@ -2141,8 +2332,20 @@
               "null"
             ]
           },
+          "avoid_overlaps": {
+            "type": "boolean"
+          },
           "clone_from_id": {
             "type": "string"
+          },
+          "column_tags": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnTagPatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "conn_id": {
             "type": "string"
@@ -2176,6 +2379,9 @@
               "array",
               "null"
             ]
+          },
+          "include_bounds": {
+            "type": "boolean"
           },
           "include_physical_fks": {
             "type": "boolean"
@@ -2219,12 +2425,58 @@
               "null"
             ]
           },
+          "return_view": {
+            "type": "string"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "schema": {
             "type": "string"
+          },
+          "sync_metadata_from": {
+            "$ref": "#/components/schemas/ERSyncMetadataFromInput"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/ERViewInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "ConnAccessPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "description": "访问级别：denied 禁止 | read_only 只读 | read_write 读写",
+            "enum": [
+              "denied",
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "mask_sensitive": {
+            "description": "是否强制对查询/画像/比对输出的行数据执行敏感脱敏",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level"
         ],
         "type": "object"
       },
@@ -2368,6 +2620,18 @@
             "description": "方言/驱动标识",
             "type": "string"
           },
+          "env_tag": {
+            "description": "环境标签（dev/test/uat/staging/prod）",
+            "enum": [
+              "",
+              "dev",
+              "test",
+              "uat",
+              "staging",
+              "prod"
+            ],
+            "type": "string"
+          },
           "file_path": {
             "description": "SQLite 文件路径",
             "type": "string"
@@ -2420,6 +2684,10 @@
             "description": "数据库端口",
             "format": "int64",
             "type": "integer"
+          },
+          "read_only": {
+            "description": "连接级只读安全硬锁（开启后禁止通过 MCP/自动化工具对该连接执行写操作）",
+            "type": "boolean"
           },
           "ssh": {
             "$ref": "#/components/schemas/SSHConfig",
@@ -2503,6 +2771,193 @@
         ],
         "type": "object"
       },
+      "CreateGrantRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "description": "可选：发起申请的 Agent/客户端名（≤48 字，如 Claude Code / T3 Code）",
+            "type": "string"
+          },
+          "allow_destructive": {
+            "description": "是否申请解锁硬件破坏锁（默认 false；申请为 true 时管理员须手动二次确认解锁）",
+            "type": "boolean"
+          },
+          "conn_hints": {
+            "description": "可选：按连接名/库名预填的细粒度权限提示（≤16 条，人类登录后自动匹配真实连接）",
+            "items": {
+              "$ref": "#/components/schemas/GrantConnHint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "default_access": {
+            "description": "未单独配置连接的默认级别（默认 read_only）",
+            "enum": [
+              "denied",
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "default_mask": {
+            "description": "默认级别下是否开启敏感脱敏（默认 true）",
+            "type": "boolean"
+          },
+          "env_rules": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConnAccessPolicy"
+            },
+            "description": "可选：按环境标签（dev/test/uat/staging/prod/untagged）批量规则",
+            "type": "object"
+          },
+          "expires_in_seconds": {
+            "description": "可选：本审批链接有效秒数（默认 1800 秒即 30 分钟，服务端钳制在 300..3600 秒）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "intent": {
+            "description": "可选申请意图：new(新建令牌) | upgrade(携带现有未吊销 Bearer dbs_pat_ 原地增量扩容) | renew(续期)",
+            "enum": [
+              "new",
+              "upgrade",
+              "renew"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "可选：建议令牌名称（≤64 字，留空自动填充默认名）",
+            "type": "string"
+          },
+          "preset": {
+            "description": "可选一键预设：readonly_analyst | er_architect | app_developer | backup_inspector | dba_release",
+            "type": "string"
+          },
+          "reason": {
+            "description": "必填：向管理员说明本次权限申请的业务用途（≤280 字，纯文本展示）",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "期望勾选的原子 Scope 列表（db:read / workspace:write / schema:migrate / db:write / ops:backup / ops:sync / dba:control / admin:connections）",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ttl_days": {
+            "description": "建议有效天数（强制钳制 1..365，默认 30；禁止 Agent 预设永不过期）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "CreateMCPGrantRequestHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "approve_url": {
+            "description": "发给人类管理员点击的极短 Web 审批链接（总长 \u003c 70 字符，登录后自动预填勾选）",
+            "type": "string"
+          },
+          "expires_at_ms": {
+            "description": "过期时间戳（毫秒）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_in_seconds": {
+            "description": "剩余有效秒数（默认 1800 秒即 30 分钟，可请求 300..3600 秒）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "instructions": {
+            "description": "面向 Agent 的下一步操作提示",
+            "type": "string"
+          },
+          "intent": {
+            "description": "归一化后的申请意图（携带未吊销现令牌时自动为 upgrade）",
+            "enum": [
+              "new",
+              "upgrade",
+              "renew"
+            ],
+            "type": "string"
+          },
+          "request_id": {
+            "description": "12 位高熵审批短码（grt_xxxxxxxxxxxx）",
+            "type": "string"
+          },
+          "risk_flags": {
+            "description": "命中的高危风险标记（非空时管理员须在审批页逐项手动确认）",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upgrade_bound": {
+            "description": "是否已安全绑定请求头携带的现有未吊销 dbs_pat_（true 时人类登录可一键原地扩容/续期，客户端免更换 Token）",
+            "type": "boolean"
+          },
+          "warnings": {
+            "description": "被自动忽略或钳制的字段告警",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "intent",
+          "upgrade_bound",
+          "approve_url",
+          "expires_at_ms",
+          "expires_in_seconds",
+          "risk_flags",
+          "instructions"
+        ],
+        "type": "object"
+      },
+      "CreatePolicyTokenInput": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_request_id": {
+            "description": "可选：关联的 AI 预填短链申请单 ID（签发成功后原子消费销毁，防二次复用）",
+            "type": "string"
+          },
+          "name": {
+            "description": "令牌备注名称（如 T3 Code / Kingbase 开发巡检）",
+            "type": "string"
+          },
+          "never_expires": {
+            "description": "是否永不过期",
+            "type": "boolean"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/APITokenPolicy",
+            "description": "令牌绑定的分级访问与脱敏策略"
+          },
+          "ttl_days": {
+            "description": "有效天数（默认 90 天，0 表示永不过期，最大 3650 天）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "policy"
+        ],
+        "type": "object"
+      },
       "CreateUserInput": {
         "additionalProperties": false,
         "properties": {
@@ -2570,6 +3025,15 @@
       "DDLPlan": {
         "additionalProperties": false,
         "properties": {
+          "blocking_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "requires_rebuild": {
             "type": "boolean"
           },
@@ -3632,6 +4096,40 @@
         ],
         "type": "object"
       },
+      "DeleteERScenarioHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scenarios_updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted_count",
+          "scenarios_updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "DeleteMCPGrantRequestHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "request_id"
+        ],
+        "type": "object"
+      },
       "DeleteSavedERDiagramResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -3795,7 +4293,9 @@
           "format": {
             "enum": [
               "markdown",
-              "html"
+              "html",
+              "xlsx",
+              "docx"
             ],
             "type": "string"
           },
@@ -3824,7 +4324,26 @@
       "DictionaryResult": {
         "additionalProperties": false,
         "properties": {
+          "binary_base64": {
+            "type": "string"
+          },
           "content": {
+            "type": "string"
+          },
+          "content_omitted": {
+            "type": "boolean"
+          },
+          "download_command": {
+            "type": "string"
+          },
+          "download_expires_in_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "download_ticket": {
+            "type": "string"
+          },
+          "download_url": {
             "type": "string"
           },
           "filename": {
@@ -3833,13 +4352,37 @@
           "format": {
             "enum": [
               "markdown",
-              "html"
+              "html",
+              "xlsx",
+              "docx"
             ],
             "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "saved_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
           },
           "table_count": {
             "format": "int64",
             "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3993,6 +4536,12 @@
           "default_expr": {
             "type": "string"
           },
+          "generated_expr": {
+            "type": "string"
+          },
+          "generated_stored": {
+            "type": "boolean"
+          },
           "is_foreign_key": {
             "type": "boolean"
           },
@@ -4004,6 +4553,15 @@
           },
           "nullable": {
             "type": "boolean"
+          },
+          "semantic_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "unique": {
             "type": "boolean"
@@ -4034,6 +4592,130 @@
         ],
         "type": "object"
       },
+      "ERColumnTagPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "table",
+          "column",
+          "tags"
+        ],
+        "type": "object"
+      },
+      "ERColumnTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "category": {
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnTemplateColumn"
+            },
+            "type": "array"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
+          "supports_prefix": {
+            "type": "boolean"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "builtin",
+          "columns"
+        ],
+        "type": "object"
+      },
+      "ERColumnTemplateColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "add_index": {
+            "type": "boolean"
+          },
+          "auto_increment": {
+            "type": "boolean"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": "string"
+          },
+          "default_expr": {
+            "type": "string"
+          },
+          "is_primary_key": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "semantic_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unique": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "data_type",
+          "nullable"
+        ],
+        "type": "object"
+      },
       "ERComposeResult": {
         "additionalProperties": false,
         "properties": {
@@ -4051,6 +4733,9 @@
           },
           "dry_run": {
             "type": "boolean"
+          },
+          "scenario_validation": {
+            "$ref": "#/components/schemas/ERScenarioValidationReport"
           },
           "stats": {
             "$ref": "#/components/schemas/ERDiagramStats"
@@ -4153,6 +4838,12 @@
             "format": "double",
             "type": "number"
           },
+          "border_crossings": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupBorderIssue"
+            },
+            "type": "array"
+          },
           "canvas_height": {
             "format": "double",
             "type": "number"
@@ -4160,6 +4851,12 @@
           "canvas_width": {
             "format": "double",
             "type": "number"
+          },
+          "group_header_collisions": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupBorderIssue"
+            },
+            "type": "array"
           },
           "group_overflows": {
             "items": {
@@ -4216,6 +4913,8 @@
           "tables_without_pk",
           "overlaps",
           "group_overflows",
+          "group_header_collisions",
+          "border_crossings",
           "warnings",
           "skipped",
           "node_bounds",
@@ -4301,6 +5000,191 @@
         ],
         "type": "object"
       },
+      "ERDiagramColumnDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "differences": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "left_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "left_type": {
+            "type": "string"
+          },
+          "right_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "right_type": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "added_right",
+              "only_left",
+              "modified"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "status",
+          "differences"
+        ],
+        "type": "object"
+      },
+      "ERDiagramCompareResult": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "type": "string"
+          },
+          "left": {
+            "$ref": "#/components/schemas/ERDiagramCompareSideSnapshot"
+          },
+          "node_status_left": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "node_status_right": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "right": {
+            "$ref": "#/components/schemas/ERDiagramCompareSideSnapshot"
+          },
+          "scenario_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERDiagramScenarioDiff"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ERDiagramCompareSummary"
+          },
+          "table_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERDiagramTableDiff"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dialect",
+          "left",
+          "right",
+          "summary",
+          "table_diffs",
+          "scenario_diffs",
+          "node_status_left",
+          "node_status_right"
+        ],
+        "type": "object"
+      },
+      "ERDiagramCompareSideSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "diagram": {
+            "$ref": "#/components/schemas/SavedERDiagramSummary"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SavedERPayload"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "diagram",
+          "payload",
+          "scenarios"
+        ],
+        "type": "object"
+      },
+      "ERDiagramCompareSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "column_tag_diff_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "different_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "identical_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "left_only_scenarios": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "left_only_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "right_only_scenarios": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "right_only_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scenario_diff_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "shared_scenarios": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_unique_tables": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_unique_tables",
+          "identical_tables",
+          "different_tables",
+          "left_only_tables",
+          "right_only_tables",
+          "column_tag_diff_tables",
+          "shared_scenarios",
+          "scenario_diff_count",
+          "left_only_scenarios",
+          "right_only_scenarios"
+        ],
+        "type": "object"
+      },
       "ERDiagramRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -4374,6 +5258,41 @@
         ],
         "type": "object"
       },
+      "ERDiagramScenarioDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "differences": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "left_id": {
+            "type": "string"
+          },
+          "right_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "identical",
+              "different",
+              "left_only",
+              "right_only"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "status",
+          "differences"
+        ],
+        "type": "object"
+      },
       "ERDiagramStats": {
         "additionalProperties": false,
         "properties": {
@@ -4420,6 +5339,10 @@
           "total_tables": {
             "format": "int64",
             "type": "integer"
+          },
+          "views": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -4432,6 +5355,94 @@
           "annotation_edges",
           "groups",
           "notes_and_shapes"
+        ],
+        "type": "object"
+      },
+      "ERDiagramTableDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "align_to_left_sql": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "align_to_right_sql": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "check_diffs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "column_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ERDiagramColumnDiff"
+            },
+            "type": "array"
+          },
+          "fk_diffs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "index_diffs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "left_node_id": {
+            "type": "string"
+          },
+          "left_schema": {
+            "type": "string"
+          },
+          "right_node_id": {
+            "type": "string"
+          },
+          "right_schema": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "identical",
+              "different",
+              "left_only",
+              "right_only"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "table_key": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_key",
+          "table_name",
+          "status",
+          "summary",
+          "column_diffs",
+          "index_diffs",
+          "check_diffs",
+          "fk_diffs"
         ],
         "type": "object"
       },
@@ -4461,6 +5472,15 @@
           },
           "nullable": {
             "type": "boolean"
+          },
+          "semantic_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "unique": {
             "type": "boolean"
@@ -4617,13 +5637,32 @@
       "ERExportResult": {
         "additionalProperties": false,
         "properties": {
+          "binary_base64": {
+            "type": "string"
+          },
           "content": {
             "type": "string"
+          },
+          "content_omitted": {
+            "type": "boolean"
           },
           "diagram_id": {
             "type": "string"
           },
           "dialect": {
+            "type": "string"
+          },
+          "download_command": {
+            "type": "string"
+          },
+          "download_expires_in_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "download_ticket": {
+            "type": "string"
+          },
+          "download_url": {
             "type": "string"
           },
           "filename": {
@@ -4633,13 +5672,36 @@
             "enum": [
               "mermaid",
               "svg",
+              "png",
               "ddl",
-              "markdown"
+              "markdown",
+              "html",
+              "xlsx",
+              "docx"
             ],
+            "type": "string"
+          },
+          "image_base64": {
+            "type": "string"
+          },
+          "mime_type": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "saved_path": {
+            "type": "string"
+          },
+          "scenario_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
           },
           "statements": {
             "items": {
@@ -4649,6 +5711,12 @@
               "array",
               "null"
             ]
+          },
+          "view_id": {
+            "type": "string"
+          },
+          "visual_audit": {
+            "$ref": "#/components/schemas/ERVisualAudit"
           },
           "warnings": {
             "items": {
@@ -4698,6 +5766,34 @@
         },
         "type": "object"
       },
+      "ERGroupBorderIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "element_id": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "group_title": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "group_title",
+          "element_id",
+          "kind",
+          "suggestion"
+        ],
+        "type": "object"
+      },
       "ERGroupOverflowIssue": {
         "additionalProperties": false,
         "properties": {
@@ -4719,6 +5815,129 @@
           "group_title",
           "member_id",
           "suggestion"
+        ],
+        "type": "object"
+      },
+      "ERLintIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "is_external": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ],
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "severity",
+          "node_id",
+          "table",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ERLintReport": {
+        "additionalProperties": false,
+        "properties": {
+          "error_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "info_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ERLintIssue"
+            },
+            "type": "array"
+          },
+          "score": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ERLintSummary"
+          },
+          "warning_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "score",
+          "error_count",
+          "warning_count",
+          "info_count",
+          "summary",
+          "issues"
+        ],
+        "type": "object"
+      },
+      "ERLintSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "commented_columns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "commented_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "external_table_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_columns": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checked_tables",
+          "external_table_count",
+          "total_columns",
+          "commented_tables",
+          "commented_columns"
         ],
         "type": "object"
       },
@@ -5048,6 +6267,384 @@
         ],
         "type": "object"
       },
+      "ERScenario": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioBinding"
+            },
+            "type": "array"
+          },
+          "category": {
+            "enum": [
+              "use_case",
+              "sample_data",
+              "design_decision",
+              "edge_case",
+              "migration"
+            ],
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "sample_datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioSampleDataset"
+            },
+            "type": "array"
+          },
+          "sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "tags",
+          "bindings",
+          "sample_datasets"
+        ],
+        "type": "object"
+      },
+      "ERScenarioBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "description": "本场景聚焦的关键列名列表（聚光灯下高亮并自动展开）",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edge_ids": {
+            "description": "可选：显式指定高亮的批注连线 ID（表间关联边由绑定表集合自动推导）",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "role": {
+            "description": "该表在本场景中承担的业务角色（如 版本时间轴 / 闭包路径表）",
+            "type": "string"
+          },
+          "target": {
+            "description": "目标表自然键（如 biz_order / user_db.users）或节点 ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "ERScenarioIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "code",
+          "location",
+          "reference",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ERScenarioRowHighlight": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_columns": {
+            "description": "可选：kind=modified 时精准高亮发生变化的列名列表",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dataset_index": {
+            "description": "关联的 sample_datasets 下标（0-based）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "变更类型：added(新增绿) | modified(修改黄) | deprecated(废弃/被替代灰删除线)",
+            "enum": [
+              "added",
+              "modified",
+              "deprecated"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "可选：该行变更的一句话说明（如 status: 0→1 且写入 paid_at）",
+            "type": "string"
+          },
+          "row_index": {
+            "description": "该数据集内的数据行下标（0-based）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dataset_index",
+          "row_index",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ERScenarioSampleDataset": {
+        "additionalProperties": false,
+        "properties": {
+          "caption": {
+            "description": "示例数据说明标题",
+            "type": "string"
+          },
+          "highlight_columns": {
+            "description": "重点关注列名列表",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rows": {
+            "description": "结构化示例数据行",
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "table": {
+            "description": "关联表自然键或表名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "ERScenarioStep": {
+        "additionalProperties": false,
+        "properties": {
+          "focus_columns": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "object"
+          },
+          "focus_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "highlight_datasets": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "row_highlights": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioRowHighlight"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "ERScenarioUpsertResult": {
+        "additionalProperties": false,
+        "properties": {
+          "diagram_id": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "saved_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": "array"
+          },
+          "scenarios_updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ERScenarioValidationReport"
+          }
+        },
+        "required": [
+          "dry_run",
+          "diagram_id",
+          "saved_count",
+          "scenarios",
+          "validation"
+        ],
+        "type": "object"
+      },
+      "ERScenarioValidationItem": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioIssue"
+            },
+            "type": "array"
+          },
+          "scenario_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scenario_id",
+          "title",
+          "status",
+          "issues"
+        ],
+        "type": "object"
+      },
+      "ERScenarioValidationReport": {
+        "additionalProperties": false,
+        "properties": {
+          "broken_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "diagram_id": {
+            "type": "string"
+          },
+          "ok_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenarioValidationItem"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warning_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "ok_count",
+          "warning_count",
+          "broken_count",
+          "results"
+        ],
+        "type": "object"
+      },
       "ERSemanticAnnotation": {
         "additionalProperties": false,
         "properties": {
@@ -5261,6 +6858,15 @@
           },
           "view_mode": {
             "type": "string"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/ERSemanticViewLens"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5273,6 +6879,67 @@
           "relations",
           "annotations",
           "isolated_tables"
+        ],
+        "type": "object"
+      },
+      "ERSemanticViewLens": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "has_custom_positions": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "table_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "visible_node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "table_count",
+          "visible_node_ids"
+        ],
+        "type": "object"
+      },
+      "ERSyncMetadataFromInput": {
+        "additionalProperties": false,
+        "properties": {
+          "diagram_id": {
+            "description": "参考源 ER 图 ID",
+            "type": "string"
+          },
+          "include": {
+            "description": "可选：要同步的元数据维度列表，支持 column_tags | enum_cards | scenarios（留空默认全选三项）",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "description": "可选：目标已存在同名徽标/枚举卡/场景时是否覆盖（默认 false，仅增量补充合并）",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "diagram_id"
         ],
         "type": "object"
       },
@@ -5331,6 +6998,124 @@
           "status",
           "summary",
           "sync_statements"
+        ],
+        "type": "object"
+      },
+      "ERViewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "positions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ERPosition"
+            },
+            "type": "object"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "tables"
+        ],
+        "type": "object"
+      },
+      "ERVisualAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "border_crossings": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupBorderIssue"
+            },
+            "type": "array"
+          },
+          "canvas_height": {
+            "format": "double",
+            "type": "number"
+          },
+          "canvas_width": {
+            "format": "double",
+            "type": "number"
+          },
+          "degraded_to_svg": {
+            "type": "boolean"
+          },
+          "edge_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "enum_card_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "group_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "group_header_collisions": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupBorderIssue"
+            },
+            "type": "array"
+          },
+          "group_overflows": {
+            "items": {
+              "$ref": "#/components/schemas/ERGroupOverflowIssue"
+            },
+            "type": "array"
+          },
+          "isolated_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overlaps": {
+            "items": {
+              "$ref": "#/components/schemas/EROverlapIssue"
+            },
+            "type": "array"
+          },
+          "rasterizer": {
+            "type": "string"
+          },
+          "table_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_width",
+          "canvas_height",
+          "aspect_ratio",
+          "table_count",
+          "edge_count",
+          "group_count",
+          "enum_card_count",
+          "overlaps",
+          "group_overflows",
+          "group_header_collisions",
+          "border_crossings",
+          "isolated_tables"
         ],
         "type": "object"
       },
@@ -6012,6 +7797,15 @@
           "total_time_ms": {
             "format": "double",
             "type": "number"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -6043,6 +7837,10 @@
           },
           "sql": {
             "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -6066,13 +7864,41 @@
             "enum": [
               "mermaid",
               "svg",
+              "png",
               "ddl",
-              "markdown"
+              "markdown",
+              "html",
+              "xlsx",
+              "docx"
             ],
+            "type": "string"
+          },
+          "include_legend": {
+            "description": "是否在底部附带全语义矢量图例",
+            "type": "boolean"
+          },
+          "include_visual_audit": {
+            "description": "是否附带几何与视觉自检报告",
+            "type": "boolean"
+          },
+          "scenario_id": {
+            "description": "可选：按指定业务场景 ID 或标题切片导出聚焦子图",
             "type": "string"
           },
           "target_dialect": {
             "description": "format=ddl 时的目标方言 ID",
+            "type": "string"
+          },
+          "theme": {
+            "description": "SVG/PNG/HTML 导出主题",
+            "enum": [
+              "dark",
+              "light"
+            ],
+            "type": "string"
+          },
+          "view_id": {
+            "description": "可选：按指定单模型专题子视图 ID 或名称切片导出",
             "type": "string"
           }
         },
@@ -6272,6 +8098,210 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "GrantConnHint": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "description": "期望访问级别",
+            "enum": [
+              "denied",
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "mask_sensitive": {
+            "description": "可选：是否开启敏感数据脱敏（指针防 JSON 零值误关脱敏；缺省时 read_only 默认 true）",
+            "type": "boolean"
+          },
+          "match": {
+            "description": "目标连接提示（可填 conn_id、精确连接名或默认库名，如 app_dev）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "match",
+          "level"
+        ],
+        "type": "object"
+      },
+      "GrantRequestRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "type": "string"
+          },
+          "allow_destructive": {
+            "type": "boolean"
+          },
+          "approve_url": {
+            "type": "string"
+          },
+          "conn_hints": {
+            "items": {
+              "$ref": "#/components/schemas/GrantConnHint"
+            },
+            "type": "array"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "default_access": {
+            "enum": [
+              "denied",
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "default_mask": {
+            "type": "boolean"
+          },
+          "env_rules": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConnAccessPolicy"
+            },
+            "type": "object"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_in_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "intent": {
+            "enum": [
+              "new",
+              "upgrade",
+              "renew"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "requester_ip": {
+            "type": "string"
+          },
+          "risk_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "target_token": {
+            "$ref": "#/components/schemas/GrantTargetTokenSnapshot"
+          },
+          "target_token_id": {
+            "type": "string"
+          },
+          "ttl_days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "name",
+          "reason",
+          "scopes",
+          "default_access",
+          "default_mask",
+          "conn_hints",
+          "allow_destructive",
+          "ttl_days",
+          "risk_flags",
+          "created_at_ms",
+          "expires_at_ms",
+          "expires_in_seconds"
+        ],
+        "type": "object"
+      },
+      "GrantTargetTokenSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "can_in_place_update": {
+            "type": "boolean"
+          },
+          "current_policy": {
+            "$ref": "#/components/schemas/APITokenPolicy"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_place_denied_reason": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "owner_username": {
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "token_prefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "owner_user_id",
+          "owner_username",
+          "expires_at_ms",
+          "expired",
+          "revoked",
+          "can_in_place_update"
         ],
         "type": "object"
       },
@@ -7063,6 +9093,39 @@
         ],
         "type": "object"
       },
+      "LintERPayloadHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "diagram_id": {
+            "description": "可选：按已保存 ER 图 ID 执行体检",
+            "type": "string"
+          },
+          "driver": {
+            "description": "目标数据库方言 ID（留空默认 postgres）",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SavedERPayload",
+            "description": "可选：无状态实时画布快照（优先于 diagram_id，支持未保存画布实时体检）"
+          }
+        },
+        "type": "object"
+      },
+      "ListERColumnTemplatesHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnTemplate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
+        ],
+        "type": "object"
+      },
       "ListERRevisionsHTTPResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -7075,6 +9138,25 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "ListERScenariosHTTPResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": "array"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ERScenarioValidationReport"
+          }
+        },
+        "required": [
+          "scenarios",
+          "validation"
         ],
         "type": "object"
       },
@@ -7283,6 +9365,92 @@
         ],
         "type": "object"
       },
+      "MCPAuditListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "audits": {
+            "items": {
+              "$ref": "#/components/schemas/MCPAuditRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "audits"
+        ],
+        "type": "object"
+      },
+      "MCPAuditRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_user_id": {
+            "type": "string"
+          },
+          "actor_username": {
+            "type": "string"
+          },
+          "client_ip": {
+            "type": "string"
+          },
+          "conn_id": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "database_name": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "scope_required": {
+            "type": "string"
+          },
+          "sql_fingerprint": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_object": {
+            "type": "string"
+          },
+          "token_id": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "transport",
+          "tool_name",
+          "risk_level",
+          "status",
+          "duration_ms",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
       "MCPInfoHTTPResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -7306,12 +9474,20 @@
             "description": "当前 dbstudio 二进制绝对路径",
             "type": "string"
           },
+          "guide_endpoint": {
+            "description": "相对站点根的免登录 MCP 对接指南路径（开启 /mcp 时可读）",
+            "type": "string"
+          },
           "http_enabled": {
             "description": "当前 serve 实例是否启用了 Streamable HTTP /mcp",
             "type": "boolean"
           },
           "http_endpoint": {
             "description": "相对站点根的 MCP HTTP 端点路径",
+            "type": "string"
+          },
+          "skill_endpoint": {
+            "description": "相对站点根的免登录权威 SKILL.md 路径（开启 /mcp 时可读）",
             "type": "string"
           },
           "skill_markdown": {
@@ -7324,11 +9500,31 @@
           "data_dir",
           "http_enabled",
           "http_endpoint",
+          "guide_endpoint",
+          "skill_endpoint",
           "allow_write",
           "allow_er_write",
           "auth_enabled",
           "skill_markdown"
         ],
+        "type": "object"
+      },
+      "MCPSettingsUpdateHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_er_write": {
+            "description": "未携带分级策略令牌时的默认 ER 图画布建模开关",
+            "type": "boolean"
+          },
+          "allow_write": {
+            "description": "未携带分级策略令牌时的默认数据库写开关（建议保持 false，改用分级权限令牌授权）",
+            "type": "boolean"
+          },
+          "http_enabled": {
+            "description": "是否开启 Streamable HTTP /mcp 服务端点（热生效，无需重启）",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "NL2SQLRequest": {
@@ -7811,8 +10007,23 @@
               "null"
             ]
           },
+          "align_layout_from_diagram_id": {
+            "type": "string"
+          },
+          "avoid_overlaps": {
+            "type": "boolean"
+          },
           "change_summary": {
             "type": "string"
+          },
+          "column_tags": {
+            "items": {
+              "$ref": "#/components/schemas/ERColumnTagPatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "conn_id": {
             "type": "string"
@@ -7835,6 +10046,9 @@
           "expected_updated_at_ms": {
             "format": "int64",
             "type": "integer"
+          },
+          "include_bounds": {
+            "type": "boolean"
           },
           "layout_mode": {
             "type": "string"
@@ -7878,6 +10092,15 @@
               "null"
             ]
           },
+          "remove_scenario_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "remove_tables": {
             "items": {
               "type": "string"
@@ -7887,8 +10110,23 @@
               "null"
             ]
           },
+          "remove_view_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "return_view": {
+            "type": "string"
+          },
           "schema": {
             "type": "string"
+          },
+          "sync_metadata_from": {
+            "$ref": "#/components/schemas/ERSyncMetadataFromInput"
           },
           "upsert_annotations": {
             "items": {
@@ -7911,6 +10149,24 @@
           "upsert_relations": {
             "items": {
               "$ref": "#/components/schemas/ERRelationInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "upsert_scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "upsert_views": {
+            "items": {
+              "$ref": "#/components/schemas/ERViewInput"
             },
             "type": [
               "array",
@@ -8286,6 +10542,18 @@
             ],
             "type": "string"
           },
+          "token_id": {
+            "description": "当前请求若通过持久化 API 令牌认证，记录令牌 ID",
+            "type": "string"
+          },
+          "token_name": {
+            "description": "当前请求若通过持久化 API 令牌认证，记录令牌名称",
+            "type": "string"
+          },
+          "token_policy": {
+            "$ref": "#/components/schemas/APITokenPolicy",
+            "description": "持久化 API 令牌绑定的细粒度访问与脱敏策略"
+          },
           "user_id": {
             "type": "string"
           },
@@ -8458,6 +10726,9 @@
           "audit_summary": {
             "$ref": "#/components/schemas/AuditSummary"
           },
+          "backup_id": {
+            "type": "string"
+          },
           "created_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -8518,6 +10789,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "source_conn_id": {
+            "type": "string"
+          },
           "started_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -8539,6 +10813,9 @@
           "tables_total": {
             "format": "int64",
             "type": "integer"
+          },
+          "target_conn_id": {
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -8606,6 +10883,9 @@
           "description": {
             "type": "string"
           },
+          "diagram_id": {
+            "type": "string"
+          },
           "driver": {
             "type": "string"
           },
@@ -8613,12 +10893,19 @@
             "enum": [
               "mermaid",
               "svg",
+              "png",
               "ddl",
-              "markdown"
+              "markdown",
+              "html",
+              "xlsx",
+              "docx"
             ],
             "type": "string"
           },
           "include_legend": {
+            "type": "boolean"
+          },
+          "include_visual_audit": {
             "type": "boolean"
           },
           "name": {
@@ -8626,6 +10913,15 @@
           },
           "payload": {
             "$ref": "#/components/schemas/SavedERPayload"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "schema": {
             "type": "string"
@@ -9215,6 +11511,10 @@
             "description": "可选：写入历史修订的变更摘要",
             "type": "string"
           },
+          "clone_scenarios_from_id": {
+            "description": "可选：另存为新图时同步克隆源 ER 图的全部业务场景用例",
+            "type": "string"
+          },
           "conn_id": {
             "description": "归属连接 ID",
             "type": "string"
@@ -9275,6 +11575,9 @@
       "SavedERAnnotation": {
         "additionalProperties": false,
         "properties": {
+          "bundleId": {
+            "type": "string"
+          },
           "data": {
             "$ref": "#/components/schemas/SavedERAnnotationData"
           },
@@ -9284,6 +11587,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
           },
           "position": {
             "$ref": "#/components/schemas/ERPosition"
@@ -9414,6 +11720,14 @@
           "payload_json": {
             "type": "string"
           },
+          "scenario_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scenarios_updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
           "schema": {
             "type": "string"
           },
@@ -9474,6 +11788,14 @@
           },
           "owner_username": {
             "type": "string"
+          },
+          "scenario_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scenarios_updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
           },
           "schema": {
             "type": "string"
@@ -9587,6 +11909,9 @@
           "accentColor": {
             "type": "string"
           },
+          "bundleId": {
+            "type": "string"
+          },
           "collapsed": {
             "type": "boolean"
           },
@@ -9595,6 +11920,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
           },
           "position": {
             "$ref": "#/components/schemas/ERPosition"
@@ -9624,6 +11952,9 @@
             "type": "boolean"
           },
           "hideLegend": {
+            "type": "boolean"
+          },
+          "layoutLocked": {
             "type": "boolean"
           },
           "notation": {
@@ -9675,6 +12006,15 @@
           "version": {
             "format": "int64",
             "type": "integer"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/SavedERView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -9682,6 +12022,38 @@
           "nodes",
           "edges",
           "options"
+        ],
+        "type": "object"
+      },
+      "SavedERView": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "positions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ERPosition"
+            },
+            "type": "object"
+          },
+          "visibleNodeIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "visibleNodeIds"
         ],
         "type": "object"
       },
@@ -11650,6 +14022,40 @@
         ],
         "type": "object"
       },
+      "UpdatePolicyTokenInput": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_request_id": {
+            "description": "可选：关联的 AI 预填短链申请单 ID（原地更新成功后原子消费销毁）",
+            "type": "string"
+          },
+          "keep_expiry": {
+            "description": "是否保持原过期时间不变",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "可选：更新令牌备注名（留空保持原名）",
+            "type": "string"
+          },
+          "never_expires": {
+            "description": "是否设为永不过期",
+            "type": "boolean"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/APITokenPolicy",
+            "description": "更新后的完整分级访问与脱敏策略"
+          },
+          "ttl_days": {
+            "description": "可选：从当前时间起重新计算有效天数（\u003e0 更新过期时间；0 保持不变除非 never_expires=true）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
       "UpdateUserInput": {
         "additionalProperties": false,
         "properties": {
@@ -11670,6 +14076,29 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpsertERScenariosHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "description": "true 时仅做防漂移校验，不落盘",
+            "type": "boolean"
+          },
+          "scenarios": {
+            "description": "待新增或按 ID/标题幂等更新的业务场景用例列表",
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scenarios"
+        ],
         "type": "object"
       },
       "UserPrivilegeMatrix": {
@@ -11803,6 +14232,22 @@
         "required": [
           "cron_expr"
         ],
+        "type": "object"
+      },
+      "ValidateERScenariosHTTPRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "scenarios": {
+            "description": "可选：待校验的场景草稿；留空则校验库中已保存的全部场景",
+            "items": {
+              "$ref": "#/components/schemas/ERScenario"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ValidateWhereItem": {
@@ -12745,6 +15190,202 @@
           }
         },
         "summary": "查询当前认证模式（关闭/单密码/多账号）与已登录用户身份",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "operationId": "auth-list-policy-tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthPolicyTokensListHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出当前可见的持久化分级权限 API/MCP 令牌（管理员看全量，成员看本人）",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "auth-create-policy-token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePolicyTokenInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthCreatePolicyTokenHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "签发按连接分级权限与敏感数据脱敏的持久化 API/MCP 令牌（明文仅返回一次）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{token_id}": {
+      "delete": {
+        "operationId": "auth-delete-policy-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定的持久化 API/MCP 令牌记录（本人或管理员）",
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "auth-update-policy-token",
+        "parameters": [
+          {
+            "description": "目标 API 令牌 ID",
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "description": "目标 API 令牌 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePolicyTokenInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "同归属人原地扩容/续期已有未吊销 API/MCP 令牌的权限策略与有效期（客户端免重配立即热生效）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{token_id}/revoke": {
+      "post": {
+        "operationId": "auth-revoke-policy-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "立即吊销指定的持久化 API/MCP 令牌（本人或管理员）",
         "tags": [
           "auth"
         ]
@@ -14905,6 +17546,250 @@
         ]
       }
     },
+    "/api/v1/mcp/audits": {
+      "get": {
+        "operationId": "mcp-list-audits",
+        "parameters": [
+          {
+            "description": "按令牌 ID 过滤",
+            "explode": false,
+            "in": "query",
+            "name": "token_id",
+            "schema": {
+              "description": "按令牌 ID 过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "按工具名过滤",
+            "explode": false,
+            "in": "query",
+            "name": "tool_name",
+            "schema": {
+              "description": "按工具名过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "按连接 ID 过滤",
+            "explode": false,
+            "in": "query",
+            "name": "conn_id",
+            "schema": {
+              "description": "按连接 ID 过滤",
+              "type": "string"
+            }
+          },
+          {
+            "description": "按调用状态过滤",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "按调用状态过滤",
+              "enum": [
+                "",
+                "ok",
+                "error",
+                "denied"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "按风险级别过滤",
+            "explode": false,
+            "in": "query",
+            "name": "risk_level",
+            "schema": {
+              "description": "按风险级别过滤",
+              "enum": [
+                "",
+                "read",
+                "workspace",
+                "write",
+                "destructive",
+                "denied"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "关键字检索（工具名/令牌名/对象/SQL指纹/错误码）",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "关键字检索（工具名/令牌名/对象/SQL指纹/错误码）",
+              "type": "string"
+            }
+          },
+          {
+            "description": "返回条数上限（默认 100，最大 300）",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "description": "返回条数上限（默认 100，最大 300）",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPAuditListResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询独立的 MCP 工具操作审计日志（管理员看全量，成员看本人名下令牌）",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/v1/mcp/grant-requests": {
+      "post": {
+        "operationId": "mcp-create-grant-request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGrantRequestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateMCPGrantRequestHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "外部 AI Agent 提交最小权限 JSON 申请单，换取 \u003c70 字符极短 Web 审批链接（跟随 HTTP /mcp 开关，零数据库查询防连接名枚举）",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/v1/mcp/grant-requests/{request_id}": {
+      "delete": {
+        "operationId": "mcp-delete-grant-request",
+        "parameters": [
+          {
+            "description": "待审批申请单 ID（grt_xxxxxxxxxxxx）",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "description": "待审批申请单 ID（grt_xxxxxxxxxxxx）",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteMCPGrantRequestHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "拒绝并立即销毁指定的 AI 权限申请单（仅限已登录人类浏览器会话）",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "get": {
+        "operationId": "mcp-get-grant-request",
+        "parameters": [
+          {
+            "description": "待审批申请单 ID（grt_xxxxxxxxxxxx）",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "description": "待审批申请单 ID（grt_xxxxxxxxxxxx）",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRequestRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "读取指定待审批 AI 权限申请单详情（仅限已登录人类浏览器会话，拒绝一切 API 令牌调用）",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
     "/api/v1/mcp/info": {
       "get": {
         "operationId": "mcp-info",
@@ -14931,6 +17816,47 @@
           }
         },
         "summary": "获取 DBStudio 内置 MCP Server 接入配置元信息（仅管理员）",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/v1/mcp/settings": {
+      "put": {
+        "operationId": "mcp-update-settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MCPSettingsUpdateHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPInfoHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "动态热开启/关闭 Streamable HTTP /mcp 端点及默认安全策略（仅管理员，无需重启）",
         "tags": [
           "mcp"
         ]
@@ -15840,7 +18766,7 @@
             "description": "Error"
           }
         },
-        "summary": "批量自省并导出 Markdown 或 100% 离线自包含 HTML 数据字典",
+        "summary": "批量自省并导出 Markdown、离线自包含 HTML、原生 Excel (.xlsx) 或 Word (.docx) 数据字典",
         "tags": [
           "SchemaOps"
         ]
@@ -15882,6 +18808,153 @@
           }
         },
         "summary": "批量自省表结构与外键关系，生成离线 ER 图节点与关系边",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/column-templates": {
+      "get": {
+        "operationId": "listERColumnTemplates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListERColumnTemplatesHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "列出内置只读与当前用户自定义的标准列组模板（字段域、审计列组、国密三件套等）",
+        "tags": [
+          "SchemaOps"
+        ]
+      },
+      "post": {
+        "operationId": "upsertERColumnTemplate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ERColumnTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERColumnTemplate"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建或按 ID 更新自定义标准列组模板（禁止改写内置只读模板）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/column-templates/{id}": {
+      "delete": {
+        "operationId": "deleteERColumnTemplate",
+        "parameters": [
+          {
+            "description": "自定义标准列组模板 ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "自定义标准列组模板 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定的自定义标准列组模板（仅创建者或管理员可删，内置模板受保护）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/compare": {
+      "post": {
+        "operationId": "compareERDiagrams",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareERDiagramsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERDiagramCompareResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "纯快照毫秒级对比两张已保存 ER 图的表结构、索引、CHECK、外键、安全语义徽标与业务场景差异（零数据库连接开销，供双 ER 图并排视口联动 Diff 视图使用）",
         "tags": [
           "SchemaOps"
         ]
@@ -16046,6 +19119,47 @@
           }
         },
         "summary": "无状态调用后端权威 ER 混合排版引擎（自动分层 + 分组包框 + 边锚点优化 + 碰撞体检）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/lint": {
+      "post": {
+        "operationId": "lintERPayload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LintERPayloadHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERLintReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "对当前 ER 画布或已保存 ER 图执行 9 条表设计规范体检（缺主键/缺注释/外键类型不兼容/外键缺索引/命名保留字/冗余前缀索引等），返回健康分与可定位告警清单",
         "tags": [
           "SchemaOps"
         ]
@@ -16636,6 +19750,217 @@
           }
         },
         "summary": "将 ER 关系图安全回滚至指定历史修订版本（回滚前自动留档当前版本）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios": {
+      "get": {
+        "operationId": "listERScenarios",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "是否返回完整 Markdown 正文与示例数据行（默认 true）",
+            "explode": false,
+            "in": "query",
+            "name": "include_detail",
+            "schema": {
+              "default": true,
+              "description": "是否返回完整 Markdown 正文与示例数据行（默认 true）",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListERScenariosHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查询指定 ER 图的全部业务场景用例及实时防漂移校验报告",
+        "tags": [
+          "SchemaOps"
+        ]
+      },
+      "post": {
+        "operationId": "upsertERScenarios",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertERScenariosHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERScenarioUpsertResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "批量新增或幂等更新 ER 图业务场景用例与联动示例数据（与画布坐标独立存储，零乐观锁冲突）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios/validate": {
+      "post": {
+        "operationId": "validateERScenarios",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateERScenariosHTTPRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERScenarioValidationReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "对指定 ER 图的场景用例执行只读防漂移体检（检查表/列/枚举值/Markdown 行内引用漂移）",
+        "tags": [
+          "SchemaOps"
+        ]
+      }
+    },
+    "/api/v1/schema/er/saved/{diagram_id}/scenarios/{scenario_id}": {
+      "delete": {
+        "operationId": "deleteERScenario",
+        "parameters": [
+          {
+            "description": "已保存 ER 图唯一 ID",
+            "in": "path",
+            "name": "diagram_id",
+            "required": true,
+            "schema": {
+              "description": "已保存 ER 图唯一 ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "要删除的场景用例 ID",
+            "in": "path",
+            "name": "scenario_id",
+            "required": true,
+            "schema": {
+              "description": "要删除的场景用例 ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteERScenarioHTTPResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除指定 ER 图下的单条业务场景用例",
         "tags": [
           "SchemaOps"
         ]

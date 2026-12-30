@@ -143,6 +143,7 @@ type ForeignKeyDef struct {
 type CheckDef struct {
 	Name       string `json:"name"`
 	Expression string `json:"expression"`
+	NotValid   bool   `json:"not_valid,omitempty"` // PG / KingbaseES 支持 ADD CONSTRAINT ... CHECK (...) NOT VALID 避免大表排他扫描
 }
 
 // TriggerDef 表触发器定义
@@ -274,6 +275,11 @@ type Provider interface {
 // TablespaceProvider 支持表空间目录自省的方言可选扩展接口（PG / Kingbase / Oracle / 达梦 / MySQL）
 type TablespaceProvider interface {
 	ListTablespaces(ctx context.Context, conn driver.Conn) ([]TablespaceInfo, error)
+}
+
+// BatchTableProvider 支持单次批量拉取多张表完整结构的系统目录加速接口（PG / Kingbase / OpenGauss / MySQL 等）
+type BatchTableProvider interface {
+	IntrospectTablesBatch(ctx context.Context, conn driver.Conn, schema string, tables []string) ([]TableSchema, error)
 }
 
 // ProviderFor 按方言与真实线协议返回对应系统目录 Provider（全量 47 方言 100% 覆盖）

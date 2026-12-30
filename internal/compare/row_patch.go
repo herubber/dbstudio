@@ -190,7 +190,9 @@ func (s *Service) StartDataRowPatchJob(req DataRowPatchRequest) (job.Record, err
 	}
 
 	title := fmt.Sprintf("精确行同步 (%d 表 · %d 条)", len(req.Tables), totalRows)
-	rec := s.jobs.Submit(job.KindDataSync, title, func(ctx context.Context, rep *job.Reporter) error {
+	rec := s.jobs.SubmitWithMeta(job.KindDataSync, title, job.SubmitMeta{
+		TargetConnID: req.Target.ConnID,
+	}, func(ctx context.Context, rep *job.Reporter) error {
 		rep.SetStage("初始化目标库连接并计算外键拓扑写入顺序")
 		res, execErr := s.applyDataRowPatchInternal(ctx, req, rep)
 

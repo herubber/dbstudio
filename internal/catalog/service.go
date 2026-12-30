@@ -105,6 +105,30 @@ func (s *Service) IntrospectTable(ctx context.Context, sessionID, schema, table 
 	return out, err
 }
 
+// IntrospectTablesBatch 在单次会话借出锁内批量自省多张表结构（PG/Kingbase/MySQL 自动启用 6-SQL 批量集合加速）
+func (s *Service) IntrospectTablesBatch(ctx context.Context, sessionID, schema string, tables []string) ([]TableSchema, error) {
+	if len(tables) == 0 {
+		return []TableSchema{}, nil
+	}
+	var out []TableSchema
+	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {
+		p, err := ProviderFor(meta.Dialect)
+		if err != nil {
+			return err
+		}
+		if bp, ok := p.(BatchTableProvider); ok {
+			out, err = bp.IntrospectTablesBatch(ctx, conn, schema, tables)
+			return err
+		}
+		out = fallbackIntrospectSequential(ctx, p, conn, schema, tables)
+		return nil
+	})
+	if out == nil {
+		out = []TableSchema{}
+	}
+	return out, err
+}
+
 func (s *Service) ListRoutines(ctx context.Context, sessionID, schema string) ([]RoutineInfo, error) {
 	var out []RoutineInfo
 	err := s.sessions.WithConn(ctx, sessionID, func(conn driver.Conn, meta session.SessionSummary) error {

@@ -1,13 +1,24 @@
 package schemaops
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"math"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/herubber/dbstudio/internal/catalog"
 	"github.com/herubber/dbstudio/internal/core"
@@ -19,25 +30,66 @@ const (
 	svgFontMono = "'JetBrains Mono','Fira Code',Consolas,'Courier New',monospace"
 )
 
+// ERVisualAudit ER 画布视觉与几何质量自检摘要（供多模态与纯文本 Agent 验收排版）
+type ERVisualAudit struct {
+	CanvasWidth           float64                `json:"canvas_width"`
+	CanvasHeight          float64                `json:"canvas_height"`
+	AspectRatio           float64                `json:"aspect_ratio"`
+	TableCount            int                    `json:"table_count"`
+	EdgeCount             int                    `json:"edge_count"`
+	GroupCount            int                    `json:"group_count"`
+	EnumCardCount         int                    `json:"enum_card_count"`
+	Overlaps              []EROverlapIssue       `json:"overlaps" nullable:"false"`
+	GroupOverflows        []ERGroupOverflowIssue `json:"group_overflows" nullable:"false"`
+	GroupHeaderCollisions []ERGroupBorderIssue   `json:"group_header_collisions" nullable:"false"`
+	BorderCrossings       []ERGroupBorderIssue   `json:"border_crossings" nullable:"false"`
+	IsolatedTables        []string               `json:"isolated_tables" nullable:"false"`
+	Rasterizer            string                 `json:"rasterizer,omitempty"`
+	DegradedToSVG         bool                   `json:"degraded_to_svg,omitempty"`
+}
+
 // ERExportResult ER 图多格式导出结果
 type ERExportResult struct {
-	DiagramID  string   `json:"diagram_id,omitempty"`
-	Name       string   `json:"name"`
-	Format     string   `json:"format" enum:"mermaid,svg,ddl,markdown"`
-	Dialect    string   `json:"dialect,omitempty"`
-	Filename   string   `json:"filename"`
-	Content    string   `json:"content"`
-	Statements []string `json:"statements,omitempty"` // format=ddl 时的独立语句数组
-	Warnings   []string `json:"warnings,omitempty"`
+	DiagramID                string         `json:"diagram_id,omitempty"`
+	ScenarioID               string         `json:"scenario_id,omitempty"`
+	ViewID                   string         `json:"view_id,omitempty"`
+	Name                     string         `json:"name"`
+	Format                   string         `json:"format" enum:"mermaid,svg,png,ddl,markdown,html,xlsx,docx"`
+	MimeType                 string         `json:"mime_type,omitempty"`
+	Dialect                  string         `json:"dialect,omitempty"`
+	Filename                 string         `json:"filename"`
+	SizeBytes                int            `json:"size_bytes,omitempty"`
+	SHA256                   string         `json:"sha256,omitempty"`
+	Content                  string         `json:"content"`
+	ContentOmitted           bool           `json:"content_omitted,omitempty"`
+	ImageBase64              string         `json:"image_base64,omitempty"`
+	BinaryBase64             string         `json:"binary_base64,omitempty"` // 专用于 xlsx/docx 等非图像二进制文档导出（绝不混用 ImageBase64）
+	SavedPath                string         `json:"saved_path,omitempty"`
+	DownloadTicket           string         `json:"download_ticket,omitempty"`
+	DownloadURL              string         `json:"download_url,omitempty"`
+	DownloadCommand          string         `json:"download_command,omitempty"`
+	DownloadExpiresInSeconds int64          `json:"download_expires_in_seconds,omitempty"`
+	VisualAudit              *ERVisualAudit `json:"visual_audit,omitempty"`
+	Statements               []string       `json:"statements,omitempty"` // format=ddl 时的独立语句数组
+	Warnings                 []string       `json:"warnings,omitempty"`
 }
 
 // ExportERDiagramOptions ER 图导出参数
 type ExportERDiagramOptions struct {
-	Format        string         // mermaid | svg | ddl | markdown
-	TargetDialect core.DialectId // format=ddl 时目标方言（留空使用图归属 driver，兜底 postgres）
-	DDLScope      string         // draft_only(默认，仅导出草稿表+planned_fk) | all(全部表+外键)
-	Theme         string         // svg 主题：dark(默认) | light
-	IncludeLegend bool           // svg 是否包含底部全语义矢量图例栏
+	Format             string               // mermaid | svg | png | ddl | markdown | html | xlsx | docx
+	TargetDialect      core.DialectId       // format=ddl 时目标方言（留空使用图归属 driver，兜底 postgres）
+	DDLScope           string               // draft_only(默认，仅导出草稿表+planned_fk) | all(全部表+外键)
+	Theme              string               // svg/png/html 主题：dark(默认) | light
+	IncludeLegend      bool                 // svg/png/html 是否包含底部全语义矢量图例栏
+	Scenarios          []storage.ERScenario // 可选：format=markdown/html/docx/xlsx 或 scenario_id/view_id 切片时使用的业务场景与示例数据集
+	ScenarioID         string               // 可选：单场景聚焦导出（支持场景 ID 或标题；仅保留关联表、内部边、附着枚举卡与交集分组框）
+	ViewID             string               // 可选：按单模型专题子视图（Saved Lens）ID 或精确名称切片导出（与 ScenarioID 二选一）
+	CompactSliceLayout *bool                // 可选：scenario_id/view_id 切片导出时是否自动紧凑重排（scenario_id 默认 true；view_id 无手调坐标默认 true，有手调坐标默认 false）
+	OutputPath         string               // 可选：本地 stdio 模式落盘路径
+	AllowLocalOutput   bool                 // 安全闸门：是否允许写本地 OutputPath
+	OmitInlineContent  bool                 // 可选：已本地落盘后是否省略超大内联 content 以节省 Agent 上下文 Token
+	IncludeVisualAudit bool                 // 是否附带几何与视觉自检报告
+	MaxPixelWidth      int                  // format=png 时目标最大像素宽（默认 1800）
 }
 
 // SVGRenderOptions 后端纯矢量 SVG 渲染参数（同时供 MCP 导出、Web SVG 导出与前端 2x PNG 栅格化共用）
@@ -48,18 +100,21 @@ type SVGRenderOptions struct {
 
 // RenderERPayloadRequest 前端画布无状态实时渲染请求（零副作用，支持未保存与 dirty 画布导出最新产物）
 type RenderERPayloadRequest struct {
-	Name          string         `json:"name,omitempty"`
-	Description   string         `json:"description,omitempty"`
-	ConnName      string         `json:"conn_name,omitempty"`
-	Database      string         `json:"database,omitempty"`
-	Schema        string         `json:"schema,omitempty"`
-	Driver        string         `json:"driver,omitempty"`
-	Format        string         `json:"format" enum:"mermaid,svg,ddl,markdown"`
-	TargetDialect string         `json:"target_dialect,omitempty"`
-	DDLScope      string         `json:"ddl_scope,omitempty" enum:"draft_only,all"`
-	Theme         string         `json:"theme,omitempty" enum:"dark,light"`
-	IncludeLegend bool           `json:"include_legend,omitempty"`
-	Payload       SavedERPayload `json:"payload"`
+	DiagramID          string               `json:"diagram_id,omitempty"`
+	Name               string               `json:"name,omitempty"`
+	Description        string               `json:"description,omitempty"`
+	ConnName           string               `json:"conn_name,omitempty"`
+	Database           string               `json:"database,omitempty"`
+	Schema             string               `json:"schema,omitempty"`
+	Driver             string               `json:"driver,omitempty"`
+	Format             string               `json:"format" enum:"mermaid,svg,png,ddl,markdown,html,xlsx,docx"`
+	TargetDialect      string               `json:"target_dialect,omitempty"`
+	DDLScope           string               `json:"ddl_scope,omitempty" enum:"draft_only,all"`
+	Theme              string               `json:"theme,omitempty" enum:"dark,light"`
+	IncludeLegend      bool                 `json:"include_legend,omitempty"`
+	IncludeVisualAudit bool                 `json:"include_visual_audit,omitempty"`
+	Scenarios          []storage.ERScenario `json:"scenarios,omitempty"`
+	Payload            SavedERPayload       `json:"payload"`
 }
 
 // LayoutERPayloadRequest 前端画布无状态后端权威排布请求
@@ -131,15 +186,17 @@ func RenderERPayload(req RenderERPayloadRequest) (ERExportResult, error) {
 		},
 	}
 	return renderERPayloadCore(rec, p, ExportERDiagramOptions{
-		Format:        req.Format,
-		TargetDialect: core.DialectId(strings.TrimSpace(req.TargetDialect)),
-		DDLScope:      req.DDLScope,
-		Theme:         req.Theme,
-		IncludeLegend: req.IncludeLegend,
+		Format:             req.Format,
+		TargetDialect:      core.DialectId(strings.TrimSpace(req.TargetDialect)),
+		DDLScope:           req.DDLScope,
+		Theme:              req.Theme,
+		IncludeLegend:      req.IncludeLegend,
+		Scenarios:          req.Scenarios,
+		IncludeVisualAudit: req.IncludeVisualAudit,
 	})
 }
 
-// LayoutERPayload 无状态执行后端权威混合排版 + 分组自动包框 + 边锚点优化 + 几何体检
+// LayoutERPayload 无状态执行后端权威混合排版 + 分组自动包框 + 2D 零碰撞标注探位 + 边锚点优化 + 几何体检
 func LayoutERPayload(req LayoutERPayloadRequest) LayoutERPayloadResult {
 	p := req.Payload
 	if p.Version <= 0 {
@@ -157,6 +214,8 @@ func LayoutERPayload(req LayoutERPayloadRequest) LayoutERPayloadResult {
 	}
 	ComputeAutoLayout(&p, mode, nil)
 	AutoFitGroupZones(&p, nil)
+	PlaceAnnotationsCollisionFree(&p, nil, nil, nil, "", "", true)
+	AutoFitGroupZones(&p, nil)
 	for i := range p.Edges {
 		OptimizeEdgeHandles(&p.Edges[i], p, "auto", "auto")
 	}
@@ -167,35 +226,539 @@ func LayoutERPayload(req LayoutERPayloadRequest) LayoutERPayloadResult {
 	}
 }
 
+// SliceERPayloadForScenario 无副作用提取指定场景关联的局部子图（表、内部边、附着枚举卡/便签、成员求交后的分组框），
+// 并在 compactLayout=true 时对 3~5 张核心表副本执行轻量紧凑排版，彻底消除从 30+ 表大图切片时的空白荒漠。
+func SliceERPayloadForScenario(
+	payload SavedERPayload,
+	scenarios []storage.ERScenario,
+	primaryDatabase, defaultSchema, scenarioIDOrTitle string,
+	compactLayout bool,
+) (SavedERPayload, []storage.ERScenario, *storage.ERScenario, error) {
+	key := strings.TrimSpace(scenarioIDOrTitle)
+	if key == "" {
+		return payload, scenarios, nil, nil
+	}
+	var matched *storage.ERScenario
+	for i := range scenarios {
+		if strings.EqualFold(strings.TrimSpace(scenarios[i].ID), key) ||
+			strings.EqualFold(strings.TrimSpace(scenarios[i].Title), key) {
+			cp := scenarios[i]
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return SavedERPayload{}, nil, nil, core.NewError(core.CodeNotFound, fmt.Sprintf("未在当前 ER 图中找到指定场景 %q（可传 scenario_id 或精确标题）", key), nil)
+	}
+
+	targetNodeIDs := make(map[string]bool)
+	addTableRef := func(raw string) {
+		rawTrim := strings.TrimSpace(raw)
+		if rawTrim == "" {
+			return
+		}
+		if nid, _ := resolveTableNodeIDWithScope(payload, primaryDatabase, defaultSchema, rawTrim); nid != "" {
+			targetNodeIDs[nid] = true
+		}
+	}
+	for _, b := range matched.Bindings {
+		addTableRef(b.Target)
+	}
+	for _, ds := range matched.SampleDatasets {
+		addTableRef(ds.Table)
+	}
+	for _, st := range matched.Steps {
+		for _, ft := range st.FocusTables {
+			addTableRef(ft)
+		}
+		for k := range st.FocusColumns {
+			addTableRef(k)
+		}
+	}
+	if len(targetNodeIDs) == 0 {
+		return SavedERPayload{}, nil, nil, core.NewError(core.CodeBadRequest, fmt.Sprintf("场景 %q 未绑定任何存在于当前画布中的数据表，无法切片导出", matched.Title), nil)
+	}
+
+	sliced := SavedERPayload{
+		Version:     payload.Version,
+		Options:     payload.Options,
+		Nodes:       make([]SavedERNode, 0, len(targetNodeIDs)),
+		Edges:       make([]SavedEREdge, 0),
+		Annotations: make([]SavedERAnnotation, 0),
+	}
+	for _, n := range payload.Nodes {
+		if targetNodeIDs[n.ID] {
+			sliced.Nodes = append(sliced.Nodes, n)
+		}
+	}
+
+	// 收集附着到目标表集合的一跳标注（enumCard / textNote / shapeBadge）
+	attachedAnnoIDs := make(map[string]bool)
+	for _, e := range payload.Edges {
+		if e.Data.Origin == "annotation" {
+			if targetNodeIDs[e.Source] {
+				attachedAnnoIDs[e.Target] = true
+			} else if targetNodeIDs[e.Target] {
+				attachedAnnoIDs[e.Source] = true
+			}
+		}
+	}
+	for _, a := range payload.Annotations {
+		if a.Type == "groupZone" {
+			continue
+		}
+		if attachedAnnoIDs[a.ID] {
+			sliced.Annotations = append(sliced.Annotations, a)
+		}
+	}
+
+	// 保留目标表内部边 + 已纳入附着标注的引导边
+	for _, e := range payload.Edges {
+		if e.Data.Origin == "annotation" {
+			if (targetNodeIDs[e.Source] && attachedAnnoIDs[e.Target]) ||
+				(targetNodeIDs[e.Target] && attachedAnnoIDs[e.Source]) {
+				sliced.Edges = append(sliced.Edges, e)
+			}
+			continue
+		}
+		if targetNodeIDs[e.Source] && targetNodeIDs[e.Target] {
+			sliced.Edges = append(sliced.Edges, e)
+		}
+	}
+
+	// 分组框取成员交集，空集剔除；非空集重置显式固定宽高以便重新贴合切片表集合
+	for _, a := range payload.Annotations {
+		if a.Type != "groupZone" {
+			continue
+		}
+		var keptMembers []string
+		for _, m := range a.Data.Members {
+			if targetNodeIDs[m] {
+				keptMembers = append(keptMembers, m)
+			}
+		}
+		if len(keptMembers) == 0 {
+			continue
+		}
+		cp := a
+		cp.Data.Members = keptMembers
+		cp.Width = 0
+		cp.Height = 0
+		sliced.Annotations = append(sliced.Annotations, cp)
+	}
+
+	if compactLayout {
+		// 对切片副本跑轻量紧凑布局与防重叠标注探位
+		ComputeAutoLayout(&sliced, "auto", nil)
+		AutoFitGroupZones(&sliced, nil)
+		attachTarget := make(map[string][2]string)
+		relPlace := make(map[string]RelativePlacement)
+		for _, a := range sliced.Annotations {
+			if a.Type == "groupZone" {
+				continue
+			}
+			var tgtNode string
+			tgtCol := strings.TrimSpace(a.Data.TargetColumn)
+			for _, e := range sliced.Edges {
+				if e.Data.Origin == "annotation" && e.Source == a.ID && targetNodeIDs[e.Target] {
+					tgtNode = e.Target
+					break
+				}
+				if e.Data.Origin == "annotation" && e.Target == a.ID && targetNodeIDs[e.Source] {
+					tgtNode = e.Source
+					break
+				}
+			}
+			if tgtNode != "" {
+				attachTarget[a.ID] = [2]string{tgtNode, tgtCol}
+				relPlace[a.ID] = RelativePlacement{Near: tgtNode, Side: "right", Gap: 44}
+			}
+		}
+		PlaceAnnotationsCollisionFree(&sliced, nil, relPlace, attachTarget, primaryDatabase, defaultSchema, true)
+		AutoFitGroupZones(&sliced, nil)
+		for i := range sliced.Edges {
+			OptimizeEdgeHandles(&sliced.Edges[i], sliced, "auto", "auto")
+		}
+	}
+
+	return sliced, []storage.ERScenario{*matched}, matched, nil
+}
+
+// SliceERPayloadForView 无副作用提取指定专题子视图（Saved Lens）的可见表、附着标注、内部边与交集分组框，
+// 并按子视图专属坐标 positions 渲染；当子视图未配置专属坐标时默认执行紧凑自动排版以消除空白带。
+func SliceERPayloadForView(
+	payload SavedERPayload,
+	scenarios []storage.ERScenario,
+	primaryDatabase, defaultSchema, viewIDOrName string,
+	compactOverride *bool,
+) (SavedERPayload, []storage.ERScenario, *SavedERView, error) {
+	key := strings.TrimSpace(viewIDOrName)
+	if key == "" {
+		return payload, scenarios, nil, nil
+	}
+	var matched *SavedERView
+	for i := range payload.Views {
+		if strings.EqualFold(strings.TrimSpace(payload.Views[i].ID), key) ||
+			strings.EqualFold(strings.TrimSpace(payload.Views[i].Name), key) {
+			cp := payload.Views[i]
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return SavedERPayload{}, nil, nil, core.NewError(core.CodeNotFound, fmt.Sprintf("未在当前 ER 图中找到指定子视图 %q（可传 view_id 或精确视图名称）", key), nil)
+	}
+
+	visSet := make(map[string]bool, len(matched.VisibleNodeIDs))
+	for _, id := range matched.VisibleNodeIDs {
+		if t := strings.TrimSpace(id); t != "" {
+			visSet[t] = true
+		}
+	}
+
+	targetTableIDs := make(map[string]bool)
+	sliced := SavedERPayload{
+		Version:     payload.Version,
+		Options:     payload.Options,
+		Nodes:       make([]SavedERNode, 0, len(visSet)),
+		Edges:       make([]SavedEREdge, 0),
+		Annotations: make([]SavedERAnnotation, 0),
+	}
+	for _, n := range payload.Nodes {
+		if !visSet[n.ID] {
+			continue
+		}
+		cp := n
+		if pos, ok := matched.Positions[n.ID]; ok {
+			cp.Position = pos
+		}
+		sliced.Nodes = append(sliced.Nodes, cp)
+		targetTableIDs[n.ID] = true
+	}
+	if len(sliced.Nodes) == 0 {
+		return SavedERPayload{}, nil, nil, core.NewError(core.CodeBadRequest, fmt.Sprintf("子视图 %q 未包含任何存在于当前画布中的数据表，无法切片导出", matched.Name), nil)
+	}
+
+	// 纳入子视图显式勾选的非分组标注 + 附着在可见表上的一跳枚举卡/便签/徽章
+	includedAnnoIDs := make(map[string]bool)
+	for _, a := range payload.Annotations {
+		if a.Type != "groupZone" && visSet[a.ID] {
+			includedAnnoIDs[a.ID] = true
+		}
+	}
+	for _, e := range payload.Edges {
+		if e.Data.Origin == "annotation" {
+			if targetTableIDs[e.Source] {
+				includedAnnoIDs[e.Target] = true
+			} else if targetTableIDs[e.Target] {
+				includedAnnoIDs[e.Source] = true
+			}
+		}
+	}
+	for _, a := range payload.Annotations {
+		if a.Type == "groupZone" {
+			continue
+		}
+		if includedAnnoIDs[a.ID] {
+			cp := a
+			if pos, ok := matched.Positions[a.ID]; ok {
+				cp.Position = pos
+			}
+			sliced.Annotations = append(sliced.Annotations, cp)
+		}
+	}
+
+	// 保留两端均落在可见集合内的表关系边与附着批注边
+	for _, e := range payload.Edges {
+		if e.Data.Origin == "annotation" {
+			if (targetTableIDs[e.Source] && includedAnnoIDs[e.Target]) ||
+				(targetTableIDs[e.Target] && includedAnnoIDs[e.Source]) {
+				sliced.Edges = append(sliced.Edges, e)
+			}
+			continue
+		}
+		if targetTableIDs[e.Source] && targetTableIDs[e.Target] {
+			sliced.Edges = append(sliced.Edges, e)
+		}
+	}
+
+	// 分组框取成员交集；仅保留交集非空的分组框
+	hasCustomPos := len(matched.Positions) > 0
+	shouldCompact := !hasCustomPos
+	if compactOverride != nil {
+		shouldCompact = *compactOverride
+	}
+	for _, a := range payload.Annotations {
+		if a.Type != "groupZone" {
+			continue
+		}
+		var keptMembers []string
+		for _, m := range a.Data.Members {
+			if targetTableIDs[m] || includedAnnoIDs[m] {
+				keptMembers = append(keptMembers, m)
+			}
+		}
+		if len(keptMembers) == 0 && !visSet[a.ID] {
+			continue
+		}
+		cp := a
+		cp.Data.Members = keptMembers
+		if pos, ok := matched.Positions[a.ID]; ok {
+			cp.Position = pos
+		}
+		if shouldCompact || len(keptMembers) < len(a.Data.Members) {
+			cp.Width = 0
+			cp.Height = 0
+		}
+		sliced.Annotations = append(sliced.Annotations, cp)
+	}
+
+	if shouldCompact {
+		ComputeAutoLayout(&sliced, "auto", nil)
+		AutoFitGroupZones(&sliced, nil)
+		attachTarget := make(map[string][2]string)
+		relPlace := make(map[string]RelativePlacement)
+		for _, a := range sliced.Annotations {
+			if a.Type == "groupZone" {
+				continue
+			}
+			var tgtNode string
+			tgtCol := strings.TrimSpace(a.Data.TargetColumn)
+			for _, e := range sliced.Edges {
+				if e.Data.Origin == "annotation" && e.Source == a.ID && targetTableIDs[e.Target] {
+					tgtNode = e.Target
+					break
+				}
+				if e.Data.Origin == "annotation" && e.Target == a.ID && targetTableIDs[e.Source] {
+					tgtNode = e.Source
+					break
+				}
+			}
+			if tgtNode != "" {
+				attachTarget[a.ID] = [2]string{tgtNode, tgtCol}
+				relPlace[a.ID] = RelativePlacement{Near: tgtNode, Side: "right", Gap: 44}
+			}
+		}
+		PlaceAnnotationsCollisionFree(&sliced, nil, relPlace, attachTarget, primaryDatabase, defaultSchema, true)
+		AutoFitGroupZones(&sliced, nil)
+		for i := range sliced.Edges {
+			OptimizeEdgeHandles(&sliced.Edges[i], sliced, "auto", "auto")
+		}
+	} else {
+		AutoFitGroupZones(&sliced, nil)
+	}
+
+	// 过滤关联业务场景：保留至少绑定了一张子视图可见表的场景，避免导出文档混入无关域用例
+	var filteredScenarios []storage.ERScenario
+	for _, sc := range scenarios {
+		hit := false
+		for _, b := range sc.Bindings {
+			if nid, _ := resolveTableNodeIDWithScope(payload, primaryDatabase, defaultSchema, b.Target); nid != "" && targetTableIDs[nid] {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			for _, ds := range sc.SampleDatasets {
+				if nid, _ := resolveTableNodeIDWithScope(payload, primaryDatabase, defaultSchema, ds.Table); nid != "" && targetTableIDs[nid] {
+					hit = true
+					break
+				}
+			}
+		}
+		if hit {
+			filteredScenarios = append(filteredScenarios, sc)
+		}
+	}
+
+	return sliced, filteredScenarios, matched, nil
+}
+
+func computeBytesSHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func renderERPayloadCore(rec storage.SavedERDiagram, payload SavedERPayload, opts ExportERDiagramOptions) (ERExportResult, error) {
 	format := strings.ToLower(strings.TrimSpace(opts.Format))
 	if format == "" {
 		format = "mermaid"
 	}
+
+	var slicedScenario *storage.ERScenario
+	var slicedView *SavedERView
+	hasScenarioSlice := strings.TrimSpace(opts.ScenarioID) != ""
+	hasViewSlice := strings.TrimSpace(opts.ViewID) != ""
+	if hasScenarioSlice && hasViewSlice {
+		return ERExportResult{}, core.NewError(core.CodeBadRequest, "scenario_id 与 view_id 不能同时指定，请二选一", nil)
+	}
+	if hasScenarioSlice {
+		compact := true
+		if opts.CompactSliceLayout != nil {
+			compact = *opts.CompactSliceLayout
+		}
+		var sErr error
+		payload, opts.Scenarios, slicedScenario, sErr = SliceERPayloadForScenario(
+			payload, opts.Scenarios, rec.Database, rec.Schema, opts.ScenarioID, compact,
+		)
+		if sErr != nil {
+			return ERExportResult{}, sErr
+		}
+	} else if hasViewSlice {
+		var vErr error
+		payload, opts.Scenarios, slicedView, vErr = SliceERPayloadForView(
+			payload, opts.Scenarios, rec.Database, rec.Schema, opts.ViewID, opts.CompactSliceLayout,
+		)
+		if vErr != nil {
+			return ERExportResult{}, vErr
+		}
+	}
+
 	baseName := sanitizeFilenamePart(rec.Name)
 	if baseName == "" {
 		baseName = "er_diagram"
 	}
+	if slicedScenario != nil {
+		if part := sanitizeFilenamePart(slicedScenario.ID); part != "" {
+			baseName += "_" + part
+		}
+	} else if slicedView != nil {
+		if part := sanitizeFilenamePart(slicedView.Name); part != "" {
+			baseName += "_" + part
+		} else if part := sanitizeFilenamePart(slicedView.ID); part != "" {
+			baseName += "_" + part
+		}
+	}
+	if strings.TrimSpace(opts.OutputPath) != "" && !opts.AllowLocalOutput {
+		return ERExportResult{}, core.NewError(core.CodeForbidden, "当前上下文禁止将导出产物写入服务端本地路径 output_path", nil)
+	}
+
+	finalizeResult := func(res ERExportResult, rawBytes []byte) ERExportResult {
+		res.SizeBytes = len(rawBytes)
+		res.SHA256 = computeBytesSHA256(rawBytes)
+		if slicedScenario != nil {
+			res.ScenarioID = slicedScenario.ID
+		}
+		if slicedView != nil {
+			res.ViewID = slicedView.ID
+		}
+		if opts.OmitInlineContent && res.SavedPath != "" {
+			res.Content = ""
+			res.BinaryBase64 = ""
+			res.ContentOmitted = true
+		}
+		return res
+	}
+
+	writeOptionalFile := func(targetPath string, data []byte) (string, error) {
+		p := strings.TrimSpace(targetPath)
+		if p == "" {
+			return "", nil
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return "", core.NewError(core.CodeInternal, "创建导出目录失败: "+err.Error(), err)
+		}
+		if err := os.WriteFile(abs, data, 0o644); err != nil {
+			return "", core.NewError(core.CodeInternal, "写入导出文件失败: "+err.Error(), err)
+		}
+		return abs, nil
+	}
 
 	switch format {
 	case "mermaid":
-		return ERExportResult{
-			Name:     rec.Name,
-			Format:   "mermaid",
-			Filename: baseName + ".mmd",
-			Content:  RenderERMermaid(payload),
-		}, nil
+		mmd := RenderERMermaid(payload)
+		raw := []byte(mmd)
+		savedPath, err := writeOptionalFile(opts.OutputPath, raw)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
+			Name:      rec.Name,
+			Format:    "mermaid",
+			MimeType:  "text/vnd.mermaid",
+			Filename:  baseName + ".mmd",
+			Content:   mmd,
+			SavedPath: savedPath,
+		}, raw), nil
 
 	case "svg":
-		return ERExportResult{
-			Name:     rec.Name,
-			Format:   "svg",
-			Filename: baseName + ".svg",
-			Content: RenderERSVGWithOptions(payload, SVGRenderOptions{
-				Theme:         opts.Theme,
-				IncludeLegend: opts.IncludeLegend,
-			}),
-		}, nil
+		svg := RenderERSVGWithOptions(payload, SVGRenderOptions{
+			Theme:         opts.Theme,
+			IncludeLegend: opts.IncludeLegend,
+		})
+		raw := []byte(svg)
+		savedPath, err := writeOptionalFile(opts.OutputPath, raw)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		var audit *ERVisualAudit
+		if opts.IncludeVisualAudit {
+			a := buildERVisualAudit(payload, "svg", false)
+			audit = &a
+		}
+		return finalizeResult(ERExportResult{
+			Name:        rec.Name,
+			Format:      "svg",
+			MimeType:    "image/svg+xml",
+			Filename:    baseName + ".svg",
+			Content:     svg,
+			SavedPath:   savedPath,
+			VisualAudit: audit,
+		}, raw), nil
+
+	case "png":
+		svg := RenderERSVGWithOptions(payload, SVGRenderOptions{
+			Theme:         opts.Theme,
+			IncludeLegend: opts.IncludeLegend,
+		})
+		pngBytes, backend, rErr := tryRasterizeSVGToPNG(svg, opts.MaxPixelWidth)
+		if rErr == nil && len(pngBytes) > 8 {
+			savedPath, wErr := writeOptionalFile(opts.OutputPath, pngBytes)
+			if wErr != nil {
+				return ERExportResult{}, wErr
+			}
+			audit := buildERVisualAudit(payload, backend, false)
+			return finalizeResult(ERExportResult{
+				Name:        rec.Name,
+				Format:      "png",
+				MimeType:    "image/png",
+				Filename:    baseName + ".png",
+				ImageBase64: base64.StdEncoding.EncodeToString(pngBytes),
+				SavedPath:   savedPath,
+				VisualAudit: &audit,
+			}, pngBytes), nil
+		}
+		// 零 CGO 优雅降级：宿主机无任何光栅化工具时绝不抛错，退回矢量 SVG + 完整几何视觉自检报告
+		fallbackOut := strings.TrimSpace(opts.OutputPath)
+		if strings.HasSuffix(strings.ToLower(fallbackOut), ".png") {
+			fallbackOut = fallbackOut[:len(fallbackOut)-4] + ".svg"
+		}
+		rawSVG := []byte(svg)
+		savedPath, wErr := writeOptionalFile(fallbackOut, rawSVG)
+		if wErr != nil {
+			return ERExportResult{}, wErr
+		}
+		audit := buildERVisualAudit(payload, "svg-fallback", true)
+		reason := "未找到 resvg / rsvg-convert / 无头浏览器"
+		if rErr != nil {
+			reason = rErr.Error()
+		}
+		return finalizeResult(ERExportResult{
+			Name:        rec.Name,
+			Format:      "svg",
+			MimeType:    "image/svg+xml",
+			Filename:    baseName + ".svg",
+			Content:     svg,
+			SavedPath:   savedPath,
+			VisualAudit: &audit,
+			Warnings: []string{
+				"宿主机未启用本地 SVG->PNG 栅格化环境（" + reason + "），已优雅降级为纯矢量 SVG 并附带完整几何视觉自检报告 visual_audit。" + pngRasterizerInstallHint(),
+			},
+		}, rawSVG), nil
 
 	case "ddl":
 		dial := opts.TargetDialect
@@ -230,26 +793,93 @@ func renderERPayloadCore(rec storage.SavedERDiagram, payload SavedERPayload, opt
 			}
 			content = prefix + "-- 当前范围内无可导出的建表或规划外键 DDL（可将草稿表设为 is_draft 或将连线设为 planned_fk，或指定 ddl_scope=all）"
 		}
-		return ERExportResult{
+		rawDDL := []byte(content)
+		savedPath, err := writeOptionalFile(opts.OutputPath, rawDDL)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
 			Name:       rec.Name,
 			Format:     "ddl",
+			MimeType:   "text/sql",
 			Dialect:    string(dial),
 			Filename:   baseName + "_" + string(dial) + ".sql",
 			Content:    content,
+			SavedPath:  savedPath,
 			Statements: stmts,
 			Warnings:   warns,
-		}, nil
+		}, rawDDL), nil
 
 	case "markdown":
-		return ERExportResult{
-			Name:     rec.Name,
-			Format:   "markdown",
-			Filename: baseName + "_design.md",
-			Content:  RenderERDesignMarkdown(rec, payload),
-		}, nil
+		md := RenderERDesignMarkdownWithScenarios(rec, payload, opts.Scenarios)
+		rawMD := []byte(md)
+		savedPath, err := writeOptionalFile(opts.OutputPath, rawMD)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
+			Name:      rec.Name,
+			Format:    "markdown",
+			MimeType:  "text/markdown",
+			Filename:  baseName + "_design.md",
+			Content:   md,
+			SavedPath: savedPath,
+		}, rawMD), nil
+
+	case "html":
+		htmlDoc := RenderERInteractiveHTML(rec, payload, opts.Scenarios, opts.Theme, opts.IncludeLegend)
+		rawHTML := []byte(htmlDoc)
+		savedPath, err := writeOptionalFile(opts.OutputPath, rawHTML)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
+			Name:      rec.Name,
+			Format:    "html",
+			MimeType:  "text/html; charset=utf-8",
+			Filename:  baseName + "_interactive.html",
+			Content:   htmlDoc,
+			SavedPath: savedPath,
+		}, rawHTML), nil
+
+	case "xlsx":
+		rawXLSX, err := RenderERDataDictionaryXLSX(rec, payload, opts.Scenarios)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		savedPath, err := writeOptionalFile(opts.OutputPath, rawXLSX)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
+			Name:         rec.Name,
+			Format:       "xlsx",
+			MimeType:     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+			Filename:     baseName + "_dictionary.xlsx",
+			BinaryBase64: base64.StdEncoding.EncodeToString(rawXLSX),
+			SavedPath:    savedPath,
+		}, rawXLSX), nil
+
+	case "docx":
+		rawDOCX, err := RenderERArchitectureDOCX(rec, payload, opts.Scenarios)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		savedPath, err := writeOptionalFile(opts.OutputPath, rawDOCX)
+		if err != nil {
+			return ERExportResult{}, err
+		}
+		return finalizeResult(ERExportResult{
+			Name:         rec.Name,
+			Format:       "docx",
+			MimeType:     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			Filename:     baseName + "_design.docx",
+			BinaryBase64: base64.StdEncoding.EncodeToString(rawDOCX),
+			SavedPath:    savedPath,
+		}, rawDOCX), nil
 
 	default:
-		return ERExportResult{}, core.NewError(core.CodeBadRequest, "不支持的导出格式: "+format+"（支持 mermaid / svg / ddl / markdown）", nil)
+		return ERExportResult{}, core.NewError(core.CodeBadRequest, "不支持的导出格式: "+format+"（支持 mermaid / svg / png / ddl / markdown / html / xlsx / docx）", nil)
 	}
 }
 
@@ -583,8 +1213,13 @@ func RenderERMermaid(payload SavedERPayload) string {
 	return b.String()
 }
 
-// RenderERDesignMarkdown 复用既有 RenderDictionaryMarkdown 产出完整架构设计说明文档（分组 + Mermaid + 关系矩阵 + 枚举字典 + 批注 + 数据字典）
+// RenderERDesignMarkdown 复用既有 RenderDictionaryMarkdown 产出完整架构设计说明文档（向后兼容入口）
 func RenderERDesignMarkdown(rec storage.SavedERDiagram, payload SavedERPayload) string {
+	return RenderERDesignMarkdownWithScenarios(rec, payload, nil)
+}
+
+// RenderERDesignMarkdownWithScenarios 产出包含分组、Mermaid、关系矩阵、枚举字典、业务场景用例与联动示例数据及全量数据字典的完整手册
+func RenderERDesignMarkdownWithScenarios(rec storage.SavedERDiagram, payload SavedERPayload, scenarios []storage.ERScenario) string {
 	var b strings.Builder
 	stats := ComputeERStats(payload)
 
@@ -609,6 +1244,9 @@ func RenderERDesignMarkdown(rec storage.SavedERDiagram, payload SavedERPayload) 
 	meta = append(meta, fmt.Sprintf("关系: 物理外键 %d / 规划外键 %d / 业务弱关联 %d", stats.PhysicalFKs, stats.PlannedFKs, stats.LogicalRelations))
 	if stats.EnumCards > 0 {
 		meta = append(meta, fmt.Sprintf("枚举字典: %d", stats.EnumCards))
+	}
+	if len(scenarios) > 0 {
+		meta = append(meta, fmt.Sprintf("场景用例: %d", len(scenarios)))
 	}
 	b.WriteString(strings.Join(meta, " | ") + "\n\n")
 
@@ -724,6 +1362,11 @@ func RenderERDesignMarkdown(rec storage.SavedERDiagram, payload SavedERPayload) 
 		b.WriteByte('\n')
 	}
 
+	// 5.5 业务场景与用例解析（含多对多绑定矩阵与联动结构化示例数据集）
+	if len(scenarios) > 0 {
+		renderScenariosMarkdownSection(&b, payload, rec.Database, rec.Schema, scenarios)
+	}
+
 	// 6. 复用既有 RenderDictionaryMarkdown 追加完整数据字典
 	schemas := make([]catalog.TableSchema, 0, len(payload.Nodes))
 	for _, n := range payload.Nodes {
@@ -740,6 +1383,32 @@ func RenderERDesignMarkdown(rec storage.SavedERDiagram, payload SavedERPayload) 
 				ts.Comment = prefix + " " + ts.Comment
 			} else {
 				ts.Comment = prefix
+			}
+		}
+		// 仅在 Markdown 数据字典展示中附加安全语义徽标标签，绝不影响 DDL COMMENT
+		semByCol := make(map[string]string)
+		for _, col := range n.Entity.Columns {
+			if norm := NormalizeColumnSemanticTags(col.SemanticTags); len(norm) > 0 {
+				var labels []string
+				for _, code := range norm {
+					if info, ok := ColumnSemanticTagMeta(code); ok {
+						labels = append(labels, "["+info.Label+"]")
+					}
+				}
+				if len(labels) > 0 {
+					semByCol[strings.ToLower(col.Name)] = strings.Join(labels, "")
+				}
+			}
+		}
+		if len(semByCol) > 0 {
+			for ci := range ts.Columns {
+				if badge, ok := semByCol[strings.ToLower(ts.Columns[ci].Name)]; ok {
+					if strings.TrimSpace(ts.Columns[ci].Comment) != "" {
+						ts.Columns[ci].Comment = badge + " " + ts.Columns[ci].Comment
+					} else {
+						ts.Columns[ci].Comment = badge
+					}
+				}
 			}
 		}
 		schemas = append(schemas, ts)
@@ -917,7 +1586,7 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 			dash = ` stroke-dasharray="6 4"`
 		}
 		px, py := gm.x+shiftX, gm.y+shiftY
-		lines = append(lines, fmt.Sprintf(`<g transform="translate(%.0f,%.0f)">`, px, py))
+		lines = append(lines, fmt.Sprintf(`<g class="er-group" data-group-id="%s" transform="translate(%.0f,%.0f)">`, esc(g.ID), px, py))
 		if isLane {
 			lines = append(lines,
 				fmt.Sprintf(`  <rect width="%.0f" height="%.0f" rx="8" fill="%s" stroke="%s" stroke-width="1.2"/>`, gm.w, gm.h, pal.groupFill, pal.stroke),
@@ -987,7 +1656,12 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 		return g.x + shiftX + g.w, g.y + shiftY + cy, "right"
 	}
 
-	// 2. 中层连线（支持 smoothstep / bezier / Crow's Foot 纯几何端点 / 双向批注连线）
+	// 2. 中层连线（支持 smoothstep / bezier / Crow's Foot 纯几何端点 / 双向批注连线 / 平行边标签避让胶囊）
+	type svgLabelBox struct {
+		x, y, w, h float64
+	}
+	var placedEdgeLabels []svgLabelBox
+
 	for _, e := range payload.Edges {
 		sg, ok1 := geomMap[e.Source]
 		tg, ok2 := geomMap[e.Target]
@@ -1080,9 +1754,18 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 			pathD = fmt.Sprintf("M %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f",
 				px1, py1, sx, py1, midX, py1, midX, py2, tx, py2, px2, py2)
 			lx = midX
-			ly = (py1+py2)/2 - 6 + spread*14
+			if pCount > 1 && math.Abs(py2-py1) >= 36 {
+				// 垂直折线段按序号分位错开，杜绝锚点 Y 差与 spread*14 相互抵消导致平行双外键叠字
+				t := float64(pIdx+1) / float64(pCount+1)
+				ly = py1 + (py2-py1)*t
+			} else if pCount > 1 {
+				ly = (py1+py2)/2 + spread*18
+			} else {
+				ly = (py1+py2)/2 - 6
+			}
 		}
 
+		lines = append(lines, fmt.Sprintf(`<g class="er-edge" data-edge-id="%s" data-source="%s" data-target="%s" data-origin="%s">`, esc(e.ID), esc(e.Source), esc(e.Target), esc(e.Data.Origin)))
 		if useCrows {
 			lines = append(lines, fmt.Sprintf(`<path d="%s" fill="none" stroke="%s" stroke-width="1.6"%s/>`, pathD, stroke, dash))
 			card := resolveEffectiveCardinality(e, sg.entity)
@@ -1099,8 +1782,41 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 
 		lbl := formatSVGEdgeLabel(e.Data, payload.Options.EdgeLabelMode)
 		if lbl != "" {
-			lines = append(lines, fmt.Sprintf(`<text x="%.1f" y="%.1f" text-anchor="middle" fill="%s" font-size="10" font-family="%s">%s</text>`, lx, ly, stroke, svgFontSans, esc(lbl)))
+			pillW := math.Max(26.0, float64(DisplayWidth(lbl))*5.8+12.0)
+			pillH := 15.0
+			candY := ly
+			for step := 0; step < 6; step++ {
+				box := svgLabelBox{x: lx - pillW/2, y: candY - pillH + 3, w: pillW, h: pillH}
+				conflict := false
+				for _, prev := range placedEdgeLabels {
+					if box.x < prev.x+prev.w+2 && box.x+box.w+2 > prev.x &&
+						box.y < prev.y+prev.h+2 && box.y+box.h+2 > prev.y {
+						conflict = true
+						break
+					}
+				}
+				if !conflict {
+					placedEdgeLabels = append(placedEdgeLabels, box)
+					break
+				}
+				// 交替上下步进 17px 错开碰撞标签
+				dir := 1.0
+				if step%2 == 1 {
+					dir = -1.0
+				}
+				candY = ly + dir*float64(step/2+1)*17.0
+				if step == 5 {
+					placedEdgeLabels = append(placedEdgeLabels, svgLabelBox{x: lx - pillW/2, y: candY - pillH + 3, w: pillW, h: pillH})
+				}
+			}
+			rectX := lx - pillW/2
+			rectY := candY - pillH + 3
+			lines = append(lines,
+				fmt.Sprintf(`<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="4" fill="%s"/>`, rectX, rectY, pillW, pillH, th.edgeLabelBg),
+				fmt.Sprintf(`<text x="%.1f" y="%.1f" text-anchor="middle" fill="%s" font-size="10" font-family="%s">%s</text>`, lx, candY, stroke, svgFontSans, esc(lbl)),
+			)
 		}
+		lines = append(lines, `</g>`)
 	}
 
 	// 3. 表实体卡片（含 8 色表头色标、琥珀虚线草稿表、表/列注释与紧凑折叠行）
@@ -1133,7 +1849,7 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 		}
 
 		lines = append(lines,
-			fmt.Sprintf(`<g transform="translate(%.0f,%.0f)">`, px, py),
+			fmt.Sprintf(`<g class="er-node" data-node-id="%s" data-table="%s" data-x="%.0f" data-y="%.0f" data-w="%.0f" data-h="%.0f" transform="translate(%.0f,%.0f)">`, esc(n.ID), esc(n.Entity.Table), px, py, g.w, g.h, px, py),
 			fmt.Sprintf(`  <rect width="%.0f" height="%.0f" rx="8" fill="%s" stroke="%s" stroke-width="1.3"%s/>`, g.w, g.h, th.cardFill, cardStroke, cardDash),
 			fmt.Sprintf(`  <rect width="%.0f" height="30" rx="8" fill="%s"/>`, g.w, headerFill),
 		)
@@ -1172,12 +1888,37 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 					prefix = "FK "
 				}
 				compactT := formatCompactDataTypeGo(c.DataType)
-				nameBudget := max(14, maxUnits-14)
-				typeBudget := max(10, int(g.w*0.44/6.5))
+				normTags := NormalizeColumnSemanticTags(c.SemanticTags)
+				tagSlotPx := 0.0
+				if len(normTags) > 0 {
+					shownTags := normTags
+					if len(shownTags) > 2 {
+						shownTags = shownTags[:2]
+					}
+					tagSlotPx = float64(len(shownTags))*16.0 + 4.0
+				}
+				nameBudget := max(12, maxUnits-14-int(tagSlotPx/7.0))
+				typeBudget := max(10, int((g.w*0.44-tagSlotPx*0.3)/6.5))
 				lines = append(lines,
 					fmt.Sprintf(`  <text x="12" y="%.0f" fill="%s" font-size="11" font-family="%s">%s</text>`, cy+15, th.colText, svgFontMono, esc(ClipDisplayText(prefix+c.Name, nameBudget))),
-					fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="end" fill="%s" font-size="10" font-family="%s">%s</text>`, g.w-10, cy+15, th.subText, svgFontMono, esc(ClipDisplayText(compactT, typeBudget))),
+					fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="end" fill="%s" font-size="10" font-family="%s">%s</text>`, g.w-10-tagSlotPx, cy+15, th.subText, svgFontMono, esc(ClipDisplayText(compactT, typeBudget))),
 				)
+				if len(normTags) > 0 {
+					shownTags := normTags
+					if len(shownTags) > 2 {
+						shownTags = shownTags[:2]
+					}
+					bx := g.w - 10 - float64(len(shownTags))*16.0 + 2
+					for _, code := range shownTags {
+						if info, ok := ColumnSemanticTagMeta(code); ok {
+							lines = append(lines,
+								fmt.Sprintf(`  <rect x="%.0f" y="%.0f" width="14" height="14" rx="3" fill="%s" fill-opacity="0.20" stroke="%s" stroke-width="0.9"/>`, bx, cy+4, info.Color, info.Color),
+								fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="middle" fill="%s" font-size="8.5" font-weight="700" font-family="%s">%s</text>`, bx+7, cy+14, info.Color, svgFontSans, esc(info.ShortText)),
+							)
+							bx += 16
+						}
+					}
+				}
 				if payload.Options.ShowComments && strings.TrimSpace(c.Comment) != "" {
 					lines = append(lines, fmt.Sprintf(`  <text x="18" y="%.0f" fill="%s" font-size="9.5" font-family="%s">%s</text>`, cy+29, th.mutedText, svgFontSans, esc(ClipDisplayText(c.Comment, maxUnits+6))))
 				}
@@ -1204,7 +1945,7 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 		case "xl":
 			fs = 20
 		}
-		lines = append(lines, fmt.Sprintf(`<g transform="translate(%.0f,%.0f)">`, px, py))
+		lines = append(lines, fmt.Sprintf(`<g class="er-anno" data-anno-id="%s" transform="translate(%.0f,%.0f)">`, esc(a.ID), px, py))
 		switch a.Type {
 		case "enumCard":
 			lines = append(lines,
@@ -1217,6 +1958,9 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 				lines = append(lines, fmt.Sprintf(`  <text x="%.0f" y="19" text-anchor="end" fill="%s" font-size="9.5" font-family="%s">%s</text>`, g.w-10, th.subText, svgFontMono, esc(ClipDisplayText(a.Data.TargetColumn, 14))))
 			}
 			rowY := 34.0
+			// 行级动态互补列宽预算：左右各留 10px 内边距 + 中间强制保留 14px 最小间距，长枚举码绝不挤压右列说明
+			availPx := math.Max(140.0, g.w-34.0)
+			maxCodeUnits := max(10, int((availPx*0.44)/6.6))
 			for idx, item := range a.Data.EnumItems {
 				if idx > 0 {
 					lines = append(lines, fmt.Sprintf(`  <line x1="8" y1="%.0f" x2="%.0f" y2="%.0f" stroke="%s" stroke-opacity="0.25" stroke-width="0.8"/>`, rowY, g.w-8, rowY, pal.stroke))
@@ -1225,9 +1969,13 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 				if item.Note != "" {
 					lbl += " · " + item.Note
 				}
+				codeTxt := ClipDisplayText(item.Code, maxCodeUnits)
+				usedCodePx := float64(DisplayWidth(codeTxt)) * 6.6
+				remLblPx := math.Max(48.0, availPx-usedCodePx)
+				maxLblUnits := max(6, int(remLblPx/6.0))
 				lines = append(lines,
-					fmt.Sprintf(`  <text x="10" y="%.0f" fill="%s" font-size="10.5" font-weight="600" font-family="%s">%s</text>`, rowY+15, pal.text, svgFontMono, esc(ClipDisplayText(item.Code, 14))),
-					fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="end" fill="%s" font-size="10.5" font-family="%s">%s</text>`, g.w-10, rowY+15, th.colText, svgFontSans, esc(ClipDisplayText(lbl, int((g.w-76)/6.5)))),
+					fmt.Sprintf(`  <text x="10" y="%.0f" fill="%s" font-size="10.5" font-weight="600" font-family="%s">%s</text>`, rowY+15, pal.text, svgFontMono, esc(codeTxt)),
+					fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="end" fill="%s" font-size="10.5" font-family="%s">%s</text>`, g.w-10, rowY+15, th.colText, svgFontSans, esc(ClipDisplayText(lbl, maxLblUnits))),
 				)
 				rowY += 22
 			}
@@ -1297,12 +2045,21 @@ func RenderERSVGWithOptions(payload SavedERPayload, opts SVGRenderOptions) strin
 			if !isNote && a.Data.Color != "none" {
 				fill = pal.text
 			}
-			for i, ln := range strings.Split(a.Data.Text, "\n") {
-				ty := 12 + fs + float64(i)*(fs+5)
+			unitPx := fs * 0.56
+			if unitPx < 6.8 {
+				unitPx = 6.8
+			}
+			maxUnits := int(math.Floor((g.w - 22.0) / unitPx))
+			if maxUnits < 8 {
+				maxUnits = 8
+			}
+			wrapped := WrapDisplayText(a.Data.Text, maxUnits)
+			for i, ln := range wrapped {
+				ty := 12 + fs + float64(i)*(fs+5.5)
 				if ty > g.h-4 {
 					break
 				}
-				lines = append(lines, fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="%s" fill="%s" font-size="%.0f" font-family="%s">%s</text>`, tx, ty, anchor, fill, fs, svgFontSans, esc(ClipDisplayText(ln, int(g.w/7.2)))))
+				lines = append(lines, fmt.Sprintf(`  <text x="%.0f" y="%.0f" text-anchor="%s" fill="%s" font-size="%.0f" font-family="%s">%s</text>`, tx, ty, anchor, fill, fs, svgFontSans, esc(ClipDisplayText(ln, maxUnits+2))))
 			}
 		}
 		lines = append(lines, `</g>`)
@@ -1607,4 +2364,393 @@ func sanitizeFilenamePart(s string) string {
 func escapeMarkdownCell(s string) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), "|", `\|`)
 	return strings.ReplaceAll(s, "\n", " ")
+}
+
+func scenarioCategoryLabel(cat string) string {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case "sample_data":
+		return "联动示例"
+	case "design_decision":
+		return "设计决策"
+	case "edge_case":
+		return "边界异常"
+	case "migration":
+		return "演进迁移"
+	default:
+		return "业务用例"
+	}
+}
+
+func formatScenarioMarkdownBody(md string) string {
+	if !strings.Contains(md, "[[") {
+		return strings.TrimSpace(md)
+	}
+	lines := strings.Split(md, "\n")
+	inFence := false
+	fence := ""
+	for li, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			m := trimmed[:3]
+			if !inFence {
+				inFence = true
+				fence = m
+				continue
+			} else if m == fence {
+				inFence = false
+				fence = ""
+				continue
+			}
+		}
+		if inFence || !strings.Contains(line, "[[") {
+			continue
+		}
+		var sb strings.Builder
+		n := len(line)
+		for i := 0; i < n; {
+			if line[i] == '`' {
+				tickLen := 1
+				for i+tickLen < n && line[i+tickLen] == '`' {
+					tickLen++
+				}
+				closeMarker := line[i : i+tickLen]
+				endIdx := strings.Index(line[i+tickLen:], closeMarker)
+				if endIdx >= 0 {
+					sb.WriteString(line[i : i+tickLen+endIdx+tickLen])
+					i = i + tickLen + endIdx + tickLen
+					continue
+				}
+				sb.WriteString(line[i:])
+				break
+			}
+			if i+1 < n && line[i] == '[' && line[i+1] == '[' && (i+2 >= n || line[i+2] != '[') {
+				closeIdx := strings.Index(line[i+2:], "]]")
+				if closeIdx > 0 {
+					inner := strings.TrimSpace(line[i+2 : i+2+closeIdx])
+					target, alias := inner, ""
+					if bar := strings.IndexByte(inner, '|'); bar >= 0 {
+						target = strings.TrimSpace(inner[:bar])
+						alias = strings.TrimSpace(inner[bar+1:])
+					}
+					if target != "" && !strings.ContainsAny(target, " \t:`[]()") && !strings.HasPrefix(target, ":") {
+						if alias != "" {
+							fmt.Fprintf(&sb, "**%s** (`%s`)", alias, target)
+						} else {
+							fmt.Fprintf(&sb, "`%s`", target)
+						}
+						i = i + 2 + closeIdx + 2
+						continue
+					}
+				}
+			}
+			sb.WriteByte(line[i])
+			i++
+		}
+		lines[li] = sb.String()
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func renderScenariosMarkdownSection(
+	b *strings.Builder,
+	payload SavedERPayload,
+	primaryDB, defaultSch string,
+	scenarios []storage.ERScenario,
+) {
+	b.WriteString("## 业务场景与用例解析\n\n")
+	for idx, sc := range scenarios {
+		fmt.Fprintf(b, "### %d. %s（%s）\n\n", idx+1, strings.TrimSpace(sc.Title), scenarioCategoryLabel(sc.Category))
+		if len(sc.Tags) > 0 {
+			fmt.Fprintf(b, "- **业务标签**：`%s`\n", strings.Join(sc.Tags, "` · `"))
+		}
+		if len(sc.Bindings) > 0 {
+			b.WriteString("- **涉及实体与关键字段**：\n")
+			for _, bind := range sc.Bindings {
+				roleStr := ""
+				if strings.TrimSpace(bind.Role) != "" {
+					roleStr = " — *" + strings.TrimSpace(bind.Role) + "*"
+				}
+				colStr := ""
+				if len(bind.Columns) > 0 {
+					colStr = fmt.Sprintf("（聚焦列：`%s`）", strings.Join(bind.Columns, "`, `"))
+				}
+				fmt.Fprintf(b, "  - `%s`%s%s\n", bind.Target, roleStr, colStr)
+			}
+		}
+		if len(sc.Tags) > 0 || len(sc.Bindings) > 0 {
+			b.WriteByte('\n')
+		}
+		if body := formatScenarioMarkdownBody(sc.Markdown); body != "" {
+			b.WriteString(body)
+			b.WriteString("\n\n")
+		}
+		if len(sc.Steps) > 0 {
+			b.WriteString("#### 分步演练故事板\n\n")
+			for si, st := range sc.Steps {
+				focusPart := ""
+				if len(st.FocusTables) > 0 {
+					focusPart = fmt.Sprintf("（聚焦：`%s`）", strings.Join(st.FocusTables, "`, `"))
+				}
+				fmt.Fprintf(b, "%d. **%s**%s", si+1, strings.TrimSpace(st.Title), focusPart)
+				if note := strings.TrimSpace(st.Note); note != "" {
+					fmt.Fprintf(b, " — %s", strings.ReplaceAll(note, "\n", " "))
+				}
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+		for _, ds := range sc.SampleDatasets {
+			if len(ds.Rows) == 0 {
+				continue
+			}
+			caption := strings.TrimSpace(ds.Caption)
+			if caption != "" {
+				fmt.Fprintf(b, "#### 示例数据：`%s` — %s\n\n", ds.Table, caption)
+			} else {
+				fmt.Fprintf(b, "#### 示例数据：`%s`\n\n", ds.Table)
+			}
+			// 列序优先：highlight_columns -> 画布表真实列序 -> 数据行其余键字典序
+			var colOrder []string
+			seenCol := make(map[string]bool)
+			hlSet := make(map[string]bool)
+			pushCol := func(c string) {
+				c = strings.TrimSpace(c)
+				if c == "" {
+					return
+				}
+				low := strings.ToLower(c)
+				if !seenCol[low] {
+					seenCol[low] = true
+					colOrder = append(colOrder, c)
+				}
+			}
+			rowKeysPresent := make(map[string]string)
+			for _, r := range ds.Rows {
+				for k := range r {
+					low := strings.ToLower(strings.TrimSpace(k))
+					if _, exists := rowKeysPresent[low]; !exists {
+						rowKeysPresent[low] = k
+					}
+				}
+			}
+			for _, hc := range ds.HighlightColumns {
+				low := strings.ToLower(strings.TrimSpace(hc))
+				hlSet[low] = true
+				if actual, ok := rowKeysPresent[low]; ok {
+					pushCol(actual)
+				}
+			}
+			if nid, _ := resolveTableNodeIDWithScope(payload, primaryDB, defaultSch, ds.Table); nid != "" {
+				if node, ok := findTableNode(payload, nid); ok {
+					for _, col := range node.Entity.Columns {
+						if actual, okK := rowKeysPresent[strings.ToLower(col.Name)]; okK {
+							pushCol(actual)
+						}
+					}
+				}
+			}
+			var restKeys []string
+			for _, orig := range rowKeysPresent {
+				if !seenCol[strings.ToLower(strings.TrimSpace(orig))] {
+					restKeys = append(restKeys, orig)
+				}
+			}
+			sort.Strings(restKeys)
+			for _, rk := range restKeys {
+				pushCol(rk)
+			}
+			if len(colOrder) == 0 {
+				continue
+			}
+
+			b.WriteByte('|')
+			for _, col := range colOrder {
+				hdr := escapeMarkdownCell(col)
+				if hlSet[strings.ToLower(col)] {
+					hdr = "**" + hdr + " ★**"
+				}
+				fmt.Fprintf(b, " %s |", hdr)
+			}
+			b.WriteString("\n|")
+			for range colOrder {
+				b.WriteString("---|")
+			}
+			b.WriteByte('\n')
+
+			for _, r := range ds.Rows {
+				// 大小写不敏感读取单元格
+				b.WriteByte('|')
+				for _, col := range colOrder {
+					val, ok := r[col]
+					if !ok {
+						for rk, rv := range r {
+							if strings.EqualFold(rk, col) {
+								val = rv
+								ok = true
+								break
+							}
+						}
+					}
+					cell := "*NULL*"
+					if ok && val != nil {
+						cell = "`" + escapeMarkdownCell(fmt.Sprint(val)) + "`"
+					}
+					fmt.Fprintf(b, " %s |", cell)
+				}
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+	}
+}
+
+func buildERVisualAudit(payload SavedERPayload, rasterizer string, degraded bool) ERVisualAudit {
+	diag := AnalyzeERDiagnostics(payload, 0, nil, nil)
+	stats := ComputeERStats(payload)
+	return ERVisualAudit{
+		CanvasWidth:           diag.CanvasWidth,
+		CanvasHeight:          diag.CanvasHeight,
+		AspectRatio:           diag.AspectRatio,
+		TableCount:            stats.TotalTables,
+		EdgeCount:             len(payload.Edges),
+		GroupCount:            stats.Groups,
+		EnumCardCount:         stats.EnumCards,
+		Overlaps:              diag.Overlaps,
+		GroupOverflows:        diag.GroupOverflows,
+		GroupHeaderCollisions: diag.GroupHeaderCollisions,
+		BorderCrossings:       diag.BorderCrossings,
+		IsolatedTables:        diag.IsolatedTables,
+		Rasterizer:            rasterizer,
+		DegradedToSVG:         degraded,
+	}
+}
+
+var (
+	reSVGWidthAttr  = regexp.MustCompile(`\bwidth="(\d+)"`)
+	reSVGHeightAttr = regexp.MustCompile(`\bheight="(\d+)"`)
+)
+
+func parseSVGDimensions(svg string) (int, int) {
+	header := svg
+	if len(header) > 512 {
+		header = header[:512]
+	}
+	w, h := 1400, 900
+	if m := reSVGWidthAttr.FindStringSubmatch(header); len(m) == 2 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			w = v
+		}
+	}
+	if m := reSVGHeightAttr.FindStringSubmatch(header); len(m) == 2 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			h = v
+		}
+	}
+	return w, h
+}
+
+// tryRasterizeSVGToPNG 零 CGO 纯外部进程按需探测将矢量 SVG 光栅化为 PNG（5 秒硬超时，无任何编译期 C 依赖）
+func tryRasterizeSVGToPNG(svgContent string, maxWidth int) ([]byte, string, error) {
+	if maxWidth <= 0 {
+		maxWidth = 1800
+	}
+	if maxWidth > 3200 {
+		maxWidth = 3200
+	}
+	svgW, svgH := parseSVGDimensions(svgContent)
+	targetW := svgW
+	if targetW > maxWidth {
+		targetW = maxWidth
+	}
+	if targetW < 480 {
+		targetW = 480
+	}
+	targetH := int(math.Round(float64(svgH) * (float64(targetW) / float64(max(1, svgW)))))
+	if targetH > 3200 {
+		targetH = 3200
+	}
+
+	tmpDir, err := os.MkdirTemp("", "dbstudio-er-raster-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	svgPath := filepath.Join(tmpDir, "diagram.svg")
+	pngPath := filepath.Join(tmpDir, "diagram.png")
+	if err := os.WriteFile(svgPath, []byte(svgContent), 0o600); err != nil {
+		return nil, "", err
+	}
+
+	isPNG := func(b []byte) bool {
+		return len(b) > 8 && bytes.Equal(b[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	}
+
+	// 1. 首选高速纯 Rust SVG 引擎 resvg
+	if bin, lErr := exec.LookPath("resvg"); lErr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, bin, "-w", strconv.Itoa(targetW), svgPath, pngPath)
+		_ = cmd.Run()
+		cancel()
+		if data, rErr := os.ReadFile(pngPath); rErr == nil && isPNG(data) {
+			return data, "resvg", nil
+		}
+	}
+
+	// 2. 次选 librsvg 命令行工具 rsvg-convert
+	if bin, lErr := exec.LookPath("rsvg-convert"); lErr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, bin, "-w", strconv.Itoa(targetW), "-f", "png", "-o", pngPath, svgPath)
+		_ = cmd.Run()
+		cancel()
+		if data, rErr := os.ReadFile(pngPath); rErr == nil && isPNG(data) {
+			return data, "rsvg-convert", nil
+		}
+	}
+
+	// 3. 备选本机无头浏览器（100% 离线 file:// 本地渲染，自带完整中文字体栈支持）
+	browserBins := []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "msedge"}
+	for _, cand := range browserBins {
+		bin, lErr := exec.LookPath(cand)
+		if lErr != nil {
+			continue
+		}
+		htmlWrapper := fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent;}svg{width:%dpx;height:%dpx;display:block;}</style></head><body>%s</body></html>`,
+			targetW, targetH, svgContent)
+		htmlPath := filepath.Join(tmpDir, "diagram.html")
+		if wErr := os.WriteFile(htmlPath, []byte(htmlWrapper), 0o600); wErr != nil {
+			continue
+		}
+		fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(htmlPath)}).String()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		cmd := exec.CommandContext(ctx, bin,
+			"--headless",
+			"--disable-gpu",
+			"--no-sandbox",
+			"--disable-dev-shm-usage",
+			"--no-first-run",
+			"--hide-scrollbars",
+			fmt.Sprintf("--window-size=%d,%d", targetW, max(320, targetH)),
+			"--screenshot="+pngPath,
+			fileURL,
+		)
+		_ = cmd.Run()
+		cancel()
+		if data, rErr := os.ReadFile(pngPath); rErr == nil && isPNG(data) {
+			return data, "headless-" + cand, nil
+		}
+	}
+
+	return nil, "", fmt.Errorf("未检测到可用的 resvg、rsvg-convert 或本机无头 Chromium/Edge")
+}
+
+func pngRasterizerInstallHint() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "宿主机安装提示（macOS）：执行 `brew install librsvg` 即可解锁高清 PNG 视觉自检"
+	case "windows":
+		return "宿主机安装提示（Windows）：执行 `winget install resvg` 或确保已安装 Edge/Chrome 即可解锁高清 PNG 视觉自检"
+	default:
+		return "宿主机安装提示（Linux）：Debian/Ubuntu 执行 `sudo apt install -y librsvg2-bin fonts-noto-cjk`，RHEL/Rocky/CentOS 执行 `sudo dnf install -y librsvg2-tools google-noto-sans-cjk-sc-fonts` 即可 10 秒解锁高清中文 PNG 视觉自检"
+	}
 }

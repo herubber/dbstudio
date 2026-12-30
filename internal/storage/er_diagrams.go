@@ -18,20 +18,22 @@ const maxERRevisionsPerDiagram = 20
 
 // SavedERDiagramSummary 已保存 ER 关系图摘要（用于对象树与打开列表，不含大图快照载荷以保持低延迟）
 type SavedERDiagramSummary struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Description   string `json:"description,omitempty"`
-	ConnID        string `json:"conn_id,omitempty"`
-	ConnName      string `json:"conn_name,omitempty"`
-	Driver        string `json:"driver,omitempty"`
-	Database      string `json:"database,omitempty"`
-	Schema        string `json:"schema,omitempty"`
-	NodeCount     int    `json:"node_count"`
-	EdgeCount     int    `json:"edge_count"`
-	OwnerUserID   string `json:"owner_user_id,omitempty"`
-	OwnerUsername string `json:"owner_username,omitempty"`
-	CreatedAtMs   int64  `json:"created_at_ms"`
-	UpdatedAtMs   int64  `json:"updated_at_ms"`
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Description          string `json:"description,omitempty"`
+	ConnID               string `json:"conn_id,omitempty"`
+	ConnName             string `json:"conn_name,omitempty"`
+	Driver               string `json:"driver,omitempty"`
+	Database             string `json:"database,omitempty"`
+	Schema               string `json:"schema,omitempty"`
+	NodeCount            int    `json:"node_count"`
+	EdgeCount            int    `json:"edge_count"`
+	ScenarioCount        int    `json:"scenario_count,omitempty"`
+	ScenariosUpdatedAtMs int64  `json:"scenarios_updated_at_ms,omitempty"`
+	OwnerUserID          string `json:"owner_user_id,omitempty"`
+	OwnerUsername        string `json:"owner_username,omitempty"`
+	CreatedAtMs          int64  `json:"created_at_ms"`
+	UpdatedAtMs          int64  `json:"updated_at_ms"`
 }
 
 // SavedERDiagram 完整已保存 ER 关系图记录（含表节点快照、拖拽坐标、物理外键与自定义连线 JSON）
@@ -79,12 +81,13 @@ type ERDiagramAccessContext struct {
 	RestrictConnScope bool // 若为 true 且 AllowedConnIDs 非空，仅允许访问白名单连接（及无连接设计草案图）
 }
 
-// SaveERDiagramOptions 保存 ER 图扩展选项（乐观锁与修订说明）
+// SaveERDiagramOptions 保存 ER 图扩展选项（乐观锁、修订说明与另存为场景克隆）
 type SaveERDiagramOptions struct {
-	ExpectedUpdatedAtMs int64  // >0 时开启乐观锁：要求库内 updated_at 与该值一致，否则返回 CONFLICT
-	ChangeSummary       string // 写入修订历史的变更说明
-	ActorUsername       string // 本次变更操作者（覆盖默认的 OwnerUsername）
-	SkipRevision        bool   // true 时不写入修订历史
+	ExpectedUpdatedAtMs  int64  // >0 时开启乐观锁：要求库内 updated_at 与该值一致，否则返回 CONFLICT
+	ChangeSummary        string // 写入修订历史的变更说明
+	ActorUsername        string // 本次变更操作者（覆盖默认的 OwnerUsername）
+	SkipRevision         bool   // true 时不写入修订历史
+	CloneScenariosFromID string // 可选：新建/另存为时从源 ER 图一并克隆全部独立场景用例
 }
 
 // ListERDiagrams 按最近更新时间倒序列出全部已保存的 ER 关系图摘要（单机/全权兼容接口）
@@ -143,7 +146,8 @@ func (s *Store) ListERDiagramsForAccess(ctx context.Context, filter ERDiagramFil
 	}
 
 	q := `SELECT e.id, e.name, e.description, e.conn_id, e.conn_name, e.driver, e.database_name, e.schema_name,
-	             e.node_count, e.edge_count, e.owner_user_id, e.owner_username, e.created_at, e.updated_at
+	             e.node_count, e.edge_count, e.scenario_count, e.scenarios_updated_at,
+	             e.owner_user_id, e.owner_username, e.created_at, e.updated_at
 	      FROM er_diagrams e
 	      LEFT JOIN connections c ON c.conn_id = e.conn_id`
 	if len(clauses) > 0 {
@@ -162,7 +166,7 @@ func (s *Store) ListERDiagramsForAccess(ctx context.Context, filter ERDiagramFil
 		var r SavedERDiagramSummary
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.Description, &r.ConnID, &r.ConnName, &r.Driver,
-			&r.Database, &r.Schema, &r.NodeCount, &r.EdgeCount,
+			&r.Database, &r.Schema, &r.NodeCount, &r.EdgeCount, &r.ScenarioCount, &r.ScenariosUpdatedAtMs,
 			&r.OwnerUserID, &r.OwnerUsername, &r.CreatedAtMs, &r.UpdatedAtMs,
 		); err != nil {
 			return nil, core.NewError(core.CodeInternal, "读取已保存 ER 图记录失败", err)
@@ -250,6 +254,8 @@ func (s *Store) SaveERDiagramWithOptions(
 			}
 
 			rec.CreatedAtMs = existing.CreatedAtMs
+			rec.ScenarioCount = existing.ScenarioCount
+			rec.ScenariosUpdatedAtMs = existing.ScenariosUpdatedAtMs
 			if strings.TrimSpace(rec.PayloadJSON) == "" {
 				rec.PayloadJSON = existing.PayloadJSON
 				if rec.NodeCount == 0 {
@@ -362,6 +368,17 @@ func (s *Store) SaveERDiagramWithOptions(
 	if err != nil {
 		return SavedERDiagram{}, core.NewError(core.CodeInternal, "保存 ER 图失败", err)
 	}
+	if !isUpdate && strings.TrimSpace(opts.CloneScenariosFromID) != "" && strings.TrimSpace(opts.CloneScenariosFromID) != rec.ID {
+		srcID := strings.TrimSpace(opts.CloneScenariosFromID)
+		if srcRec, sErr := s.getERDiagramLocked(ctx, srcID); sErr == nil {
+			if s.checkERAccessLocked(ctx, srcRec, access, false) == nil {
+				if cnt, ts, cErr := s.cloneERScenariosLocked(ctx, srcID, rec.ID, now); cErr == nil && cnt > 0 {
+					rec.ScenarioCount = cnt
+					rec.ScenariosUpdatedAtMs = ts
+				}
+			}
+		}
+	}
 	return rec, nil
 }
 
@@ -396,6 +413,7 @@ func (s *Store) DeleteERDiagramForAccess(ctx context.Context, id string, access 
 		return core.NewError(core.CodeNotFound, "已保存的 ER 图不存在: "+id, nil)
 	}
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM er_diagram_revisions WHERE diagram_id = ?`, strings.TrimSpace(id))
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM er_diagram_scenarios WHERE diagram_id = ?`, strings.TrimSpace(id))
 	return nil
 }
 
@@ -516,13 +534,14 @@ func (s *Store) getERDiagramLocked(ctx context.Context, id string) (SavedERDiagr
 	var r SavedERDiagram
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, name, description, conn_id, conn_name, driver, database_name, schema_name,
-		       node_count, edge_count, payload_json, owner_user_id, owner_username, created_at, updated_at
+		       node_count, edge_count, scenario_count, scenarios_updated_at,
+		       payload_json, owner_user_id, owner_username, created_at, updated_at
 		FROM er_diagrams
 		WHERE id = ?
 	`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.Name, &r.Description, &r.ConnID, &r.ConnName, &r.Driver,
-		&r.Database, &r.Schema, &r.NodeCount, &r.EdgeCount, &r.PayloadJSON,
-		&r.OwnerUserID, &r.OwnerUsername, &r.CreatedAtMs, &r.UpdatedAtMs,
+		&r.Database, &r.Schema, &r.NodeCount, &r.EdgeCount, &r.ScenarioCount, &r.ScenariosUpdatedAtMs,
+		&r.PayloadJSON, &r.OwnerUserID, &r.OwnerUsername, &r.CreatedAtMs, &r.UpdatedAtMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SavedERDiagram{}, core.NewError(core.CodeNotFound, "已保存的 ER 图不存在: "+id, nil)

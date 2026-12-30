@@ -50,6 +50,11 @@ func ERDraftColumnItemSchema() map[string]any {
 			"auto_increment": map[string]any{"type": "boolean"},
 			"unique":         map[string]any{"type": "boolean"},
 			"comment":        map[string]any{"type": "string"},
+			"semantic_tags": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "enum": []string{"encrypted", "blind_index", "masked", "immutable", "business_key"}},
+				"description": "可选：字段安全语义徽标（encrypted=密文 / blind_index=盲索引 / masked=脱敏 / immutable=历史不可变 / business_key=稳定业务键）",
+			},
 		},
 		"required": []string{"name", "data_type"},
 	}
@@ -79,6 +84,22 @@ func ERDraftTableItemSchema(includePatchFields bool) map[string]any {
 		"type":       "object",
 		"properties": props,
 		"required":   []string{"table"},
+	}
+}
+
+func ERColumnTagPatchSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"table":  map[string]any{"type": "string", "description": "目标表名或跨库自然键"},
+			"column": map[string]any{"type": "string", "description": "目标列名"},
+			"tags": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "enum": []string{"encrypted", "blind_index", "masked", "immutable", "business_key"}},
+				"description": "安全语义徽标数组（传空数组 [] 清除该列标签）",
+			},
+		},
+		"required": []string{"table", "column", "tags"},
 	}
 }
 
@@ -184,5 +205,26 @@ func EROptionsSchema() map[string]any {
 			"notation":       map[string]any{"type": "string", "enum": []string{"arrow", "crowsfoot"}},
 			"hideLegend":     map[string]any{"type": "boolean"},
 		},
+	}
+}
+
+func ERViewInputSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":          map[string]any{"type": "string", "description": "可选：子视图唯一 ID（更新已有视图或指定稳定 ID 时填写，留空自动生成）"},
+			"name":        map[string]any{"type": "string", "description": "专题子视图名称（必填，如：仅 RBAC 鉴权 / 仅行政区划；未传 id 时按名称幂等更新）"},
+			"description": map[string]any{"type": "string", "description": "可选：子视图业务范围说明"},
+			"tables": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "该子视图可见的表名、跨库自然键（如 user_db.users）或节点 ID 清单（附着枚举卡与交集分组框自动跟随显示）",
+			},
+			"positions": map[string]any{
+				"type":        "object",
+				"description": "可选：该子视图专属节点坐标覆写映射（键为表名/自然键/节点 ID，值为 {x, y}；绝不影响全量主视图坐标）",
+			},
+		},
+		"required": []string{"name", "tables"},
 	}
 }

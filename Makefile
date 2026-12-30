@@ -1,4 +1,4 @@
-.PHONY: help gen-api dev-backend dev-web build-web build build-all package test e2e lint clean upgrade-go
+.PHONY: help gen-api dev-backend dev-web build-web build build-all package test e2e lint check-privacy install-hooks clean upgrade-go
 
 GO ?= go
 
@@ -17,7 +17,9 @@ help:
 	@echo "  make gen-api      导出 OpenAPI 3.1 并自动生成前端 TS SDK 类型"
 	@echo "  make dev-backend  启动后端开发服务（127.0.0.1:8520）"
 	@echo "  make dev-web      启动前端 Vite 开发服务"
-	@echo "  make test         运行 Go 单元测试 + 前端类型检查"
+	@echo "  make test          运行 Go 单元测试 + 前端类型检查"
+	@echo "  make check-privacy 执行开源提交/推送前敏感信息与隐私脱敏检查"
+	@echo "  make install-hooks 启用仓库 .githooks/pre-push 自动防泄露门禁"
 	@echo "  make e2e          启动单二进制运行双层自动化 E2E（API+WS 与真浏览器 Playwright）"
 	@echo "  make build        编译前端并生成内嵌前端的静态单二进制 bin/dbstudio"
 	@echo "  make build-all    静态交叉编译 Linux(amd64/arm64/loong64) + Windows + macOS"
@@ -66,6 +68,13 @@ e2e: build
 lint:
 	$(GO) vet ./...
 	$(WEB_RUN) typecheck
+
+check-privacy:
+	bash scripts/check-privacy.sh
+
+install-hooks:
+	git config core.hooksPath .githooks
+	@echo "已启用仓库 Git Hooks (.githooks/pre-push)"
 
 clean:
 	rm -rf bin internal/webembed/dist/*

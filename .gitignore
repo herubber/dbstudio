@@ -31,7 +31,7 @@ web/playwright-report/
 web/test-results/
 e2e/artifacts/
 
-# 本地敏感测试环境
+# 本地敏感测试环境与开源推送前私有脱敏黑名单（绝不入库）
 testenv/*.local.*
 testenv/local.env
 .env
@@ -39,6 +39,8 @@ testenv/local.env
 .env.secret
 .env.*.local
 *.env.secret
+.privacy-denylist.local
+.privacy-denylist.*.local
 
 # IDE / OS
 .vscode/

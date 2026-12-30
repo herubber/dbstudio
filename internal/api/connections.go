@@ -207,10 +207,10 @@ func (s *Server) registerConnectionRoutes() {
 		if err := s.validateConnectionLocalPaths(actor, profile); err != nil {
 			return nil, mapHumaError(err)
 		}
-		// 编辑已有连接测试时，若密码或私钥留空，安全补齐已加密保存的凭据（严格校验归属并防止普通成员借共享连接篡改主机/端口外带凭据）
+		// 编辑已有连接测试时，若密码或私钥留空，安全补齐已加密保存的凭据（策略令牌即使由管理员签发亦强制禁止篡改主机/端口外带凭据）
 		if profile.ConnID != "" && s.store != nil {
 			authOn := s.auth != nil && s.auth.IsEnabled(ctx)
-			if err := s.store.MergeSavedSecretsForTest(ctx, &profile, actor.UserID, actor.IsAdmin(), authOn); err != nil {
+			if err := s.store.MergeSavedSecretsForTestWithPolicy(ctx, &profile, actor.UserID, actor.IsAdmin(), authOn, actor.TokenPolicy != nil); err != nil {
 				return nil, mapHumaError(err)
 			}
 		}
@@ -278,5 +278,7 @@ func (s *Server) validateConnectionWritePermission(ctx context.Context, actor au
 // validateConnectionLocalPaths 在启用多用户认证时禁止普通成员使用宿主机本地文件路径（委托 storage 统一守卫）
 func (s *Server) validateConnectionLocalPaths(actor auth.Principal, prof core.ConnectionProfile) error {
 	authOn := s.auth != nil && s.auth.IsEnabled(context.Background())
-	return storage.ValidateConnectionLocalPaths(prof, actor.IsAdmin(), authOn, s.cfg.AllowLocalPaths)
+	// 携带策略 API 令牌时一律视为受限沙盒（即便由管理员签发也禁止借本地路径探测宿主机文件）
+	effectiveAdmin := actor.IsAdmin() && actor.TokenPolicy == nil
+	return storage.ValidateConnectionLocalPaths(prof, effectiveAdmin, authOn || actor.TokenPolicy != nil, s.cfg.AllowLocalPaths)
 }
